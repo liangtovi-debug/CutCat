@@ -67,6 +67,12 @@ def _apply_live_grade_rgb24(pixels: bytes, width: int, height: int, grade) -> by
     return out.tobytes()
 
 
+def _apply_live_beauty_rgb24(pixels: bytes, width: int, height: int, beauty) -> bytes:
+    """Apply real CutCat Wink portrait beauty onto a scrub RGB24 frame."""
+    from .beauty import apply_beauty_rgb24
+    return apply_beauty_rgb24(pixels, width, height, beauty)
+
+
 def _scrub_sampling(project, span, frame):
     source_position = span.clip.timing.source_in + (frame - span.clip.start) * span.clip.speed
     offset = max(Fraction(0), source_position / project.fps)
@@ -531,8 +537,8 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
         raise
 
 
-def capture_scrub_frame(project, frame, *, cancel=None):
-    """Ultra-fast RAM-cached, burst-prefetched scrub frame with real-time live color grading."""
+def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, beauty_clip_id=None, bypass_adjustments=False):
+    """Ultra-fast RAM-cached, burst-prefetched scrub frame with real-time live grading & beauty."""
     from .range_preview import RangePreviewError, _guard
     from .color_picker_source import _run, _source_identity
     from .media import ffmpeg_binary
@@ -585,11 +591,19 @@ def capture_scrub_frame(project, frame, *, cancel=None):
             _scrub_cache_put(_scrub_key(identity, sample_offset, size, sample_fps), chunk)
         pixels = raw[:length]
 
-    if _is_grade_active(span.clip.grade):
-        try:
-            pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
-        except Exception:
-            pass
+    if not bypass_adjustments:
+        if _is_grade_active(span.clip.grade):
+            try:
+                pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
+            except Exception:
+                pass
+        use_override = beauty_override is not None and (beauty_clip_id is None or span.clip.id == beauty_clip_id)
+        active_beauty = beauty_override if use_override else getattr(span.clip, 'beauty', None)
+        if active_beauty is not None and active_beauty.is_active():
+            try:
+                pixels = _apply_live_beauty_rgb24(pixels, width, height, active_beauty)
+            except Exception:
+                pass
     return width, height, pixels
 
 

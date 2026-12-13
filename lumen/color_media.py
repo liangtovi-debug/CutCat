@@ -192,6 +192,7 @@ def normalized_restoration(settings, active_size, width, height, cancel, cancell
 def grade_segment(source, target, grade, width, height, trim_filters, rate,
                   timeout, cancel, error_type, cancelled_type, sample_indices=None,
                   decode_size=None, pre_grade_transform=None, normalized_transform=None,
+                  post_grade_transform=None,
                   preserve_decoded_frames=False, output_frame_offset=0, bounded_preview=False,
                   input_seek_seconds=None, input_duration_seconds=None):
     """Preserve compiler frame selection, grading one RGB48 frame at a time."""
@@ -307,6 +308,10 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                 animated = bool(grade.qualifier.window_keyframes)
                 if not animated:
                     graded = color.apply_grade(rgb, grade, **options)
+                    if post_grade_transform is not None:
+                        graded = post_grade_transform(graded)
+                        if graded.shape != (height, width, 3) or graded.dtype != np.float32 or not np.isfinite(graded).all():
+                            raise error_type('Invalid float picture transform output.')
                     if cancel is not None and cancel.is_set():
                         raise cancelled_type('Render cancelled.')
                     encoded = np.rint(np.clip(graded, 0, 1) * np.float32(65535)).astype('<u2')
@@ -316,6 +321,10 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                         check_grade()
                         frame_grade = evaluate_grade(grade, emitted + output_frame_offset)
                         graded = color.apply_grade(rgb, frame_grade, **options)
+                        if post_grade_transform is not None:
+                            graded = post_grade_transform(graded)
+                            if graded.shape != (height, width, 3) or graded.dtype != np.float32 or not np.isfinite(graded).all():
+                                raise error_type('Invalid float picture transform output.')
                         check_grade()
                         # The sole post-restoration/grade clamp remains the
                         # SDR intermediate boundary, never a working clamp.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from time import monotonic
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -111,6 +112,7 @@ class BeautyPanelMixin:
         self._beauty_label_widgets: dict[str, tuple[QLabel, str, str]] = {}
         self._beauty_syncing = False
         self._beauty_active_sub = 'skin'
+        self._beauty_live_preview_ts = 0.0
 
         for idx, (group_key, group_label, accent, field_specs) in enumerate(_WINK_GROUPS):
             btn = QPushButton(tr(group_label))
@@ -280,6 +282,24 @@ class BeautyPanelMixin:
     def _on_beauty_slider_previewed(self, field_name: str, value: float) -> None:
         if field_name in self.beauty_value_labels:
             self.beauty_value_labels[field_name].setText(f'{int(round(value * 100))}%')
+        if self._beauty_syncing:
+            return
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        now = monotonic()
+        if now - getattr(self, '_beauty_live_preview_ts', 0.0) < 0.035:
+            return
+        self._beauty_live_preview_ts = now
+        preview = copy.deepcopy(clip.beauty)
+        val = max(0.0, min(1.0, round(float(value), 4)))
+        setattr(preview, field_name, val)
+        if val > 0.0:
+            preview.enabled = True
+        qm = getattr(self, 'quick_monitor', None)
+        if qm is not None:
+            if not qm.refresh_live_frame(beauty_override=preview, beauty_clip_id=clip.id) and self.project.clips and self.isVisible():
+                qm.seek(self.timeline.playhead, moved=True, prefer_scrub=True)
 
     def _commit_beauty_settings(self, updated: BeautySettings, message: str) -> bool:
         clip = self._selected_beauty_clip()
@@ -288,6 +308,8 @@ class BeautyPanelMixin:
         result = self.edit(lambda: self.editor.update_clip(clip.id, beauty=updated))
         if result is None:
             return False
+        if getattr(self, 'preview_mode', 'graded') == 'bypass' and updated.is_active():
+            message = f"{message} ({tr('Before mode active — switch to After to view beauty')})"
         self.statusBar().showMessage(message, 4000)
         return True
 

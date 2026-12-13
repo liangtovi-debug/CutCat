@@ -38,6 +38,9 @@ def _decode(project, kind, argument, cancel):
     if kind == 'still':
         return backend.capture_quick_frame(project, argument, cancel=cancel)
     if kind == 'scrub':
+        if isinstance(argument, tuple):
+            frame, bypass = argument
+            return backend.capture_scrub_frame(project, frame, cancel=cancel, bypass_adjustments=bool(bypass))
         return backend.capture_scrub_frame(project, argument, cancel=cancel)
     if kind == 'proxy_first':
         return backend.capture_music_proxy_playback(project, *argument, cancel=cancel)
@@ -289,38 +292,47 @@ class QuickMonitor(QObject):
             self.work = None
         self.pool.shutdown(wait=False)
 
-    def seek(self, frame, *, moved):
+    def seek(self, frame, *, moved, prefer_scrub=False):
         self.sync()
         if not self.enabled():
             return
         anchor = (self._context(), frame)
-        if not moved and (self.active or self.paused or self.anchor == anchor):
+        if not moved and not prefer_scrub and (self.active or self.paused or self.anchor == anchor):
             return
         was_playing, was_local = self.active or self.paused, self.local
-        self.stop(keep_local=True)
+        self.stop(keep_picture=bool(prefer_scrub), keep_local=True)
         if was_playing and was_local:
             self.window.preview_label.setText(tr('Press Play to preview from the new position.'))
         elif was_playing:
             self.window.preview_label.setText(tr('Seeking · quick proxy only'))
         self.context, self.anchor = anchor[0], anchor
-        if backend.quick_frame_available(self.window.project, frame):
+        if not prefer_scrub and backend.quick_frame_available(self.window.project, frame):
             self._queue('still', frame, delay=.025)
         elif backend.scrub_frame_available(self.window.project, frame):
             if backend.scrub_frame_cached(self.window.project, frame):
                 if self.refresh_live_frame(frame):
                     return
-            self._queue('scrub', frame, delay=.025)
+            self._queue('scrub', (frame, self.window.preview_mode == 'bypass'), delay=.025)
 
-    def refresh_live_frame(self, frame: int | None = None) -> bool:
-        """Synchronously push a RAM-cached live-graded frame to monitor & scopes (~22 ms)."""
-        if not self.enabled():
-            return False
+    def refresh_live_frame(self, frame: int | None = None, *, beauty_override=None, beauty_clip_id=None) -> bool:
+        """Synchronously push a RAM-cached live-graded & beautified frame to monitor & scopes."""
         w = self.window
+        if beauty_override is not None:
+            if self.closed or w.closing or w.jobs:
+                return False
+        elif not self.enabled():
+            return False
         target = w.timeline.playhead if frame is None else int(frame)
         if not backend.scrub_frame_cached(w.project, target):
             return False
         try:
-            width, height, pixels = backend.capture_scrub_frame(w.project, target)
+            width, height, pixels = backend.capture_scrub_frame(
+                w.project,
+                target,
+                beauty_override=beauty_override,
+                beauty_clip_id=beauty_clip_id,
+                bypass_adjustments=(w.preview_mode == 'bypass'),
+            )
             img = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
             w.video.set_proxy(img, target)
             self._push_scope_image(img)
@@ -410,8 +422,9 @@ class QuickMonitor(QObject):
     def _accept(self, work, result):
         if work.kind in ('still', 'scrub'):
             width, height, pixels = result
+            frame_idx = work.argument[0] if isinstance(work.argument, tuple) else work.argument
             image = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
-            self.window.video.set_proxy(image, work.argument)
+            self.window.video.set_proxy(image, frame_idx)
             self._push_scope_image(image)
         elif work.kind == 'ahead':
             if self.current is not None:

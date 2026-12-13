@@ -1,6 +1,7 @@
 """One FFmpeg timeline compiler for playback, still previews, and delivery."""
 from __future__ import annotations
 from .audio_components import clip_emits_source_audio
+from copy import deepcopy
 from dataclasses import asdict, replace
 from fractions import Fraction
 from functools import partial
@@ -251,6 +252,10 @@ class RenderEngine:
             fingerprint.append(stabilization.fingerprint)
         if clip.grade.enabled and clip.grade.lut_path and clip.grade.lut_strength > 0:
             fingerprint += list(_lut_fingerprint(clip.grade.lut_path))
+        from .beauty import BEAUTY_ALGORITHM, apply_beauty_rgb, has_active_beauty
+        beauty_active = has_active_beauty(clip)
+        if beauty_active:
+            fingerprint.append((BEAUTY_ALGORITHM, clip.beauty.to_dict()))
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mkv')
         with self._cache_lock:
@@ -336,6 +341,11 @@ class RenderEngine:
                     bridge_options['normalized_transform'] = normalized_restoration(
                         clip.restoration, active_size, project.width, project.height,
                         cancel, RenderCancelled)
+                if beauty_active:
+                    beauty_spec = deepcopy(clip.beauty)
+                    bridge_options['post_grade_transform'] = (
+                        lambda frame_rgb, s=beauty_spec: apply_beauty_rgb(frame_rgb, s)
+                    )
                 try:
                     grade_segment(source, temporary, clip.grade, project.width, project.height,
                                   filters, rate, self.timeout, cancel, RenderError, RenderCancelled,
@@ -685,7 +695,7 @@ class RenderEngine:
                         gate += f'*not(gte(n,{plan.start})*lt(n,{plan.end}))'
                 from .vignette_shape import has_active_shaped_vignette
                 from .overlay_render import has_active_alpha_effect, has_active_rgb8_effect
-                from .beauty import beauty_filters, has_active_beauty
+                from .beauty import has_active_beauty
                 from .clip_mask import (
                     has_active_mask, has_active_spatial_key, mask_alpha_filters, spatial_key_filters,
                 )
@@ -697,7 +707,6 @@ class RenderEngine:
                 shaped_rgb8 = not profile.high_bit and (
                     has_active_shaped_vignette(getattr(clip, 'effects', []))
                     or has_active_rgb8_effect(getattr(clip, 'effects', []))
-                    or beauty_active
                     or mask_active
                     or skey_active
                     or blend_mode != 'normal'
@@ -716,7 +725,7 @@ class RenderEngine:
                 if profile.high_bit and interp_mode != 'none':
                     raise RenderError('ProRes 10-bit SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.')
                 if profile.high_bit or (composite_active and not any(
-                        e.enabled and e.amount > 0 for e in getattr(clip, 'effects', [])) and not beauty_active):
+                        e.enabled and e.amount > 0 for e in getattr(clip, 'effects', []))):
                     # _graded_segment already fits/pads the project canvas in RGB16.
                     # Do not round-trip through the legacy 8-bit YUV composition path.
                     vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
@@ -736,8 +745,6 @@ class RenderEngine:
                     vf.append(f'minterpolate=fps={rate}:mi_mode=blend')
                 elif interp_mode == 'optical_flow':
                     vf.append(f'minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1')
-                if beauty_active and not profile.high_bit:
-                    vf += beauty_filters(clip.beauty, pad_prefix=f'b{index}_', has_alpha=False)
                 if getattr(clip, 'effects', []):
                     from .overlay_render import effect_filters, OverlayRenderError
                     try:

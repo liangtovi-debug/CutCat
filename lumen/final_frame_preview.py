@@ -236,6 +236,7 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
              'setsar=1,format=yuv420p[base]']
     video = 'base'
     written = 0
+    from .beauty import apply_beauty_rgb, has_active_beauty
     from .overlay_render import effect_filters, has_active_alpha_effect, has_active_rgb8_effect
     from .vignette_shape import has_active_shaped_vignette
     from .clip_transform import transform_filters
@@ -246,8 +247,9 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
                                                  max(.001, guard.deadline - time.monotonic()))
         source_frames.append(snapshot.source_frame)
         active_size = snapshot.active_rect[2:] if clip.composite.split_side else None
-        # EXACT grade_segment boundary, including full HWC animation/restoration.
-        encoded = np.rint(np.clip(snapshot.frame, 0, 1) * np.float32(65535)).astype('<u2')
+        # EXACT grade_segment boundary, including full HWC animation/restoration & portrait beauty.
+        graded_frame = apply_beauty_rgb(snapshot.frame, clip.beauty) if has_active_beauty(clip) else snapshot.frame
+        encoded = np.rint(np.clip(graded_frame, 0, 1) * np.float32(65535)).astype('<u2')
         # FFV1 grade caches expose planar GBR16. Feeding the identical planar
         # bytes pins the same input format negotiation without an encoder/cache.
         raw = encoded[..., [1, 2, 0]].transpose(2, 0, 1).tobytes()

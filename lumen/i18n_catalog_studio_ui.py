@@ -513,6 +513,7 @@ ZH_CN = {
     'Portrait beauty enabled.': '已启用人像美颜。',
     'Portrait beauty turned off.': '已关闭人像美颜。',
     'Portrait beauty updated.': '已更新人像美颜参数。',
+    'Before mode active — switch to After to view beauty': '当前处于“原图”对比模式，请切回“调整后”查看美颜',
     'Portrait beauty reset.': '已重置人像美颜。',
     'Applied portrait beauty preset.': '已应用人像美颜预设。',
     'Select a picture clip on the timeline first.': '请先在时间线上选中一个视频画面片段。',

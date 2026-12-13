@@ -6092,6 +6092,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.video.clear_current()
             self.scopes.clear()
             self.preview_label.setText(tr('Before · restoration and grades bypassed') if index else tr('After · all corrections'))
+            if self.project.clips and self.isVisible():
+                self.quick_monitor.refresh_live_frame()
             if self.export_job: self.preview_pending = True
             elif not self.preview_job: self.build_preview()
         self.update_playback_controls()
@@ -6182,6 +6184,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             for clip in snapshot.clips:
                 clip.grade.enabled = False
                 clip.restoration.enabled = False
+                clip.beauty.enabled = False
         target = self.cache / f'{uuid.uuid4().hex}.mp4'
         def operation(cancel, progress):
             engine = RenderEngine()

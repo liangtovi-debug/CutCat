@@ -81,22 +81,23 @@ def test_larger_cjk_ui_font_keeps_forms_readable(tmp_path):
 
 
 def test_validator_rejects_actual_minimum_size_overflow(tmp_path):
-    # Deliberately reintroduce a real shell defect in this isolated process.
-    # The validator must fail, rather than merely report successful PNG writes.
+    # Apply an actual top-level size constraint after construction. A viewer
+    # minimum alone can be contained by its scroll/splitter hierarchy without
+    # violating the requested shell size.
     output = tmp_path / 'deliberate-overflow'
     code = '''
 import importlib.util
 from pathlib import Path
-from lumen.ui import MainWindow
+import lumen.ui as ui
 spec = importlib.util.spec_from_file_location('alignment_capture', %r)
 module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-original = MainWindow._build_ui
 
-def broken_shell(self):
-    original(self)
-    self.video.setMinimumHeight(1200)
+class ConstrainedWindow(ui.MainWindow):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setMinimumHeight(1200)
 
-MainWindow._build_ui = broken_shell
+ui.MainWindow = ConstrainedWindow
 raise SystemExit(module.main(['--output', %r, '--scale', '1', '--sizes', '1366x768',
                               '--modes', 'simple', '--states', 'clip', '--no-screenshots']))
 ''' % (str(SCRIPT), str(output))
@@ -106,6 +107,10 @@ raise SystemExit(module.main(['--output', %r, '--scale', '1', '--sizes', '1366x7
     report = json.loads((output / 'report.json').read_text(encoding='utf-8'))
     assert result.returncode == 1, result.stdout + result.stderr
     assert report['status'] == 'failed'
-    assert any(failure['code'] in {'requested_window_size_changed', 'layout_siblings_overlap',
-                                   'layout_item_outside_parent'} for failure in report['failures'])
-    assert report['records'][0]['screenshot'] is None
+    record, = report['records']
+    assert record['logical_size'] == [1366, 768]
+    assert record['actual_size'][1] >= 1200, record
+    mismatch, = [f for f in record['violations'] if f['code'] == 'requested_window_size_changed']
+    assert mismatch['requested'] == record['logical_size']
+    assert mismatch['actual'] == record['actual_size']
+    assert record['screenshot'] is None

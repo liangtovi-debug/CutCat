@@ -91,8 +91,12 @@ def test_frozen_exact_key_schema_bounded_owned_container_and_revalidation():
     assert MAX_MOTION_FRAME == MAX_WINDOW_FRAME and MAX_MOTION_KEYFRAMES == 128
     keys = [ClipMotionKeyframe(-MAX_MOTION_FRAME), ClipMotionKeyframe(MAX_MOTION_FRAME)]
     clip = Clip('c', 'm', 0, 0, 0, 1, motion_keyframes=keys); keys.clear()
-    assert len(clip.motion_keyframes) == 2 and fields(Clip)[-4].name == 'motion_keyframes'
-    assert [item.name for item in fields(Clip)[-3:]] == ['source_audio_enabled', 'audio_mix_anchor', 'audio_gain_keyframes']
+    names = [item.name for item in fields(Clip)]
+    assert len(clip.motion_keyframes) == 2
+    assert names[names.index('motion_keyframes'):] == [
+        'motion_keyframes', 'source_audio_enabled', 'audio_mix_anchor',
+        'audio_gain_keyframes', 'frame_interpolation', 'beauty', 'mask', 'spatial_key',
+    ]
     with pytest.raises(FrozenInstanceError): clip.motion_keyframes[0].frame = 0
     assert ClipMotionKeyframe.from_dict(clip.motion_keyframes[0].to_dict()) == clip.motion_keyframes[0]
     for name in asdict(ClipMotionKeyframe()):

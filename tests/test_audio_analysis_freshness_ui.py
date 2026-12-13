@@ -381,14 +381,64 @@ def test_routine_freshness_does_not_overwrite_later_tracked_job_progress(window,
 def test_initial_freshness_does_not_overwrite_newer_finished_job_progress(window, monkeypatch):
     mock_report(monkeypatch, window)
     started, release, calls = blocked_check(monkeypatch)
+    finished = threading.Event()
     dialog = open_audio_analysis(window); dialog.analyze()
+
+    def newer(cancel, progress):
+        progress(.37)
+        assert finished.wait(5)
+
     try:
         wait_until(started.is_set); wait_until(lambda: not window.jobs)
-        window.start_job('Newer test task', lambda cancel, progress: progress(.37), lambda value: None, 'preview')
-        wait_until(lambda: not window.jobs)
-        assert window.progress_bar.value() == 37
+        window.start_job('Newer test task', newer, lambda value: None, 'preview')
+        wait_until(lambda: window.progress_bar.value() == 37)
+        finished.set(); wait_until(lambda: not window.jobs)
+        # The shared bar intentionally goes idle after the last tracked job.
+        assert window.progress_bar.value() == 0
+        idle_label = window.progress_label.text()
         release.set(); settle(window)
         assert dialog.state == 'current'
-        assert window.progress_bar.value() == 37
+        assert window.progress_bar.value() == 0 and window.progress_label.text() == idle_label
     finally:
-        release.set(); QTest.qWait(60)
+        finished.set(); release.set(); QTest.qWait(60)
+
+
+@pytest.mark.parametrize('older_finishes_first', [True, False])
+def test_overlapping_jobs_keep_label_and_progress_of_the_same_job(window, older_finishes_first):
+    update_old, finish_old, finish_new = (threading.Event() for _ in range(3))
+    old_results, new_results = [], []
+
+    def older(cancel, progress):
+        progress(.12)
+        assert update_old.wait(5)
+        progress(.68)
+        assert finish_old.wait(5)
+        return 'old'
+
+    def newer(cancel, progress):
+        progress(.37)
+        assert finish_new.wait(5)
+        return 'new'
+
+    old = window.start_job('Older job', older, old_results.append, 'old_progress_test')
+    try:
+        wait_until(lambda: window.progress_bar.value() == 12)
+        new = window.start_job('Newer job', newer, new_results.append, 'new_progress_test')
+        wait_until(lambda: window.progress_bar.value() == 37)
+        update_old.set()
+        if older_finishes_first:
+            finish_old.set(); wait_until(lambda: old not in window.jobs)
+            assert old_results == ['old']
+            assert window.progress_label.text() == 'Newer job'
+            assert window.progress_bar.value() == 37
+        else:
+            finish_new.set(); wait_until(lambda: new not in window.jobs)
+            assert new_results == ['new']
+            wait_until(lambda: window.progress_bar.value() == 68)
+            assert window.progress_label.text() == 'Older job'
+    finally:
+        update_old.set(); finish_old.set(); finish_new.set()
+        wait_until(lambda: not window.jobs)
+    assert old_results == ['old'] and new_results == ['new']
+    assert window.progress_bar.value() == 0
+    assert window.progress_label.text() not in ('Older job', 'Newer job')

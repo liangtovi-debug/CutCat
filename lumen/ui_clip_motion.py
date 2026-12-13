@@ -8,7 +8,12 @@ from .i18n import tr, tr_error
 from .i18n_widgets import (QDialog, QLabel, QPushButton, QSpinBox, QDoubleSpinBox,
                            QComboBox, QSlider, QScrollArea, QWidget)
 from .ui_keyframe_timeline import KeyframeTimeline
-from .clip_motion import ClipMotionKeyframe, evaluate_clip_motion, validate_motion_keyframes
+from .ui_bezier_editor import BezierCurveEditor
+from .clip_motion import (
+    BEZIER_PRESETS, DEFAULT_BEZIER, ClipMotionKeyframe,
+    evaluate_clip_motion, format_bezier_interpolation,
+    parse_bezier_interpolation, validate_motion_keyframes,
+)
 
 FIELDS = ('x', 'y', 'scale', 'opacity')
 STALE = 'Picture animation context changed. Close and reopen this editor.'
@@ -74,9 +79,18 @@ class ClipMotionDialog(QDialog):
             spin.setSingleStep(step); spin.setKeyboardTracking(False); spin.setAccessibleName(tr(label))
             spin.valueChanged.connect(lambda value, name=name: self.change_value(name,value))
             self.controls[name] = spin; values.addRow(tr(label),spin)
-        self.interpolation = QComboBox(); self.interpolation.addItem(tr('Linear'),'linear'); self.interpolation.addItem(tr('Hold'),'hold')
+        self.interpolation = QComboBox()
+        self.interpolation.addItem(tr('Linear'), 'linear')
+        self.interpolation.addItem(tr('Ease in · smooth start'), 'ease_in')
+        self.interpolation.addItem(tr('Ease out · smooth stop'), 'ease_out')
+        self.interpolation.addItem(tr('Ease in-out · smooth'), 'ease_in_out')
+        self.interpolation.addItem(tr('Custom Bezier curve'), 'bezier')
+        self.interpolation.addItem(tr('Hold'), 'hold')
         self.interpolation.setAccessibleName(tr('Outgoing interpolation'))
         values.addRow(tr('Outgoing interpolation'), self.interpolation); body.addLayout(values)
+        self.bezier_editor = BezierCurveEditor(self)
+        self.bezier_editor.bezierChanged.connect(self.change_bezier)
+        body.addWidget(self.bezier_editor)
         self.interpolation.currentIndexChanged.connect(self.change_interpolation)
         row = QHBoxLayout()
         self.add_button = self.button('Add / replace key', self.add_key)
@@ -151,7 +165,17 @@ class ClipMotionDialog(QDialog):
             for name,spin in self.controls.items(): spin.setValue(self.draft[name])
             key=next((k for k in self.keys if k.frame == self.local_frame),None)
             self.selected_frame=key.frame if key else None
-            self.interpolation.setCurrentIndex(self.interpolation.findData(key.interpolation if key else 'linear'))
+            raw_mode = key.interpolation if key else 'linear'
+            bez = parse_bezier_interpolation(raw_mode)
+            ui_mode = 'bezier' if bez is not None else raw_mode
+            self.interpolation.setCurrentIndex(self.interpolation.findData(ui_mode))
+            if bez is not None:
+                self.bezier_editor.set_bezier(bez)
+            elif ui_mode in BEZIER_PRESETS:
+                self.bezier_editor.set_bezier(BEZIER_PRESETS[ui_mode])
+            else:
+                self.bezier_editor.set_bezier(DEFAULT_BEZIER)
+            self.bezier_editor.setVisible(ui_mode != 'hold')
             self.frame_slider.setValue(self.local_frame)
             self._dirty=False
         finally: self._loading=False
@@ -164,7 +188,21 @@ class ClipMotionDialog(QDialog):
 
     def change_interpolation(self,*_):
         if not self._loading and self.check_current():
+            mode = self.interpolation.currentData()
+            self.bezier_editor.setVisible(mode != 'hold')
+            if mode in BEZIER_PRESETS:
+                self.bezier_editor.set_bezier(BEZIER_PRESETS[mode])
             self._dirty=True; self.update_buttons()
+
+    def change_bezier(self, coords):
+        if self._loading or not self.check_current():
+            return
+        if self.interpolation.currentData() != 'bezier':
+            self.interpolation.blockSignals(True)
+            self.interpolation.setCurrentIndex(self.interpolation.findData('bezier'))
+            self.interpolation.blockSignals(False)
+        self._dirty = True
+        self.update_buttons()
 
     def change_frame(self,*_):
         if not self._loading and self.check_current(): self.load_values()
@@ -207,7 +245,9 @@ class ClipMotionDialog(QDialog):
     def add_key(self):
         if not self.check_current() or self.key_timeline.gesture_active: return
         try:
-            key=ClipMotionKeyframe(frame=self.local_frame,**self.draft,interpolation=self.interpolation.currentData())
+            mode = self.interpolation.currentData()
+            interp = format_bezier_interpolation(*self.bezier_editor.bezier) if mode == 'bezier' else mode
+            key=ClipMotionKeyframe(frame=self.local_frame,**self.draft,interpolation=interp)
             keys=sorted([k for k in self.keys if k.frame!=key.frame]+[key],key=lambda k:k.frame)
             validate_motion_keyframes(keys)
         except ValueError as exc:

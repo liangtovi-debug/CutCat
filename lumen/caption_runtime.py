@@ -27,7 +27,13 @@ def runtime_directory():
     if getattr(sys, 'frozen', False):
         return Path(sys._MEIPASS) / 'lumen/assets/native/fribidi'
     configured = os.environ.get('LUMEN_FRIBIDI_DIR')
-    return Path(configured) if configured else Path(__file__).resolve().parents[1] / 'build/runtime/fribidi'
+    if configured:
+        return Path(configured)
+    source_root = Path(__file__).resolve().parents[1]
+    if (source_root / 'scripts/provision_caption_runtime.py').is_file():
+        return source_root / 'build/runtime/fribidi'
+    local_data = Path(os.environ.get('LOCALAPPDATA') or Path.home())
+    return local_data / 'CutCat' / 'runtime' / ('fribidi-' + VERSION)
 
 
 def digest(path):
@@ -55,7 +61,7 @@ def verify_windows_payload(directory):
         if 'GNU LESSER GENERAL PUBLIC LICENSE' not in (directory / 'COPYING').read_text():
             raise ValueError('Missing FriBidi license')
     except (OSError, ValueError, KeyError, TypeError, struct.error) as exc:
-        raise CaptionRuntimeError('Caption shaping runtime is missing or invalid; run scripts/provision_caption_runtime.py --build on Windows x64 or reinstall the verified draft.') from exc
+        raise CaptionRuntimeError('Caption shaping runtime is missing or invalid; run python -m lumen.provision_caption_runtime --build on Windows x64 or reinstall the verified draft.') from exc
     return receipt
 
 

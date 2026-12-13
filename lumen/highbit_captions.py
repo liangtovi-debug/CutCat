@@ -9,7 +9,7 @@ The small FreeType coverage mask may be 8-bit; the picture planes remain 10-bit.
 from __future__ import annotations
 
 import os
-import subprocess
+from . import media_process as subprocess
 import struct
 import tempfile
 import time

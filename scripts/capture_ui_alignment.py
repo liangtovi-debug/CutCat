@@ -71,7 +71,7 @@ def run_worker(args):
         QStyle, QStyleOptionComboBox, QStyleOptionFrame, QStyleOptionButton, QWidget,
     )
     from lumen.model import Caption, CaptionStyle, Clip, ClipEffect, Editor, Media, Overlay, Project
-    from lumen.ui import MainWindow
+    from lumen.ui import IconButton, MainWindow
     from lumen.i18n import set_locale
     from lumen.sticker_assets import load_sticker
 
@@ -259,7 +259,7 @@ def run_worker(args):
         problems = []
         checks = {'layout_items': 0, 'labels': 0, 'edit_rects': 0, 'form_rows': 0,
                   'scroll_reachability': 0, 'baseline_pairs': 0, 'accessible_fields': 0,
-                  'button_text_rects': 0, 'elided_combo_full_text': 0}
+                  'button_text_rects': 0, 'icon_button_rects': 0, 'elided_combo_full_text': 0}
         rows = []
         edits = []
         wraps = []
@@ -341,6 +341,17 @@ def run_worker(args):
                 continue
             opt = QStyleOptionButton(); button.initStyleOption(opt)
             rect = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, opt, button)
+            if isinstance(button, IconButton):
+                # IconButton.paintEvent clears the label in its paint option.
+                # The text exposed by Qt is the accessible action description.
+                checks['icon_button_rects'] += 1
+                icon = button.iconSize()
+                if not button.accessibleName().strip() or button.icon().pixmap(icon).isNull():
+                    issue('icon_button_missing_action_or_image', button)
+                if icon.width() > rect.width() + tol or icon.height() > rect.height() + tol:
+                    issue('icon_button_clipped', button, available=rect_values(rect),
+                          required=[icon.width(), icon.height()])
+                continue
             text = button.text().replace('&&', '\0').replace('&', '').replace('\0', '&')
             fm = button.fontMetrics()
             checks['button_text_rects'] += 1

@@ -156,7 +156,65 @@ def _yuv_image(frame, pixel_format, width, height, color_space, color_range):
     return image
 
 
-def preview_frame_image(frame: QVideoFrame) -> QImage:
+_FAST_YUV_LUTS: dict[tuple[bool, bool], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _fast_yuv_luts(color_space, color_range):
+    key = (color_space == _CS.ColorSpace_BT709, color_range == _CR.ColorRange_Video)
+    cached = _FAST_YUV_LUTS.get(key)
+    if cached is not None:
+        return cached
+    bt709, limited = key
+    kr, kb = (.2126, .0722) if bt709 else (.299, .114)
+    kg = 1.0 - kr - kb
+    y_offset, y_scale, c_scale = (16., 255. / 219., 255. / 224.) if limited else (0., 1., 1.)
+    idx = np.arange(256, dtype=np.float32)
+    y_lut = (idx - y_offset) * y_scale
+    cb = (idx - 128.) * c_scale
+    cr = cb
+    luts = (
+        y_lut,
+        (2. - 2. * kr) * cr,
+        (-kb * (2. - 2. * kb) / kg) * cb,
+        (-kr * (2. - 2. * kr) / kg) * cr,
+        (2. - 2. * kb) * cb,
+    )
+    _FAST_YUV_LUTS[key] = luts
+    return luts
+
+
+def _yuv_image_half_420(frame, pixel_format, width, height, color_space, color_range):
+    """Fast 1:1 half-resolution exact BT.709/BT.601 decode for live >720p playback."""
+    y_plane, u_plane, v_plane, _ = _yuv_planes(frame, pixel_format, width, height)
+    hw, hh = width // 2, height // 2
+    y_lut, cr_r, cb_g, cr_g, cb_b = _fast_yuv_luts(color_space, color_range)
+    image = QImage(hw, hh, QImage.Format.Format_RGB888)
+    if image.isNull():
+        raise PreviewColorError('Could not allocate the preview image')
+    if image.bytesPerLine() != hw * 3:
+        image.fill(0)
+    output = np.ndarray((hh, hw, 3), dtype=np.uint8,
+                        buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))
+    yy = y_lut[y_plane[:hh * 2:2, :hw * 2:2]]
+    u_s = u_plane[:hh, :hw]
+    v_s = v_plane[:hh, :hw]
+    buf = yy + cr_r[v_s]
+    np.clip(buf, 0., 255., out=buf)
+    np.rint(buf, out=buf)
+    output[:, :, 0] = buf
+    buf = yy + cb_g[u_s]
+    buf += cr_g[v_s]
+    np.clip(buf, 0., 255., out=buf)
+    np.rint(buf, out=buf)
+    output[:, :, 1] = buf
+    buf = yy + cb_b[u_s]
+    np.clip(buf, 0., 255., out=buf)
+    np.rint(buf, out=buf)
+    output[:, :, 2] = buf
+    return image
+
+
+def preview_frame_image(frame: QVideoFrame, *, max_preview_width: int | None = None) -> QImage:
     """Return an owned SDR image, or raise :class:`PreviewColorError`.
 
     Accept mapped 8-bit YUV420P, YV12, NV12/NV21, YUV422P, UYVY/YUYV and
@@ -207,8 +265,12 @@ def preview_frame_image(frame: QVideoFrame) -> QImage:
             sizes = [frame.mappedBytes(i) for i in range(expected_planes)]
             if any(size <= 0 for size in sizes) or sum(sizes) > MAX_MAPPED_BYTES:
                 raise PreviewColorError('Mapped video planes exceed the safe conversion budget')
-            image = (_yuv_image(frame, pixel_format, width, height, color_space, color_range)
-                     if pixel_format in _YUV_FORMATS else _rgb_image(frame, pixel_format, width, height))
+            if (max_preview_width is not None and pixel_format in (_PLANAR_420 | _SEMIPLANAR_420)
+                    and width >= max(960, int(max_preview_width * 1.4)) and width >= 4 and height >= 4):
+                image = _yuv_image_half_420(frame, pixel_format, width, height, color_space, color_range)
+            else:
+                image = (_yuv_image(frame, pixel_format, width, height, color_space, color_range)
+                         if pixel_format in _YUV_FORMATS else _rgb_image(frame, pixel_format, width, height))
             if surface.scanLineDirection() == QVideoFrameFormat.Direction.BottomToTop:
                 image = image.mirrored(False, True)
                 if image.isNull():

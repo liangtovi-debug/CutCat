@@ -1,5 +1,6 @@
 """Viewer-only reference still controls and honest preview provenance."""
 ZH_CN = {
+    'Preview unavailable. Rebuild the preview to continue.': '预览不可用。请重新生成预览后继续。',
     'Preview color unavailable': '预览色彩不可用',
     'Preview color unavailable. Unsupported format or color metadata; no guessed conversion is displayed.': '预览色彩不可用。格式或色彩元数据不受支持；不会猜测转换并显示错误颜色。',
     'Could not seek the preview.': '无法跳转到预览位置。',

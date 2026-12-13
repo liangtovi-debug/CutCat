@@ -87,7 +87,7 @@ class WhiteBalanceDialog(ColorPickerDialog):
 def open_white_balance(window):
     clip = window.selected_parameter_clip()
     media = next((m for m in window.project.media if clip and m.id == clip.media_id), None)
-    if clip is None or window.active_selection_type != 'clip' or not media or not media.has_video or clip.track >= 2:
+    if clip is None or window.active_selection_type != 'clip' or not media or not media.has_video or window.project.is_audio_track(clip.track):
         return None
     existing = getattr(window, 'white_balance_dialog', None)
     if existing is not None and existing.isVisible():
@@ -118,10 +118,13 @@ class WhiteBalancePanelMixin:
         self.white_balance_pick.clicked.connect(self.open_white_balance)
         self.white_balance_reset = QPushButton(tr('Reset white balance'))
         self.white_balance_reset.clicked.connect(self.reset_white_balance)
+        wb_tip = tr('Source neutral correction before exposure. Warm / cool and Green / magenta remain separate artistic controls.')
+        self.white_balance_group.setToolTip(wb_tip)
+        self.white_balance_pick.setToolTip(wb_tip)
         row.addWidget(self.white_balance_pick); row.addWidget(self.white_balance_reset); layout.addLayout(row)
-        self.white_balance_status = QLabel(); self.white_balance_status.setWordWrap(True); layout.addWidget(self.white_balance_status)
-        note = QLabel(tr('Source neutral correction before exposure. Warm / cool and Green / magenta remain separate artistic controls.'))
-        note.setWordWrap(True); layout.addWidget(note)
+        self.white_balance_status = QLabel(); self.white_balance_status.setWordWrap(True); self.white_balance_status.setStyleSheet('color: #8c88a8; font-size: 8.5pt;'); layout.addWidget(self.white_balance_status)
+        self.white_balance_note = QLabel(wb_tip)
+        self.white_balance_note.setWordWrap(True); self.white_balance_note.hide(); layout.addWidget(self.white_balance_note)
         locale_events.changed.connect(self.refresh_white_balance_controls)
         return self.white_balance_group
 
@@ -132,7 +135,7 @@ class WhiteBalancePanelMixin:
         self.white_balance_enabled.setChecked(grade.white_balance_enabled)
         self.white_balance_enabled.blockSignals(False)
         media = next((m for m in self.project.media if c and m.id == c.media_id), None)
-        self.white_balance_group.setEnabled(bool(c and media and media.has_video and c.track < 2 and self.active_selection_type == 'clip'))
+        self.white_balance_group.setEnabled(bool(c and media and media.has_video and self.project.is_video_track(c.track) and self.active_selection_type == 'clip'))
         self.white_balance_status.setText(tr('Linear RGB gains: {gains}', gains=' / '.join(f'{g:.4f}' for g in grade.white_balance_gains)))
         self.white_balance_reset.setEnabled(grade.white_balance_enabled or grade.white_balance_gains != [1., 1., 1.])
 

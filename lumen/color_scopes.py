@@ -217,7 +217,7 @@ class _ScopeCanvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def sizeHint(self) -> QSize:
-        return QSize(400, 180)
+        return QSize(400, 100)
 
     def _text(self, painter, rect, text, color='#9aabba', align=Qt.AlignmentFlag.AlignCenter):
         painter.setPen(QColor(color))
@@ -333,7 +333,7 @@ class _ScopeCanvas(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#10151b'))
+        painter.fillRect(self.rect(), QColor('#0b0c13'))
         if self.owner.data is None:
             text = tr('Preview out of date · rebuild preview for scopes.') if self.owner.stale else tr('No preview frame · build or play preview.')
             self._text(painter, QRectF(self.rect()).adjusted(12, 6, -12, -6), text,
@@ -407,6 +407,7 @@ class Scopes(QWidget):
         super().__init__(parent)
         self.data: ScopeData | None = None
         self.stale = False
+        self._live_proxy = False
         self.histogram = self.waveform = self.parade = self.vectorscope = None
         self._images = {}
         self._compact = False
@@ -504,7 +505,11 @@ class Scopes(QWidget):
         self._retranslate()
 
     def _retranslate(self, _locale=None):
-        self.source_label.set_source_text(tr('Current · 8-bit decoded Rec.709 preview'))
+        self.source_label.set_source_text(
+            tr('Live proxy · 8-bit Rec.709 preview')
+            if (self._live_proxy and self.data is not None and not self.stale)
+            else tr('Current · 8-bit decoded Rec.709 preview')
+        )
         source_tip = str(tr(SCOPE_LIMITS))
         if self.data is not None:
             source_tip = str(tr('8-bit decoded Rec.709 preview · {width}×{height} samples',
@@ -527,10 +532,12 @@ class Scopes(QWidget):
         self._reserve_canvas_height()
         self.canvas.update()
 
-    def set_image(self, image: QImage) -> None:
+    def set_image(self, image: QImage, *, _from_live_proxy: bool = False) -> None:
         if image.isNull():
             self.clear()
             return
+        if not _from_live_proxy:
+            self._live_proxy = False
         self.data = analyze_qimage(image)
         self.histogram = self.data.histogram
         self.waveform = self.data.waveform
@@ -539,11 +546,20 @@ class Scopes(QWidget):
         self._images = {}
         self._retranslate()
 
+    def set_live_proxy(self, image: QImage) -> None:
+        """Update scopes from a current-revision live proxy monitor frame."""
+        if image.isNull():
+            return
+        self._live_proxy = True
+        self.stale = False
+        self.set_image(image, _from_live_proxy=True)
+
     def clear(self) -> None:
         self.data = None
         self.histogram = self.waveform = self.parade = self.vectorscope = None
         self._images = {}
         self.stale = False
+        self._live_proxy = False
         self._retranslate()
 
     def set_stale(self, stale: bool = True) -> None:

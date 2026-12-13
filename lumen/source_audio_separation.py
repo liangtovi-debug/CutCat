@@ -54,11 +54,13 @@ def _json(value):
 def _guard_source(editor, clip_id, track):
     from .model import _integer, _text
     _text(clip_id, 'source clip id', True)
-    _integer(track, 'separate audio track', 2, 3)
+    _integer(track, 'separate audio track', 0)
+    if not editor.project.is_audio_track(track):
+        raise ValueError('Choose an audio track for source audio separation')
     project = deepcopy(editor.project)
     project.validate()
     source = next((c for c in project.clips if c.id == clip_id), None)
-    if source is None or source.track not in (0, 1):
+    if source is None or not project.is_video_track(source.track):
         raise ValueError('Separate source audio requires one committed video-track clip')
     editor._guard_linked_clip(clip_id)
     if not source.source_audio_enabled:
@@ -95,6 +97,7 @@ def _candidate(editor, clip_id, track, new_id):
         audio_mix_anchor=AudioMixAnchor(*effective_audio_mix_anchor(source)))
     source.source_audio_enabled = False
     project.clips.append(audio)
+    editor._handoff_soundtrack_beats(editor.project, project, source.id, audio.id)
     editor._guard_track_edit_locks(editor.project, project)
     project.validate()
     return project, audio
@@ -134,7 +137,7 @@ def _source_snapshot(plan):
     project = Project.from_dict(json.loads(plan.source_snapshot))
     if (len(project.clips) != 1 or len(project.media) != 1
             or project.clips[0].id != plan.source_clip_id
-            or project.clips[0].track not in (0, 1)
+            or not project.is_video_track(project.clips[0].track)
             or not project.clips[0].source_audio_enabled
             or not project.media[0].has_video or not project.media[0].has_audio
             or project.clip_groups or project.video_transitions or project.captions

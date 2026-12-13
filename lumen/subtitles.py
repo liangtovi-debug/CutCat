@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from fractions import Fraction
 import math
+import os
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .model import Caption, MAX_CAPTIONS, validate_captions
@@ -59,7 +61,11 @@ def parse_srt(text: str, fps) -> list[Caption]:
         return []
     captions = []
     source_ranges = []
-    blocks = re.split(r'\n[ \t]*\n', text)
+    # Consume the whole run of blank lines at once. Sentinel newlines also
+    # recognize a whitespace-only line at either edge without trimming cue text.
+    separated = re.split(r'\n[ \t]*\n(?:[ \t\n]*\n)?', '\n' + text + '\n',
+                         maxsplit=MAX_CAPTIONS + 2)
+    blocks = [block.strip('\n') for block in separated if block.strip('\n')]
     if len(blocks) > MAX_CAPTIONS:
         raise ValueError("SRT contains more than 20000 captions")
     for position, block in enumerate(blocks, 1):
@@ -97,6 +103,15 @@ def _timestamp(milliseconds: int) -> str:
     return f'{hours:02d}:{minutes:02d}:{seconds:02d},{ms:03d}'
 
 
+def srt_has_blank_line(text: str) -> bool:
+    return any(not line.strip() for line in text.split('\n'))
+
+
+def srt_frame_time(frame: int, fps) -> str:
+    milliseconds = math.floor(Fraction(frame * 1000, 1) / _fps(fps) + Fraction(1, 2))
+    return _timestamp(milliseconds)
+
+
 def format_srt(captions: list[Caption], fps) -> str:
     rate = _fps(fps)
     validate_captions(captions)
@@ -107,7 +122,7 @@ def format_srt(captions: list[Caption], fps) -> str:
         end = math.floor(Fraction(caption.end * 1000, 1) / rate + Fraction(1, 2))
         if end <= start:
             raise ValueError("Caption is too short for millisecond SRT precision")
-        if any(not line.strip() for line in caption.text.split('\n')):
+        if srt_has_blank_line(caption.text):
             raise ValueError("SRT caption text cannot contain empty lines")
         blocks.append(f'{index}\n{_timestamp(start)} --> {_timestamp(end)}\n{caption.text}')
     return '\n\n'.join(blocks) + ('\n' if blocks else '')
@@ -126,6 +141,18 @@ def read_srt(path: str | Path, fps) -> list[Caption]:
 
 def write_srt(path: str | Path, captions: list[Caption], fps) -> None:
     content = format_srt(captions, fps)
-    # Exclusive creation also refuses symlink aliases and never truncates data.
-    with Path(path).expanduser().open('x', encoding='utf-8', newline='\n') as stream:
+    target = Path(path).expanduser()
+    if os.name == 'nt':
+        # Keep partial output off the final path. Windows rename within the
+        # destination volume fails if the destination already exists.
+        with TemporaryDirectory(prefix='.cutcat-srt-', dir=target.parent) as directory:
+            staged = Path(directory) / 'payload'
+            with staged.open('x', encoding='utf-8', newline='\n') as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.rename(staged, target)
+        return
+    # Keep exclusive creation on filesystems without atomic no-replace rename.
+    with target.open('x', encoding='utf-8', newline='\n') as stream:
         stream.write(content)

@@ -37,7 +37,8 @@ class RippleDeleteDialog(QDialog):
         self.scope = self._label(tr('Delete only the selected clip. Participants ending at or before its start stay fixed; participants starting at or after its end move left. Any other intersection blocks the entire edit, including items wholly inside the interval.'))
         self.selection_note = self._label(''); body.addWidget(self.selection_note)
         self.track_checks = []
-        for track in range(4):
+        self.track_ids = tuple(window.project.all_tracks)
+        for track in self.track_ids:
             check = QCheckBox(tr('Clip track {track}', track=track + 1))
             check.setAccessibleName(tr('Clip track {track}', track=track + 1))
             check.setChecked(track == self.track)
@@ -94,7 +95,7 @@ class RippleDeleteDialog(QDialog):
                 w.active_selection_type, _signature(w.project))
 
     def _participation(self):
-        return (tuple(track for track, check in enumerate(self.track_checks)
+        return (tuple(track for track, check in zip(self.track_ids, self.track_checks)
                       if check.isChecked() or track == self.track),
                 self.follow_captions_check.isChecked(), self.follow_stickers_check.isChecked())
 
@@ -102,8 +103,8 @@ class RippleDeleteDialog(QDialog):
         return self._generation, self._context(), self._participation()
 
     def choices_changed(self, *_):
-        if not self.track_checks[self.track].isChecked():
-            check = self.track_checks[self.track]
+        if not self.track_checks[self.track_ids.index(self.track)].isChecked():
+            check = self.track_checks[self.track_ids.index(self.track)]
             check.blockSignals(True); check.setChecked(True); check.blockSignals(False)
         self._generation += 1
         self.plan = self.plan_context = None; self._last_error = None
@@ -121,7 +122,7 @@ class RippleDeleteDialog(QDialog):
         if self._stale:
             self.plan = self.plan_context = None
         busy = bool(self.window.jobs)
-        for track, check in enumerate(self.track_checks):
+        for track, check in zip(self.track_ids, self.track_checks):
             check.setEnabled(not self._stale and track != self.track)
         for check in (self.follow_captions_check, self.follow_stickers_check):
             check.setEnabled(not self._stale)

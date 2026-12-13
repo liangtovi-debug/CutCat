@@ -23,6 +23,9 @@ class GapCloseDialog(QDialog):
         self._closed_flag = self._stale = self._applying = False
         self._last_error = None
         self.context = self._context()
+        # Capture stable IDs, not positions: removing an empty extra track
+        # can leave holes, and changes to the layout invalidate this dialog.
+        self._track_ids = tuple(sorted(window.project.all_tracks))
         self.setWindowTitle(tr('Close one gap'))
         self.setModal(False); self.resize(660, 650)
         layout = QVBoxLayout(self)
@@ -36,7 +39,7 @@ class GapCloseDialog(QDialog):
         self.target_track.setAccessibleName(tr('Target gap track'))
         self.target_track.setMinimumWidth(0)
         self.target_track.addItem(tr('Choose gap track…'), None)
-        for track in range(4):
+        for track in self._track_ids:
             self.target_track.addItem(tr('Clip track {track}', track=track + 1), track)
         self.target_track.currentIndexChanged.connect(self.target_changed)
         body.addWidget(self.target_track)
@@ -47,7 +50,7 @@ class GapCloseDialog(QDialog):
         self.timing_note = plain_label(tr('Capture freezes the playhead for this operation. Moving the live playhead or selecting clips does not retarget it. Changing the target track clears the capture; capturing again clears the preview. Staged inspector timing is not used.'))
         body.addWidget(self.timing_note)
         self.track_checks = []
-        for track in range(4):
+        for track in self._track_ids:
             check = QCheckBox(tr('Clip track {track}', track=track + 1))
             check.setAccessibleName(tr('Clip track {track}', track=track + 1))
             check.setToolTip(tr('The target gap track always participates; other tracks are optional.'))
@@ -96,7 +99,7 @@ class GapCloseDialog(QDialog):
                 id(w.project), w.revision, _signature(w.project))
 
     def _participation(self):
-        return (tuple(t for t, check in enumerate(self.track_checks)
+        return (tuple(t for t, check in zip(self._track_ids, self.track_checks)
                       if check.isChecked() or t == self.track),
                 self.follow_captions_check.isChecked(), self.follow_stickers_check.isChecked())
 
@@ -109,7 +112,7 @@ class GapCloseDialog(QDialog):
 
     def target_changed(self, *_):
         self.track = self.target_track.currentData(); self.playhead = None
-        for track, check in enumerate(self.track_checks):
+        for track, check in zip(self._track_ids, self.track_checks):
             check.blockSignals(True); check.setChecked(track == self.track); check.blockSignals(False)
         self._clear_preview(); self.refresh_text()
 
@@ -121,9 +124,10 @@ class GapCloseDialog(QDialog):
         self._clear_preview(); self.refresh_text()
 
     def choices_changed(self, *_):
-        if self.track is not None and not self.track_checks[self.track].isChecked():
-            check = self.track_checks[self.track]
-            check.blockSignals(True); check.setChecked(True); check.blockSignals(False)
+        if self.track is not None:
+            check = self.track_checks[self._track_ids.index(self.track)]
+            if not check.isChecked():
+                check.blockSignals(True); check.setChecked(True); check.blockSignals(False)
         self._clear_preview(); self.refresh_text()
 
     def check_current(self):
@@ -141,7 +145,7 @@ class GapCloseDialog(QDialog):
         busy = bool(self.window.jobs)
         self.target_track.setEnabled(not self._stale)
         self.capture_button.setEnabled(not self._stale and not busy and self.track is not None)
-        for track, check in enumerate(self.track_checks):
+        for track, check in zip(self._track_ids, self.track_checks):
             check.setEnabled(not self._stale and self.track is not None and track != self.track)
         for check in (self.follow_captions_check, self.follow_stickers_check):
             check.setEnabled(not self._stale and self.track is not None)

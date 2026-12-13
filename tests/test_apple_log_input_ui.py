@@ -80,6 +80,15 @@ def test_apple_log_errors_are_localized_without_raw_diagnostics():
     assert '防抖' in text and 'Technical' not in text
     text = tr_error('Cannot inspect media: Experimental Apple Log RGB requires full-range RGB16 and RGB matrix metadata.')
     assert '全范围' in text and 'requires' not in text
+    assert '素材区点击「Apple Log 1」按钮导入' in tr_error(
+        'Apple Log 1 metadata detected. Use Import Apple Log 1 (experimental) in the media bin.')
+    assert '先将视频转换为 SDR Rec.709' in tr_error(
+        'Apple Log 2 metadata detected. Convert the video to SDR Rec.709 before importing.')
+    conflict = 'Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.'
+    for prefix in ('Cannot inspect media: ', 'Cannot interpret source color metadata: '):
+        text = tr_error(prefix + conflict)
+        assert '素材标记为 Apple Log 2' in text
+        assert 'cannot read' not in text and 'Technical' not in text
 
 
 def test_import_action_keeps_experimental_badge_and_tooltips_on_language_switch(window):
@@ -89,6 +98,46 @@ def test_import_action_keeps_experimental_badge_and_tooltips_on_language_switch(
         assert 'Apple Log 1' in window.import_apple_log_button.text()
         assert 'BT.2020' in window.apple_log_import_badge.text()
         assert window.apple_log_import_badge.wordWrap()
-        assert window.apple_log_import_badge.toolTip() == window.import_apple_log_button.toolTip()
+        warning = window.apple_log_import_badge.toolTip()
+        assert warning and window.import_apple_log_button.toolTip().endswith(warning)
+        assert window.import_apple_log_button.toolTip().startswith('Apple Log 1')
         expected = 'experimental' if locale == 'en' else '实验性'
         assert expected in window.apple_log_import_badge.text()
+
+
+def test_tagged_prores_ordinary_import_points_to_real_apple_log_button(window, app, tmp_path, monkeypatch):
+    import subprocess
+    from lumen.i18n import get_locale
+    from lumen.media import APPLE_CUSTOM_GAMMA_TAG, APPLE_LOG1_GAMMA, ffmpeg_available, ffmpeg_binary
+    if not ffmpeg_available():
+        pytest.skip("FFmpeg/ffprobe required")
+    encoder = ffmpeg_binary()
+    encoders = subprocess.check_output([encoder, "-hide_banner", "-encoders"], timeout=15)
+    if not any(row.split()[1:2] == [b"prores_ks"] for row in encoders.splitlines()):
+        pytest.skip("FFmpeg lacks prores_ks")
+    path = tmp_path / "合成测试.mov"
+    subprocess.run([encoder, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30",
+                    "-vf", "format=yuv422p10le,setparams=range=limited:color_primaries=bt2020:colorspace=bt2020nc:color_trc=unknown",
+                    "-frames:v", "3", "-c:v", "prores_ks", "-threads", "1", "-pix_fmt", "yuv422p10le",
+                    "-color_primaries", "bt2020", "-colorspace", "bt2020nc", "-color_range", "tv",
+                    "-metadata", f"{APPLE_CUSTOM_GAMMA_TAG}={APPLE_LOG1_GAMMA}",
+                    "-movflags", "+use_metadata_tags+write_colr", str(path)], check=True, timeout=15)
+    previous = get_locale()
+    try:
+        set_locale("zh-CN")
+        window.import_paths([str(path)])
+        pump_until(app, lambda: window.import_job is None)
+        assert not window.project.media
+        assert "素材区点击「Apple Log 1」按钮导入" in window.test_warnings[-1]
+        monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *a: ([str(path)], ""))
+        window.test_warnings.clear()
+        window.import_apple_log_button.click()
+        pump_until(app, lambda: window.import_job is None)
+        assert not window.test_warnings
+        [media] = window.project.media
+        assert (media.input_encoding, media.color_range) == ("apple_log_bt2020", "tv")
+        window.bin.setCurrentRow(0)
+        window.add_selected_media()
+        assert window.selected_clip().grade.input_encoding == "apple_log_bt2020"
+    finally:
+        set_locale(previous)

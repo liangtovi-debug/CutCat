@@ -8,6 +8,17 @@ from fractions import Fraction
 from typing import Any
 
 
+TRANSITION_KINDS = (
+    'cross_dissolve', 'dip_to_black', 'dip_to_white',
+    'flash_cut', 'flash_zoom',
+    'zoom_in', 'zoom_out',
+    'whip_left', 'whip_right', 'whip_up', 'whip_down',
+    'glitch_cut',
+    'wipe_left', 'wipe_right', 'wipe_up', 'wipe_down',
+    'iris_open', 'iris_close', 'barn_door_open',
+)
+
+
 @dataclass(frozen=True)
 class VideoTransition:
     id: str
@@ -33,7 +44,7 @@ def validate_video_transition(value):
         text = getattr(value, name)
         if not isinstance(text, str) or not text.strip() or '\x00' in text:
             raise ValueError('Invalid video transition identifier')
-    if value.kind != 'cross_dissolve':
+    if value.kind not in TRANSITION_KINDS:
         raise ValueError('Unsupported video transition kind')
     if type(value.duration_frames) is not int or not 2 <= value.duration_frames <= 2**53 - 1:
         raise ValueError('Video transition duration must be an integer of at least 2 frames')
@@ -63,7 +74,7 @@ def plan_video_transition(project, transition):
         raise ValueError('Video transition references a missing clip; remove the transition first')
     left, right = clips[transition.left_clip_id], clips[transition.right_clip_id]
     sources = {m.id: m for m in project.media}
-    if left.track != right.track or left.track not in (0, 1) or left.end != right.start:
+    if left.track != right.track or not project.is_video_track(left.track) or left.end != right.start:
         raise ValueError('Video transition requires adjacent clips on the same video track')
     ordered = sorted((c for c in project.clips if c.track == left.track), key=lambda c: c.start)
     if ordered.index(right) != ordered.index(left) + 1:

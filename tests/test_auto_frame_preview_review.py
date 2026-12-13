@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QMediaPlayer
 
 from test_ui import app, window, populate, pump_until
@@ -184,7 +184,8 @@ def test_unknown_source_auto_fails_closed_without_retries(window, app, tmp_path)
         dialog.reject()
 
 
-def test_controlled_4k_worker_keeps_gui_heartbeat_responsive(window, app, tmp_path, monkeypatch):
+@pytest.mark.parametrize('block_gui', [False, True], ids=['responsive', 'blocked-control'])
+def test_controlled_4k_worker_keeps_gui_heartbeat_responsive(window, app, tmp_path, monkeypatch, block_gui):
     import lumen.ui_frame_grade_preview as module
     populate(window, tmp_path)
     entered, release = threading.Event(), threading.Event()
@@ -192,47 +193,119 @@ def test_controlled_4k_worker_keeps_gui_heartbeat_responsive(window, app, tmp_pa
     result = snapshot()
     result.frame = np.full((2160, 3840, 3), .4, np.float32)
     main_thread = threading.get_ident()
+    clock = time.perf_counter_ns
+
     def capture(*args, **kwargs):
         measured.append(('capture', threading.get_ident()))
         entered.set()
         assert release.wait(5)
         return result
+
     original = module._display_pixels
+
     def presentation(*args, **kwargs):
         measured.append(('presentation', threading.get_ident()))
         return original(*args, **kwargs)
+
     monkeypatch.setattr(module, 'capture_grade_preview_snapshot', capture)
     monkeypatch.setattr(module, '_display_pixels', presentation)
     ticks = []
     timer = QTimer(window)
     timer.setInterval(5)
-    timer.timeout.connect(lambda: ticks.append(time.monotonic()))
+    timer.timeout.connect(lambda: ticks.append(clock()))
     timer.start()
     dialog = window.open_frame_grade_preview()
+    loop = QEventLoop()
+    receipts, sent = [], []
+    phase = []
+
+    class GuiProbe(QObject):
+        ping = Signal(int)
+        finished = Signal()
+
+        @Slot(int)
+        def acknowledge(self, index):
+            if block_gui and index == 0:
+                # Wait for independently scheduled release; do not pump GUI events.
+                assert release.wait(3)
+            receipts.append((index, clock(), threading.get_ident()))
+
+    probe = GuiProbe(window)
+    probe.ping.connect(probe.acknowledge, Qt.ConnectionType.QueuedConnection)
+    probe.finished.connect(loop.quit, Qt.ConnectionType.QueuedConnection)
+
+    def offer_probes():
+        start = clock()
+        phase.append(start)
+        try:
+            # Span longer than the unchanged 500 ms acceptance bound so a
+            # completely blocked GUI cannot pass after late event delivery.
+            for offset_ms in range(0, 650, 50):
+                time.sleep(max(0., (start + offset_ms * 1_000_000 - clock()) / 1e9))
+                sent.append(clock())
+                probe.ping.emit(len(sent) - 1)
+            time.sleep(max(0., (start + 650_000_000 - clock()) / 1e9))
+        finally:
+            phase.append(clock())
+            release.set()
+            probe.finished.emit()
+
+    helper = threading.Thread(target=offer_probes, name='4k-preview-gui-probes')
+    watchdog = QTimer()
+    watchdog.setSingleShot(True)
+    watchdog.timeout.connect(loop.quit)
     try:
         assert entered.wait(2)
         dialog.auto_refresh_checkbox.setChecked(True)
-        # Re-arm at a stable context; use a slow controlled decode to measure UI.
         dialog.auto_timer.stop()
         dialog._auto_due = False
-        pump_for(app, .3)
-        release.set()
+        watchdog.start(3500)
+        helper.start()
+        loop.exec()
+        assert watchdog.isActive(), 'GUI probe loop did not finish'
+        helper.join(timeout=1)
+        assert not helper.is_alive() and len(sent) == 13
+        assert [index for index, _, _ in receipts] == list(range(len(sent)))
+        assert all(thread == main_thread for _, _, thread in receipts)
+        start, end = phase
+        during = [at for _, at, _ in receipts if start <= at < end]
+        service_points = [start, *during, end]
+        gaps = [(b - a) / 1e6 for a, b in zip(service_points, service_points[1:])]
+        delays = [(at - sent[index]) / 1e6 for index, at, _ in receipts]
         pump_until(app, lambda: not window.jobs and dialog.current())
-        gaps = np.diff(ticks) * 1000
+        assert [label for label, _ in measured] == ['capture', 'presentation']
+        assert all(thread != main_thread for _, thread in measured)
+        assert (dialog.canvas.image.width(), dialog.canvas.image.height()) == (3840, 2160)
         evidence = {'frame': [3840, 2160], 'ticks': len(ticks),
-                    'median_gap_ms': float(np.median(gaps)), 'p95_gap_ms': float(np.quantile(gaps, .95)),
-                    'max_gap_ms': float(np.max(gaps)),
-                    'capture_off_gui': measured[0][1] != main_thread,
-                    'presentation_off_gui': measured[1][1] != main_thread}
+                    'held_timer_ticks': sum(start <= at < end for at in ticks),
+                    'held_ms': (end - start) / 1e6,
+                    'gui_receipts_while_held': len(during),
+                    'max_gap_ms': max(gaps), 'max_queue_delay_ms': max(delays),
+                    'capture_off_gui': True, 'presentation_off_gui': True}
         folder = Path(os.environ.get('AUTO_FRAME_REVIEW_EVIDENCE', '../../evidence/independent-review'))
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'gui-responsiveness.json').write_text(json.dumps(evidence, indent=2))
-        assert len(ticks) >= 30 and max(gaps) < 500
-        assert all(thread != main_thread for _, thread in measured)
-        assert dialog.canvas.image.size().width() == 3840
+        name = 'blocked-control' if block_gui else 'responsive'
+        (folder / f'gui-responsiveness-{name}.json').write_text(
+            json.dumps(evidence, indent=2), encoding='utf-8')
+
+        def assert_gui_responsive():
+            assert max(gaps) < 500, f'GUI service gap while 4K worker held: {max(gaps):.1f} ms'
+            assert during, 'No GUI acknowledgments while worker held'
+            assert max(delays) < 500, f'GUI queued event delay: {max(delays):.1f} ms'
+
+        if block_gui:
+            assert not during
+            assert max(delays) >= 500
+            with pytest.raises(AssertionError, match='GUI service gap while 4K worker held'):
+                assert_gui_responsive()
+        else:
+            assert_gui_responsive()
     finally:
+        watchdog.stop()
         timer.stop()
         release.set()
+        if helper.is_alive():
+            helper.join(timeout=1)
         dialog.reject()
 
 

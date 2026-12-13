@@ -12,6 +12,13 @@ ZH_CN = {
     'Project changed while relinking. Choose the source again.': '重新链接时工程已更改。请重新选择源素材。',
 }
 ERROR_ZH_CN = {
+    'Unknown solo track': '未知的独奏轨道',
+    'Invalid solo mute state': '独奏前的静音状态无效',
+    'Incomplete solo mute state in saved project': '保存工程中的独奏前静音状态不完整',
+    'Version 46 projects require an active solo track and its manual mute state': '版本 46 工程需要已启用的独奏轨道及其原始静音状态',
+    'Legacy projects cannot contain solo state': '旧版工程不能包含独奏状态',
+    'No unlocked clips span the playhead': '没有未锁定的片段跨越播放头。',
+    'This track is locked. Choose an unlocked track.': '这条轨道已锁定，请选择未锁定的轨道。',
     'Version 37 projects require track edit locks': '版本 37 工程必须包含轨道编辑锁定状态',
     'Legacy projects cannot contain track edit locks': '旧版工程不能包含轨道编辑锁定状态',
     'Track lock changes may change only the requested lock state': '轨道锁定操作只能更改请求的锁定状态',
@@ -22,6 +29,7 @@ ERROR_ZH_CN = {
     'Unlock populated tracks before changing project dimensions or frame rate': '请先解锁含有片段的轨道，再更改工程尺寸或帧率',
     'Track edit lock must be a boolean': '轨道编辑锁定状态必须是布尔值',
     'Track edit locks must be a list of exactly four booleans': '轨道编辑锁定状态必须是包含四个布尔值的列表',
+    'Track edit locks must match the project track count': '轨道编辑锁定状态列表必须与工程轨道数量一致',
 }
 ERROR_ZH_CN['This source is used by an edit-locked track. Unlock all referencing tracks before replacing it.'] = ZH_CN['This source is used by an edit-locked track. Unlock all referencing tracks before replacing it.']
 ERROR_ZH_CN['Project changed while relinking. Choose the source again.'] = ZH_CN['Project changed while relinking. Choose the source again.']

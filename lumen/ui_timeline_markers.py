@@ -9,12 +9,12 @@ from html import escape
 import re
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QListWidgetItem, QSizePolicy
+from PySide6.QtGui import QTextCursor, QTextOption
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QListWidgetItem
 
 from .i18n import tr, tr_error, locale_events
 from .i18n_widgets import (QDialog, QWidget, QScrollArea, QLineEdit, QPlainTextEdit,
-                           QComboBox, QCheckBox, QFormLayout, QListWidget)
+                           QComboBox, QCheckBox, QListWidget)
 from .timeline_markers import (TIMELINE_MARKER_COLORS, MAX_TIMELINE_MARKER_NAME,
     MAX_TIMELINE_MARKER_COMMENT, MAX_TIMELINE_MARKER_FRAME)
 from .ui_interval_preview import plain_label, action_button, fit_dialog
@@ -130,9 +130,6 @@ class MarkerEditDialog(QDialog):
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget(); body = QVBoxLayout(content)
-        body.addWidget(plain_label(tr(MARKER_SCOPE)))
-        form = QFormLayout(); form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.name = QLineEdit()
         # Qt counts UTF-16 units; the schema counts Unicode code points. Keep
         # enough draft headroom for over-limit input to be rejected, never
@@ -141,6 +138,7 @@ class MarkerEditDialog(QDialog):
         self.name.setMaxLength(MAX_TIMELINE_MARKER_NAME * 8)
         self.name.setAccessibleName(tr('Marker name')); self.name.setMinimumWidth(0)
         self.comment = QPlainTextEdit(); self.comment.setMinimumWidth(0); self.comment.setFixedHeight(105)
+        self.comment.setTabChangesFocus(True)
         self.comment.setAccessibleName(tr('Marker comment'))
         self.comment.setToolTip(tr('Plain text, up to 4096 characters; line breaks are allowed.'))
         self.color = QComboBox(); self.color.setAccessibleName(tr('Marker color'))
@@ -152,13 +150,22 @@ class MarkerEditDialog(QDialog):
         for control in (self.start, self.end):
             control.setMinimumWidth(0); control.setToolTip(tr('Exact project frame number, not seconds or source In/Out.'))
         self.range = QCheckBox(tr('Range marker')); self.range.setAccessibleName(tr('Range marker'))
-        form.addRow(tr('Marker name'), self.name); form.addRow(tr('Marker comment'), self.comment)
-        form.addRow(tr('Marker color'), self.color); form.addRow(tr('Start project frame'), self.start)
-        form.addRow('', self.range); form.addRow(tr('Exclusive end project frame'), self.end)
-        body.addLayout(form)
+        def add_field(text, widget):
+            label = plain_label(tr(text))
+            label.setBuddy(widget)
+            body.addWidget(label)
+            body.addWidget(widget)
+
+        add_field('Marker name', self.name)
+        add_field('Marker comment', self.comment)
+        add_field('Marker color', self.color)
+        add_field('Start project frame', self.start)
+        body.addWidget(self.range)
+        add_field('Exclusive end project frame', self.end)
         self.capture_start_button = action_button('Use playhead as start', self.capture_start, body)
         self.capture_end_button = action_button('Use playhead as exclusive end', self.capture_end, body)
         self.capture_end_button.setText(tr('Use playhead as\nexclusive end'))
+        body.addWidget(plain_label(tr(MARKER_SCOPE)))
         body.addWidget(plain_label(tr(MARKER_BOUNDS)))
         self.status = plain_label(''); body.addWidget(self.status); body.addStretch()
         self.scroll.setWidget(content); layout.addWidget(self.scroll, 1)
@@ -252,7 +259,6 @@ class TimelineMarkersDialog(QDialog):
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget(); body = QVBoxLayout(content)
-        body.addWidget(plain_label(tr(MARKER_SCOPE)))
         self.search = QLineEdit(); self.search.setAccessibleName(tr('Search marker names and comments'))
         self.search.setPlaceholderText(tr('Search marker names and comments')); self.search.setMinimumWidth(0)
         body.addWidget(self.search)
@@ -265,7 +271,15 @@ class TimelineMarkersDialog(QDialog):
         self.marker_list.setWordWrap(True); self.marker_list.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.marker_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body.addWidget(self.marker_list)
-        self.details = plain_label(''); self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.details = QPlainTextEdit()
+        self.details.setAccessibleName(tr('Marker details'))
+        self.details.setReadOnly(True)
+        self.details.setTabChangesFocus(True)
+        self.details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.details.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.details.setMinimumWidth(0)
+        self.details.setMinimumHeight(100)
+        self.details.setMaximumHeight(160)
         body.addWidget(self.details)
         self.point_button = action_button('Add point at playhead…', window.add_timeline_marker_at_playhead, body)
         self.range_button = action_button('Add range marker…', lambda: window.edit_timeline_marker(range_marker=True), body)
@@ -274,6 +288,7 @@ class TimelineMarkersDialog(QDialog):
         self.navigate_button = action_button('Go to marker start', self.navigate_selected, body)
         self.previous_button = action_button('Previous timeline marker', self.previous_marker, body)
         self.next_button = action_button('Next timeline marker', self.next_marker, body)
+        body.addWidget(plain_label(tr(MARKER_SCOPE)))
         body.addWidget(plain_label(tr(MARKER_BOUNDS)))
         self.status = plain_label(''); body.addWidget(self.status); body.addStretch()
         self.scroll.setWidget(content); layout.addWidget(self.scroll, 1)
@@ -332,7 +347,10 @@ class TimelineMarkersDialog(QDialog):
         record = self.selected_record()
         if record is not None:
             self.selected_id = record.id; self.window.selected_timeline_marker_id = record.id
-        self.details.setText(marker_description(self.window.project, record) if record is not None else tr('Select a marker to inspect, edit, delete or navigate.'))
+        details = (marker_description(self.window.project, record) if record is not None
+                   else str(tr('Select a marker to inspect, edit, delete or navigate.')))
+        if marker_comment_text(self.details) != details:
+            set_marker_comment_text(self.details, details)
         for button in (self.edit_button, self.delete_button): button.setEnabled(record is not None)
         self.navigate_button.setEnabled(record is not None and validated_marker_in_bounds(record, self.window.project.duration_frames))
         if hasattr(self.window.timeline, 'marker_selection'):

@@ -20,7 +20,7 @@ import math
 import os
 from pathlib import Path
 import shutil
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time

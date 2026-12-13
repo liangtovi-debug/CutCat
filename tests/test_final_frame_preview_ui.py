@@ -535,10 +535,16 @@ def test_narrow_main_viewer_preserves_all_five_playback_actions(window, app, loc
     assert len(controls) == 5 and controls[0] is w.play_button
     assert controls[3] is w.preview_button and controls[4] is w.final_frame_preview_button
     for button in controls:
-        option = QStyleOptionButton(); option.initFrom(button); option.text = button.text()
+        # IconButton paints the icon alone, retaining the translated text as its accessible name.
+        option = QStyleOptionButton(); button.initStyleOption(option); option.text = ''
         contents = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
-        assert button.fontMetrics().horizontalAdvance(button.text()) <= contents.width()
+        assert not button.icon().isNull() and button.accessibleName() == button.text() and button.text()
+        assert button.iconSize().width() <= contents.width() and button.iconSize().height() <= contents.height()
         assert button.visibleRegion().boundingRect() == button.rect()
         assert viewer.rect().contains(button.geometry())
+    assert all(not left.geometry().intersects(right.geometry()) for left, right in zip(controls, controls[1:]))
+    w.seek_frame(5)
+    controls[1].click(); assert w.timeline.playhead == 4
+    controls[2].click(); assert w.timeline.playhead == 5
     assert w.final_frame_preview_action.isEnabled()
     set_locale('en')

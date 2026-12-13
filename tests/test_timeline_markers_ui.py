@@ -225,8 +225,8 @@ def test_search_filter_stable_id_same_frame_plain_text_and_no_history(window):
     browser.edit_selected(); draft = window.marker_edit_dialog
     assert draft.marker_id == second.id and draft.name.text() == 'Two'; draft.reject()
     browser.search.clear(); choose(browser, first.id)
-    assert browser.details.textFormat() == Qt.TextFormat.PlainText
-    assert '<b>bold?</b>' in browser.details.text() and '&lt;b&gt;' in marker_tooltip(window.project, first)
+    assert browser.details.isReadOnly()
+    assert '<b>bold?</b>' in browser.details.toPlainText() and '&lt;b&gt;' in marker_tooltip(window.project, first)
     browser.color_filter.setCurrentIndex(browser.color_filter.findData('red'))
     assert browser.marker_list.count() == 2 and browser.selected_record().id == first.id
     browser.search.setText('Three'); assert browser.selected_record() is None and not browser.delete_button.isEnabled()
@@ -281,7 +281,7 @@ def test_plain_text_narrow_dpi_keyboard_accessible_live_language(window, app, lo
     for widget in (browser, dialog): widget.fit_available_screen(QRect(0, 0, 360, 440))
     for _ in range(5): app.processEvents()
     assert dialog.name.text() == 'Draft <b>值</b>' and window.project == before
-    assert browser.details.textFormat() == Qt.TextFormat.PlainText and '<script>' in browser.details.text()
+    assert browser.details.isReadOnly() and '<script>' in browser.details.toPlainText()
     for widget in (browser, dialog):
         assert widget.scroll.horizontalScrollBar().maximum() == 0
         assert widget.width() <= 328 and widget.height() <= 376
@@ -351,3 +351,46 @@ def test_project_switch_and_window_close_close_both_dialogs(window):
     window.editor = Editor(Project()); window.refresh()
     assert browser._closed_flag and draft._stale
     window.close_timeline_markers(); assert draft._closed_flag
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh-CN'])
+def test_narrow_marker_details_wrap_and_tab_leaves_comment(window, app, locale):
+    comment = '<b>' + 'NoBreak' * 70 + '</b>'
+    marker = add(window, name='Editing note', start=12, end=24, comment=comment)
+    browser = window.open_timeline_markers()
+    choose(browser, marker.id)
+    dialog = window.edit_timeline_marker(marker.id)
+    before = deepcopy(window.project)
+    for widget in (window, browser, dialog):
+        font = QFont(widget.font())
+        font.setPointSize(15)
+        widget.setFont(font)
+    set_locale(locale)
+    for widget in (browser, dialog):
+        widget.fit_available_screen(QRect(0, 0, 360, 440))
+    for _ in range(5):
+        app.processEvents()
+    assert browser.scroll.horizontalScrollBar().maximum() == 0
+    assert browser.details.horizontalScrollBar().maximum() == 0
+    assert browser.details.isReadOnly()
+    assert browser.details.toPlainText().endswith(comment)
+    last = browser.details.document().lastBlock()
+    browser.details.blockBoundingRect(last)  # Layout this paragraph even offscreen.
+    assert last.layout().lineCount() > 1
+
+    dialog.activateWindow()
+    dialog.name.setFocus()
+    app.processEvents()
+    assert app.focusWidget() is dialog.name
+    focus_stops = (dialog.comment, dialog.color, dialog.start, dialog.range,
+                   dialog.end, dialog.capture_start_button, dialog.capture_end_button)
+    for control in focus_stops:
+        QTest.keyClick(app.focusWidget(), Qt.Key.Key_Tab)
+        app.processEvents()
+        assert app.focusWidget() is control
+        viewport = dialog.scroll.viewport()
+        assert viewport.rect().contains(control.mapTo(viewport, control.rect().center()))
+    assert marker_comment_text(dialog.comment) == comment
+    assert window.project == before
+    dialog.reject()
+    set_locale('en')

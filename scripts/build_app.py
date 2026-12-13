@@ -8,7 +8,10 @@ import argparse
 import importlib.metadata
 import json
 from pathlib import Path
+import os
+import shutil
 import subprocess
+import tempfile
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +21,18 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 from scripts.source_provenance import capture_source_provenance
 from lumen.build_provenance import validate_source_provenance
+
+
+def tracked_assets(root: Path) -> list[Path]:
+    names = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z', '--', 'lumen/assets'])
+    return [Path(os.fsdecode(entry)) for entry in names.split(b'\0') if entry]
+
+
+def stage_assets(root: Path, destination: Path) -> None:
+    for relative in tracked_assets(root):
+        target = destination / relative.relative_to('lumen/assets')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / relative, target)
 
 
 def caption_bundle_args(platform_name):
@@ -64,9 +79,9 @@ def main() -> int:
     provenance_path.write_text(json.dumps(source, indent=2) + '\n', encoding='utf-8')
     launcher = generated / "lumen_launcher.py"
     launcher.write_text("from lumen.main import main\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n", encoding="utf-8")
-    command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--noupx",
+    bundler = 'scripts.macos_bundle_inputs' if sys.platform == 'darwin' else 'PyInstaller'
+    command = [sys.executable, "-m", bundler, "--noconfirm", "--clean", "--onedir", "--noupx",
                "--name", "LumenEdit-Draft", "--icon", str(icon), "--paths", str(ROOT),
-               "--add-data", str(ROOT / "lumen" / "assets") + (";" if sys.platform == "win32" else ":") + "lumen/assets",
                "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build" / "pyinstaller"),
                "--specpath", str(generated), "--exclude-module", "PyQt5", "--exclude-module", "PyQt6",
                "--exclude-module", "sherpa_onnx", "--exclude-module", "sherpa_onnx_core",
@@ -85,8 +100,11 @@ def main() -> int:
         command.extend(['--hidden-import', 'lumen.' + catalog.stem])
     if not args.console:
         command.append("--windowed")
-    command.append(str(launcher))
-    subprocess.run(command, cwd=ROOT, check=True)
+    with tempfile.TemporaryDirectory(prefix='assets-', dir=generated) as assets:
+        stage_assets(ROOT, Path(assets))
+        separator = ';' if sys.platform == 'win32' else ':'
+        command.extend(['--add-data', assets + separator + 'lumen/assets', str(launcher)])
+        subprocess.run(command, cwd=ROOT, check=True)
     if validate_source_provenance(capture_source_provenance(ROOT)) != source:
         raise RuntimeError('Source changed while PyInstaller was running; this draft is not verified')
     print("Draft created under dist/. FFmpeg/ffprobe remain external runtime prerequisites.")

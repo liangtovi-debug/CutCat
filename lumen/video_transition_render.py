@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import time
 
@@ -72,11 +72,122 @@ def picture_filters(clip, project, high_bit):
     return filters + ['format=gbrp16le']
 
 
-def blend_filter(duration):
+def blend_filter(duration, kind='cross_dissolve'):
     if type(duration) is not int or duration < 2:
         raise ValueError('Video transition duration must be at least two frames.')
-    return (f"blend=all_expr='A*(1-(N-1)/{duration-1})+B*((N-1)/{duration-1})'"
-            ':shortest=1:repeatlast=0')
+    d = duration - 1
+    if kind == 'cross_dissolve':
+        expr = f'A*(1-(N-1)/{d})+B*((N-1)/{d})'
+    elif kind == 'dip_to_black':
+        expr = f'if(lte((N-1)/{d},0.5),A*(1-2*(N-1)/{d}),B*(2*(N-1)/{d}-1))'
+    elif kind == 'dip_to_white':
+        expr = f'if(lte((N-1)/{d},0.5),A+(65535-A)*(2*(N-1)/{d}),65535-(65535-B)*(2*(N-1)/{d}-1))'
+    elif kind == 'flash_cut':
+        t = f'((N-1)/{d})'
+        f_in = f'(2*{t})*(2*{t})*(2*{t})'
+        f_out = f'(2*(1-{t}))*(2*(1-{t}))*(2*(1-{t}))'
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte({t},0.5),A+(65535-A)*{f_in},B+(65535-B)*{f_out})))'
+    elif kind == 'glitch_cut':
+        t = f'((N-1)/{d})'
+        c0 = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(mod(floor(Y/max(2,H/18))+N*5,7),4),B,if(lte({t},0.5),A,B))))'
+        c1 = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(mod(floor(Y/max(2,H/18))+N*3+2,7),3),B,if(lte({t},0.5),A,B))))'
+        c2 = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(mod(floor(Y/max(2,H/18))+N*7+4,7),4),A,if(lte({t},0.5),A,B))))'
+        return f"blend=c0_expr='{c0}':c1_expr='{c1}':c2_expr='{c2}':shortest=1:repeatlast=0"
+    elif kind == 'wipe_left':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(X/W,1-(N-1)/{d}),B,A)))'
+    elif kind == 'wipe_right':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(X/W,(N-1)/{d}),B,A)))'
+    elif kind == 'wipe_up':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(Y/H,1-(N-1)/{d}),B,A)))'
+    elif kind == 'wipe_down':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(Y/H,(N-1)/{d}),B,A)))'
+    elif kind == 'iris_open':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(hypot((X-W/2)/(W/2),(Y-H/2)/(H/2)),1.42*(N-1)/{d}),B,A)))'
+    elif kind == 'iris_close':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(hypot((X-W/2)/(W/2),(Y-H/2)/(H/2)),1.42*(1-(N-1)/{d})),B,A)))'
+    elif kind == 'barn_door_open':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(abs(X-W/2)/(W/2),(N-1)/{d}),B,A)))'
+    else:
+        raise ValueError('Unsupported video transition kind')
+    return f"blend=all_expr='{expr}':shortest=1:repeatlast=0"
+
+
+def transition_filter_graph(duration, width, height, kind='cross_dissolve',
+                            left_label='side0', right_label='side1', out_label='out'):
+    """Build pure-gbrp16le filtergraph stages joining two equal-duration clips.
+
+    Frame 0 is guaranteed to match left_label exactly and frame (duration-1)
+    to match right_label exactly, with zero 8-bit conversion or chroma subsampling.
+    """
+    if type(duration) is not int or duration < 2:
+        raise ValueError('Video transition duration must be at least two frames.')
+    if type(width) is not int or type(height) is not int or width < 2 or height < 2:
+        raise ValueError('Invalid transition frame dimensions.')
+    d = duration - 1
+    # Quintic smooth-step for snappy whip acceleration at the midpoint (crop uses 0-based n).
+    nt = f'(n/{d})'
+    whip_p = f'(10*{nt}*{nt}*{nt}-15*{nt}*{nt}*{nt}*{nt}+6*{nt}*{nt}*{nt}*{nt}*{nt})'
+    if kind == 'whip_left':
+        x_expr = f'min({width},max(0,round({width}*{whip_p})))'
+        return [f"[{left_label}][{right_label}]hstack=inputs=2,crop=w={width}:h={height}:x='{x_expr}':y=0[{out_label}]"]
+    if kind == 'whip_right':
+        x_expr = f'min({width},max(0,round({width}*(1-{whip_p}))))'
+        return [f"[{right_label}][{left_label}]hstack=inputs=2,crop=w={width}:h={height}:x='{x_expr}':y=0[{out_label}]"]
+    if kind == 'whip_up':
+        y_expr = f'min({height},max(0,round({height}*{whip_p})))'
+        return [f"[{left_label}][{right_label}]vstack=inputs=2,crop=w={width}:h={height}:x=0:y='{y_expr}'[{out_label}]"]
+    if kind == 'whip_down':
+        y_expr = f'min({height},max(0,round({height}*(1-{whip_p}))))'
+        return [f"[{right_label}][{left_label}]vstack=inputs=2,crop=w={width}:h={height}:x=0:y='{y_expr}'[{out_label}]"]
+    if kind in ('zoom_in', 'flash_zoom'):
+        # scale(eval=frame) uses 1-based n; crop uses 0-based n; blend uses 1-based N.
+        peak = '0.95' if kind == 'flash_zoom' else '0.85'
+        ts = f'max(0,(n-1)/{d})'
+        tr_s = f'max(0,1-(n-1)/{d})'
+        tc = f'(n/{d})'
+        tr_c = f'(1-n/{d})'
+        w0_s = f'max({width},trunc({width}*(1+{peak}*{ts}*{ts})/2)*2)'
+        h0_s = f'max({height},trunc({height}*(1+{peak}*{ts}*{ts})/2)*2)'
+        w0_c = f'max({width},trunc({width}*(1+{peak}*{tc}*{tc})/2)*2)'
+        h0_c = f'max({height},trunc({height}*(1+{peak}*{tc}*{tc})/2)*2)'
+        w1_s = f'max({width},trunc({width}*(1+{peak}*{tr_s}*{tr_s})/2)*2)'
+        h1_s = f'max({height},trunc({height}*(1+{peak}*{tr_s}*{tr_s})/2)*2)'
+        w1_c = f'max({width},trunc({width}*(1+{peak}*{tr_c}*{tr_c})/2)*2)'
+        h1_c = f'max({height},trunc({height}*(1+{peak}*{tr_c}*{tr_c})/2)*2)'
+        z0 = f'{out_label}_z0'
+        z1 = f'{out_label}_z1'
+        blend_kind = 'flash_cut' if kind == 'flash_zoom' else 'cross_dissolve'
+        return [
+            f"[{left_label}]scale=w='{w0_s}':h='{h0_s}':eval=frame:flags=bicubic,"
+            f"crop=w={width}:h={height}:x='({w0_c}-{width})/2':y='({h0_c}-{height})/2'[{z0}]",
+            f"[{right_label}]scale=w='{w1_s}':h='{h1_s}':eval=frame:flags=bicubic,"
+            f"crop=w={width}:h={height}:x='({w1_c}-{width})/2':y='({h1_c}-{height})/2'[{z1}]",
+            f"[{z0}][{z1}]" + blend_filter(duration, blend_kind) + f"[{out_label}]",
+        ]
+    if kind == 'zoom_out':
+        ts = f'max(0,(n-1)/{d})'
+        tr_s = f'max(0,1-(n-1)/{d})'
+        tr_c = f'(1-n/{d})'
+        w0_s = f'min({width},max(4,trunc({width}*(1-0.46*{ts}*{ts})/2)*2))'
+        h0_s = f'min({height},max(4,trunc({height}*(1-0.46*{ts}*{ts})/2)*2))'
+        w1_s = f'max({width},trunc({width}*(1+0.45*{tr_s}*{tr_s})/2)*2)'
+        h1_s = f'max({height},trunc({height}*(1+0.45*{tr_s}*{tr_s})/2)*2)'
+        w1_c = f'max({width},trunc({width}*(1+0.45*{tr_c}*{tr_c})/2)*2)'
+        h1_c = f'max({height},trunc({height}*(1+0.45*{tr_c}*{tr_c})/2)*2)'
+        t = f'((N-1)/{d})'
+        inner_x = f'lte(abs(X-W/2),max(0,(W/2)*(1-0.46*{t}*{t})-2))'
+        inner_y = f'lte(abs(Y-H/2),max(0,(H/2)*(1-0.46*{t}*{t})-2))'
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if({inner_x}*{inner_y},A*(1-{t}*{t})+B*{t}*{t},B)))'
+        z0 = f'{out_label}_z0'
+        z1 = f'{out_label}_z1'
+        return [
+            f"[{left_label}]scale=w='{w0_s}':h='{h0_s}':eval=frame:flags=bicubic,"
+            f"pad=w={width}:h={height}:x='({width}-iw)/2':y='({height}-ih)/2':eval=frame:color=black[{z0}]",
+            f"[{right_label}]scale=w='{w1_s}':h='{h1_s}':eval=frame:flags=bicubic,"
+            f"crop=w={width}:h={height}:x='({w1_c}-{width})/2':y='({h1_c}-{height})/2'[{z1}]",
+            f"[{z0}][{z1}]blend=all_expr='{expr}':shortest=1:repeatlast=0[{out_label}]",
+        ]
+    return [f'[{left_label}][{right_label}]' + blend_filter(duration, kind) + f'[{out_label}]']
 
 
 @dataclass(frozen=True)
@@ -159,10 +270,13 @@ def prepare_video_transitions(engine, project, high_bit=False, cancel=None):
             if clip.grade.enabled and clip.grade.lut_path and clip.grade.lut_strength > 0:
                 identity['lut'] = _lut_fingerprint(clip.grade.lut_path)
             identities.append(identity)
-        fingerprint = hashlib.sha256(json.dumps(dict(
+        fp_payload = dict(
             algorithm=TRANSITION_ALGORITHM, decoder=decoder, sources=identities,
             width=project.width, height=project.height, fps_num=project.fps_num,
-            fps_den=project.fps_den, high_bit=high_bit, duration=plan.duration),
+            fps_den=project.fps_den, high_bit=high_bit, duration=plan.duration)
+        if plan.transition.kind != 'cross_dissolve':
+            fp_payload['kind'] = plan.transition.kind
+        fingerprint = hashlib.sha256(json.dumps(fp_payload,
             sort_keys=True, default=str).encode()).hexdigest()
         target = cache / (fingerprint + '.mkv')
         with engine._cache_lock:
@@ -176,7 +290,9 @@ def prepare_video_transitions(engine, project, high_bit=False, cancel=None):
                         filters = [f'settb=expr={project.fps_den}/{project.fps_num}', 'setpts=N',
                                    *picture_filters(clip, project, high_bit)]
                         graph.append(f'[{index}:V:0]' + ','.join(filters) + f'[side{index}]')
-                    graph.append('[side0][side1]' + blend_filter(plan.duration) + '[out]')
+                    graph.extend(transition_filter_graph(
+                        plan.duration, project.width, project.height, plan.transition.kind,
+                        left_label='side0', right_label='side1', out_label='out'))
                     _run([ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', '-cpuflags', '0',
                           '-filter_complex_threads', '1',
                           '-protocol_whitelist', 'file,pipe', '-i', str(windows[0]),

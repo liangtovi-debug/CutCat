@@ -62,7 +62,9 @@ class GapClosePlan:
 
 def _discover(project, track, playhead):
     from .model import MAX_CAPTION_FRAME, _integer
-    _integer(track, 'gap target track', 0, 3)
+    _integer(track, 'gap target track')
+    if track not in project.all_tracks:
+        raise ValueError('Unknown gap target track')
     _integer(playhead, 'captured gap playhead', 0, MAX_CAPTION_FRAME)
     ordered = sorted((clip for clip in project.clips if clip.track == track),
                      key=lambda clip: (clip.start, clip.id))
@@ -78,7 +80,8 @@ def _candidate(editor, track, playhead, *, participating_tracks=None,
     project.validate()
     gap = _discover(project, track, playhead)
     tracks = participation(track, participating_tracks, follow_captions, follow_stickers,
-        operation='Gap close', field_prefix='gap', target_label='the target track')
+        operation='Gap close', field_prefix='gap', target_label='the target track',
+        known_tracks=project.all_tracks)
     duration = gap.end - gap.start
     delta = sample_boundary(gap.start, project.fps) - sample_boundary(gap.end, project.fps)
     impacts = []
@@ -106,6 +109,9 @@ def _candidate(editor, track, playhead, *, participating_tracks=None,
                     message='Gap close would change relative audio synchronization at this sample-grid phase; choose another gap or project frame')
             item.start = start
     editor._guard_track_edit_locks(editor.project, project)
+    # The guarded live commit also projects beats; the signed preview must
+    # contain the same positions before validating or hashing the candidate.
+    editor._sync_soundtrack_beats(editor.project, project)
     project.validate()
     return project, gap, tracks, tuple(impacts)
 

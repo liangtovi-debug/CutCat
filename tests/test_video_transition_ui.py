@@ -300,8 +300,11 @@ def test_async_preflight_liveness_survives_delayed_qt_paint(pair, monkeypatch):
     observed = []
     class SlowPaint(QWidget):
         def paintEvent(self, event):
-            started = time.monotonic(); time.sleep(.09)
-            observed.append((time.monotonic() - started, threading.get_ident()))
+            # On Windows Python 3.12, monotonic can quantize a real 90 ms
+            # sleep down to 78 ms. Measure this short interval precisely.
+            started = time.perf_counter()
+            time.sleep(.09)
+            observed.append((time.perf_counter() - started, threading.get_ident()))
             super().paintEvent(event)
     def paint_delay():
         # A real offscreen QWidget paint event, not merely a sleep labelled as

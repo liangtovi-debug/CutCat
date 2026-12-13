@@ -31,7 +31,10 @@ def state(editor):
 
 
 def test_schema41_appended_default_independence_strict_save_and_canonical_offsets(tmp_path):
-    assert VERSION == 43 and fields(Clip)[-1].name == 'audio_gain_keyframes'
+    names = [item.name for item in fields(Clip)]
+    assert VERSION == 43 and names[names.index('audio_gain_keyframes'):] == [
+        'audio_gain_keyframes', 'frame_interpolation', 'beauty', 'mask', 'spatial_key',
+    ]
     a, b = Clip('a','m',0,0,0,1), Clip('b','m',1,0,0,1)
     a.audio_gain_keyframes.append(AudioGainKeyframe(0,-0.0))
     assert b.audio_gain_keyframes == []

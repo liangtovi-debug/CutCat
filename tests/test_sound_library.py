@@ -51,9 +51,9 @@ def entry(path):
 
 def test_builtin_original24_verified_bilingual_and_immutable():
     entries = [item for item in sounds.builtin_sounds() if item.origin == 'procedural']
-    assert len(entries) == 24
-    assert len({item.id for item in entries}) == 24
-    assert {item.category for item in entries} == set(sounds.CATEGORIES) - {'foley'}
+    assert len(entries) == 40
+    assert len({item.id for item in entries}) == 40
+    assert {item.category for item in entries} == set(sounds.CATEGORIES)
     for item in entries:
         assert item.path.is_absolute()
         assert item.source_sha256 == item.sha256

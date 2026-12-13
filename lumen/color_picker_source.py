@@ -16,16 +16,18 @@ import json
 import math
 import os
 from pathlib import Path
-import subprocess
+from stat import S_ISREG
+from . import media_process as subprocess
 import tempfile
 import time
 
 import numpy as np
 
 from .color import apply_grade, normalize_input
-from .color_media import active_picture_size, source_rgb_filters, normalized_restoration
+from .color_media import active_picture_size, fitted_picture_filters, source_rgb_filters, normalized_restoration
 from .color_source import source_color_from_stream, validate_input_assignment
-from .media import ffmpeg_binary, ffprobe_binary
+from .file_identity import path_matches_descriptor, same_file_state
+from .media import APPLE_CUSTOM_GAMMA_TAG, apple_log_stream_with_range, ffmpeg_binary, ffprobe_binary
 
 MAX_PIXELS = 8_388_608
 MAX_TIMEOUT = 120.0
@@ -67,11 +69,22 @@ def _signature(project, clip_id):
 
 def _source_identity(path):
     source = Path(path).expanduser().resolve(strict=True)
-    stat = source.stat()
-    if not source.is_file():
+    info = source.stat()
+    if not S_ISREG(info.st_mode):
         raise PickerSourceError('Color picking requires a local media file.')
-    return (str(source), stat.st_dev, stat.st_ino, stat.st_size,
-            stat.st_mtime_ns, stat.st_ctime_ns)
+    if os.name == 'nt':
+        # Windows path-stat ctime may be creation time. A descriptor exposes
+        # NTFS change time even after a same-size edit restores the old mtime.
+        descriptor = os.open(source, os.O_RDONLY | os.O_BINARY)
+        try:
+            opened = os.fstat(descriptor)
+            after = source.stat()
+            if not same_file_state(info, after) or not path_matches_descriptor(after, opened):
+                raise PickerSourceError('Selected source or clip changed during color picking.')
+            info = opened
+        finally:
+            os.close(descriptor)
+    return (str(source), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 @dataclass(frozen=True)
@@ -161,7 +174,7 @@ def _grade_lut_identity(grade, cancel=None, deadline=float('inf')):
     return (*before, digest.hexdigest())
 
 
-def _run(args, budget, cancel, deadline):
+def _run(args, budget, cancel, deadline, *, require_clean=False):
     """Bound output and lifetime; cancellation always kills and reaps children."""
     _check(cancel, deadline)
     process = None
@@ -176,7 +189,7 @@ def _run(args, budget, cancel, deadline):
             _check(cancel, deadline)
             if os.fstat(out.fileno()).st_size > budget or os.fstat(err.fileno()).st_size > 65536:
                 raise PickerSourceError('Color picker decoder exceeded its output budget.')
-            if process.returncode:
+            if process.returncode or (require_clean and os.fstat(err.fileno()).st_size):
                 err.seek(0)
                 raise PickerSourceError(err.read(65536)[-4000:].decode(errors='replace')
                                         or 'Cannot decode selected source frame.')
@@ -236,8 +249,11 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
         if clip.grade.input_encoding == 'apple_log_bt2020' or media.input_encoding == 'apple_log_bt2020':
             validate_input_assignment(media, clip.grade.input_encoding)
         source = identity.source_identity[0]
+        entries = 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data'
+        if clip.grade.input_encoding == 'apple_log_bt2020':
+            entries += f':stream=codec_name,codec_tag_string:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
         probe = _run([ffprobe_binary(), '-v', 'error', '-select_streams', 'V:0',
-                      '-show_entries', 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data',
+                      '-show_entries', entries,
                       '-of', 'json', '-protocol_whitelist', 'file,pipe', source], 65536, cancel, deadline)
         data = json.loads(probe)
         if not isinstance(data, dict) or len(data.get('streams', [])) != 1:
@@ -247,8 +263,14 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
                 for key in ('width', 'height'))
                 or stream['width'] * stream['height'] > 33_554_432):
             raise PickerSourceError('Color picker source exceeds its memory budget.')
-        info = (source_color_from_stream(stream, input_encoding=clip.grade.input_encoding)
-                if clip.grade.input_encoding == 'apple_log_bt2020' else source_color_from_stream(stream))
+        if clip.grade.input_encoding == 'apple_log_bt2020':
+            stream = apple_log_stream_with_range(
+                source, stream, data.get('format'), 'V:0',
+                read_output=lambda args: _run(args, 65536, cancel, min(deadline, time.monotonic() + 10),
+                                              require_clean=True))
+            info = source_color_from_stream(stream, input_encoding=clip.grade.input_encoding)
+        else:
+            info = source_color_from_stream(stream)
         # pal8 can carry transparency even without a named alpha plane.
         if _has_alpha(info.pixel_format):
             raise PickerSourceError('Color picking does not support transparent source formats.')
@@ -269,10 +291,7 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
             temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                         f'trim=start_frame={source_frame}:end_frame={source_frame + 1}']
         spatial = [*source_rgb_filters(source, timeout, PickerSourceError, info),
-                   'scale=w=iw*sar:h=ih:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-                   'format=rgb48le', 'setsar=1',
-                   f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-                   'format=rgb48le']
+                   *fitted_picture_filters(width, height)]
         _check(cancel, deadline)
         # Measure the requested frame too: a source may change dimensions midstream.
         aw, ah = active_picture_size(source, [*temporal, *spatial], width, height, deadline - time.monotonic(),

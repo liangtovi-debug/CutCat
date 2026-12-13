@@ -6,16 +6,28 @@ no selection.  Preview quality is deliberately described separately.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialogButtonBox, QVBoxLayout
+import re
 
-from .color_output import H264_8BIT, PRORES_10BIT, validate_export_profile
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QVBoxLayout
+
+from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, PRORES_10BIT,
+                           AV1_TARGET_BITRATE_DISABLED, BITRATE_ERROR, BITRATE_PROFILES, CUSTOM_SIZE_ERROR,
+                           av1_target_bitrate_blocked,
+                           UHD_LANDSCAPE, UHD_PORTRAIT, UHD8_LANDSCAPE, ExportSettings,
+                           validate_8k_timing,
+                           validate_delivery_size, validate_export_profile, validate_video_bitrate)
+from .export_timing import EXPORT_FPS, ExportTiming
 from .i18n import locale_events, tr, tr_error
 # Keep the optional catalog visible to frozen-app dependency collection.
 from .i18n_catalog_color_foundation import VALIDATION_MESSAGES
-from .i18n_widgets import (QComboBox, QDialog, QGroupBox, QLabel, QPushButton,
+from .i18n_widgets import (QCheckBox, QComboBox, QDialog, QGroupBox, QLabel, QLineEdit, QPushButton,
                            QScrollArea, QWidget)
 from .ui_style import apply_ui_layout_tokens
+
+
+_OUTPUT_RATES = {str(rate): rate for _, rate in EXPORT_FPS}
+_OUTPUT_SIZES = {'3840x2160': UHD_LANDSCAPE, '2160x3840': UHD_PORTRAIT, '7680x4320': UHD8_LANDSCAPE}
 
 
 def _note(text='', *, secondary=False):
@@ -31,14 +43,20 @@ def _note(text='', *, secondary=False):
 class ExportProfileDialog(QDialog):
     """Choose an SDR export; ``selected_profile`` is None until accepted."""
 
-    def __init__(self, project, parent=None):
+    def __init__(self, project, parent=None, *, include_resolution=False):
         super().__init__(parent)
         self.project = project
         self.selected_profile: str | None = None
+        self.selected_settings: ExportSettings | None = None
         self._finished = False
         self._validation_error: ValueError | None = None
         self.setWindowTitle(tr('Choose export format'))
         self.setModal(True)
+        self.output_size_choice = None
+        self.output_rate_choice = None
+        self.optical_flow_choice = None
+        self._optical_flow_requested = False
+        self.video_bitrate = None
         self.setMinimumSize(380, 360)
         self.resize(640, 580)
 
@@ -48,6 +66,29 @@ class ExportProfileDialog(QDialog):
         heading = _note(tr('Export color and quality'))
         heading.setProperty('sectionHeading', True)
         layout.addWidget(heading)
+        if include_resolution:
+            size_label = QLabel(tr('Output resolution'))
+            self.output_size_choice = QComboBox()
+            self.output_size_choice.setObjectName('exportOutputSize')
+            self.output_size_choice.setAccessibleName(tr('Output resolution'))
+            size_label.setBuddy(self.output_size_choice)
+            self.output_size_choice.addItem(tr('Match project ({width} × {height})',
+                                              width=project.width, height=project.height), None)
+            self.output_size_choice.addItem(tr('4K landscape (3840 × 2160)'), '3840x2160')
+            self.output_size_choice.addItem(tr('4K portrait (2160 × 3840)'), '2160x3840')
+            self.output_size_choice.addItem(tr('Custom size'), 'custom')
+            self.output_size_choice.addItem(tr('8K landscape (7680 × 4320, H.265 only)'), '7680x4320')
+            layout.addWidget(size_label)
+            layout.addWidget(self.output_size_choice)
+            self.custom_size_fields = QWidget()
+            fields = QHBoxLayout(self.custom_size_fields)
+            fields.setContentsMargins(0, 0, 0, 0)
+            self.custom_width = self._dimension_field(fields, tr('Width (px)'), 'exportCustomWidth', project.width)
+            self.custom_height = self._dimension_field(fields, tr('Height (px)'), 'exportCustomHeight', project.height)
+            layout.addWidget(self.custom_size_fields)
+            self.uhd8_note = _note(tr('8K upscales up to a 4K project. It adds no source detail; requires H.265, up to 30 fps and automatic quality.'), secondary=True)
+            layout.addWidget(self.uhd8_note)
+            layout.addWidget(_note(tr('The whole picture fits without cropping or stretching. A different aspect ratio adds black bars.'), secondary=True))
         layout.addWidget(_note(tr('Choose the delivery format, then choose a new filename. Your project and source files stay unchanged.'), secondary=True))
 
         scroll = QScrollArea()
@@ -57,6 +98,22 @@ class ExportProfileDialog(QDialog):
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 0, 6, 0)
         body.setSpacing(12)
+        if include_resolution:
+            rate_label = QLabel(tr('Export frame rate'))
+            self.output_rate_choice = QComboBox()
+            self.output_rate_choice.setObjectName('exportFrameRate')
+            self.output_rate_choice.setAccessibleName(tr('Export frame rate'))
+            rate_label.setBuddy(self.output_rate_choice)
+            self.output_rate_choice.addItem(tr('Match project ({fps} fps)', fps=f'{float(project.fps):g}'), None)
+            for label, rate in EXPORT_FPS:
+                self.output_rate_choice.addItem(tr('{fps} fps', fps=label), str(rate))
+            body.addWidget(rate_label)
+            body.addWidget(self.output_rate_choice)
+            self.optical_flow_choice = QCheckBox(tr('Optical flow'))
+            self.optical_flow_choice.setObjectName('exportOpticalFlow')
+            body.addWidget(self.optical_flow_choice)
+            self.flow_note = _note(secondary=True)
+            body.addWidget(self.flow_note)
         group = QGroupBox(tr('Delivery format'))
         group_layout = QVBoxLayout(group)
         group_layout.setSpacing(10)
@@ -65,8 +122,19 @@ class ExportProfileDialog(QDialog):
         self.profile_choice.setAccessibleName(tr('Delivery format'))
         self.profile_choice.addItem(tr('H.264 · 8-bit SDR · MP4 (default)'), H264_8BIT.key)
         self.profile_choice.addItem(tr('ProRes 422 HQ · 10-bit SDR · MOV'), PRORES_10BIT.key)
+        self.profile_choice.addItem(tr('H.264 · GPU Hardware Accelerated · MP4'), H264_HW_8BIT.key)
+        self.profile_choice.addItem(tr('H.265 (HEVC) · 8-bit SDR · MP4'), HEVC_8BIT.key)
+        self.profile_choice.addItem(tr('AV1 · 8-bit SDR · MP4'), AV1_8BIT.key)
         self.profile_choice.setCurrentIndex(0)
         group_layout.addWidget(self.profile_choice)
+        if include_resolution:
+            self.video_bitrate = self._dimension_field(group_layout, tr('Target video bitrate (Mbps)'),
+                                                        'exportVideoBitrate', '')
+            self.video_bitrate.setPlaceholderText(tr('Automatic'))
+            self.bitrate_note = _note(tr('Leave blank for automatic quality. The target is not a fixed bitrate or file size.'), secondary=True)
+            group_layout.addWidget(self.bitrate_note)
+            self.av1_bitrate_note = _note(tr('A target bitrate uses faster AV1 encoding, which can trade image detail for bitrate control.'), secondary=True)
+            group_layout.addWidget(self.av1_bitrate_note)
         self.profile_detail = _note()
         group_layout.addWidget(self.profile_detail)
         self.profile_limits = _note()
@@ -108,15 +176,94 @@ class ExportProfileDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.profile_choice.currentIndexChanged.connect(self._profile_changed)
+        if self.output_size_choice is not None:
+            self.output_size_choice.currentIndexChanged.connect(self._profile_changed)
+            self.custom_width.textChanged.connect(self._profile_changed)
+            self.custom_height.textChanged.connect(self._profile_changed)
+        if self.video_bitrate is not None:
+            self.video_bitrate.textChanged.connect(self._clear_validation)
+        if self.output_rate_choice is not None:
+            self.output_rate_choice.currentIndexChanged.connect(self._profile_changed)
+            self.optical_flow_choice.toggled.connect(self._remember_optical_flow)
+            locale_events.changed.connect(self._update_optical_flow)
         locale_events.changed.connect(self._refresh_error)
         self._profile_changed()
         apply_ui_layout_tokens(self)
 
+    @staticmethod
+    def _dimension_field(layout, title, name, initial):
+        label = QLabel(title)
+        field = QLineEdit()
+        field.setObjectName(name)
+        field.setAccessibleName(title)
+        field.setText(str(initial))
+        label.setBuddy(field)
+        layout.addWidget(label)
+        layout.addWidget(field)
+        return field
+
+    def _selected_size(self):
+        key = self.output_size_choice.currentData() if self.output_size_choice is not None else None
+        if key != 'custom':
+            return _OUTPUT_SIZES.get(key)
+        values = [field.text().strip() for field in (self.custom_width, self.custom_height)]
+        if any(not s or len(s) > 4 or not s.isascii() or not s.isdecimal() for s in values):
+            raise ValueError(CUSTOM_SIZE_ERROR)
+        size = tuple(map(int, values))
+        validate_delivery_size(size)
+        return size
+
+    @staticmethod
+    def _bitrate_supported(profile, size):
+        return profile in BITRATE_PROFILES and size != UHD8_LANDSCAPE
+
+    def _selected_bitrate(self, profile, size):
+        if self.video_bitrate is None or not self._bitrate_supported(profile, size):
+            return None
+        value = self.video_bitrate.text().strip()
+        if not value:
+            return None
+        if not re.fullmatch(r'[0-9]{1,3}(?:[.,][0-9]{1,3})?', value):
+            raise ValueError(BITRATE_ERROR)
+        whole, _, decimals = value.replace(',', '.').partition('.')
+        kbps = int(whole) * 1000 + int(decimals.ljust(3, '0'))
+        validate_video_bitrate(profile, kbps)
+        return kbps
+
+    def _remember_optical_flow(self, checked):
+        if self.optical_flow_choice.isEnabled():
+            self._optical_flow_requested = checked
+            self._clear_validation()
+
+    def _update_optical_flow(self, *_):
+        if self.optical_flow_choice is None:
+            return
+        rate = _OUTPUT_RATES.get(self.output_rate_choice.currentData())
+        try:
+            size = self._selected_size()
+            error = ExportTiming(rate).optical_flow_error(self.project, self.profile_choice.currentData(), size)
+        except ValueError:
+            error = CUSTOM_SIZE_ERROR
+        self.optical_flow_choice.setEnabled(error is None)
+        # Show only the effective value without discarding the user's draft.
+        with QSignalBlocker(self.optical_flow_choice):
+            self.optical_flow_choice.setChecked(error is None and self._optical_flow_requested)
+        self.flow_note.setText(tr(error or 'Optical flow generates intermediate frames. It can be slow and may distort complex motion. Audio timing is unchanged.'))
+
     def _profile_changed(self, *_):
-        self.selected_profile = None
-        self._validation_error = None
-        self.validation_notice.clear()
-        self.validation_notice.hide()
+        if self.output_size_choice is not None:
+            self.custom_size_fields.setVisible(self.output_size_choice.currentData() == 'custom')
+            self.uhd8_note.setVisible(self.output_size_choice.currentData() == '7680x4320')
+        self._update_optical_flow()
+        if self.video_bitrate is not None:
+            supported = self._bitrate_supported(self.profile_choice.currentData(),
+                                                _OUTPUT_SIZES.get(self.output_size_choice.currentData()))
+            self.video_bitrate.setEnabled(supported)
+            self.bitrate_note.setVisible(supported)
+            self.av1_bitrate_note.setVisible(supported and self.profile_choice.currentData() == AV1_8BIT.key)
+            if av1_target_bitrate_blocked(self.profile_choice.currentData()):
+                self.av1_bitrate_note.setText(tr(AV1_TARGET_BITRATE_DISABLED))
+        self._clear_validation()
         if self.profile_choice.currentData() == PRORES_10BIT.key:
             self.profile_detail.setText(tr('SDR Rec.709 only. The graded RGB16 cache clamps values to 0–1, then the export converts to 10-bit YUV 4:2:2. This is not HDR or an unbounded floating-point master.'))
             self.profile_limits.setText(tr('Existing basic captions and verified static PNG stickers are supported without reducing the background video to 8-bit. Gaussian blur and high-precision radial vignette are supported in native RGB16. Runtime checks require working 10-bit drawtext for captions, 10-bit overlay for stickers and RGB16 effects. Failures block export; there is no silent fallback. Animated sticker packs and unverified clip effects remain blocked. Disable them or choose H.264. ProRes files are substantially larger.'))
@@ -129,8 +276,22 @@ class ExportProfileDialog(QDialog):
             self.effect_note.hide()
             self.graphics_note.clear()
             self.graphics_note.hide()
+            if self.profile_choice.currentData() == HEVC_8BIT.key:
+                self.profile_detail.setText(tr('H.265 (HEVC): 8-bit Rec.709 SDR in MP4. Uses CPU encoding; playback requires HEVC support.'))
+                self.profile_limits.setText(tr('Supports up to 4K UHD or 8K landscape at up to 30 fps with automatic quality. No HDR, 10-bit or GPU encoding for this format.'))
+                return
+            if self.profile_choice.currentData() == AV1_8BIT.key:
+                self.profile_detail.setText(tr('AV1: 8-bit Rec.709 SDR in MP4. CPU encoding can be slow; playback requires AV1 support.'))
+                self.profile_limits.setText(tr('Supports output up to 4K UHD. No HDR, 10-bit or GPU encoding for this format.'))
+                return
             self.profile_detail.setText(tr('Standard SDR Rec.709 delivery: H.264, 8-bit YUV 4:2:0 in MP4. Smaller files for everyday sharing.'))
             self.profile_limits.setText(tr('Uses the existing effects, sticker and caption pipeline. Higher-bit-depth sources are delivered as 8-bit; this profile is not HDR.'))
+
+    def _clear_validation(self, *_):
+        self.selected_profile = self.selected_settings = None
+        self._validation_error = None
+        self.validation_notice.clear()
+        self.validation_notice.hide()
 
     def _refresh_error(self, *_):
         if self._validation_error is None:
@@ -144,29 +305,44 @@ class ExportProfileDialog(QDialog):
         if self._finished:
             return
         profile = self.profile_choice.currentData()
+        rate_key = self.output_rate_choice.currentData() if self.output_rate_choice is not None else None
+        rate = _OUTPUT_RATES.get(rate_key)
         try:
-            validate_export_profile(self.project, profile)
+            size = self._selected_size()
+            bitrate = self._selected_bitrate(profile, size)
+            flow = (self._optical_flow_requested
+                    and ExportTiming(rate).optical_flow_error(self.project, profile, size) is None)
+            validate_export_profile(self.project, profile, output_size=size)
+            timing = ExportTiming(rate, flow)
+            validate_8k_timing(self.project, size, timing, bitrate)
+            timing.validate_optical_flow(self.project, profile, size)
         except ValueError as exc:
-            self.selected_profile = None
+            self.selected_profile = self.selected_settings = None
             self._validation_error = exc
             self._refresh_error()
             return
         self.selected_profile = profile
+        self.selected_settings = ExportSettings(profile, size, rate, flow, bitrate)
         self._finished = True
         super().accept()
 
     def reject(self):
-        self.selected_profile = None
+        self.selected_profile = self.selected_settings = None
         self._finished = True
         super().reject()
 
     def showEvent(self, event):
         # A reused dialog must not leak an earlier accepted selection.
-        self.selected_profile = None
+        self.selected_profile = self.selected_settings = None
         self._finished = False
         self._validation_error = None
         self.validation_notice.clear()
         self.validation_notice.hide()
+        if self.optical_flow_choice is not None:
+            self._optical_flow_requested = False
+            self._update_optical_flow()
+        if self.video_bitrate is not None:
+            self.video_bitrate.clear()
         super().showEvent(event)
 
 
@@ -180,6 +356,17 @@ def choose_export_profile(project, parent=None) -> str | None:
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             return dialog.selected_profile
+        return None
+    finally:
+        dialog.deleteLater()
+
+
+def choose_export_settings(project, parent=None) -> ExportSettings | None:
+    """The desktop export entry: validated profile plus optional output size."""
+    dialog = ExportProfileDialog(project, parent, include_resolution=True)
+    try:
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return dialog.selected_settings
         return None
     finally:
         dialog.deleteLater()

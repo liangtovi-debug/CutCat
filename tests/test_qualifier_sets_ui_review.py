@@ -100,6 +100,7 @@ def test_capacity_invalid_sample_cancel_and_stale(window, app, mode, field):
 @pytest.mark.parametrize('size', [(320, 600), (360, 600), (760, 800)])
 def test_new_controls_focus_visible_no_clipped_captions(window, app, locale, size):
     set_locale(locale)
+    before = deepcopy(window.project)
     dialog = loaded(window); dialog.resize(*size); QTest.qWait(100)
     assert dialog.width() == size[0]
     for mode in ['replace', 'add', 'subtract']:
@@ -109,13 +110,29 @@ def test_new_controls_focus_visible_no_clipped_captions(window, app, locale, siz
         assert dialog.pick_button.fontMetrics().horizontalAdvance(dialog.pick_button.text()) + 16 <= dialog.pick_button.width()
         assert dialog.sample_mode.fontMetrics().horizontalAdvance(dialog.sample_mode.currentText()) + 25 <= dialog.sample_mode.width()
         assert dialog.sample_mode.geometry().intersected(dialog.pick_button.geometry()).isEmpty()
-    pick(dialog, 'add')
+    # The overview can have more raster cells than Qt logical coordinates
+    # at 320 px. Use the existing detail control for a known exact source
+    # sample without enlarging the dialog or relaxing the layout checks.
+    choose(dialog.zoom_choice, 8)
+    source = (32, 32)
+    dialog.set_detail_center(*source); app.processEvents()
+    point = dialog.viewport.grid_at(*source)
+    assert point is not None and dialog.viewport.source_at(*point) == source
+    bounds = dialog.canvas.image_rect()
+    assert bounds.width() >= dialog.canvas.image.width()
+    assert bounds.height() >= dialog.canvas.image.height()
+    pick(dialog, 'add', *point)
+    assert dialog.sample_source_position == source
+    assert len(dialog.settings.inclusion_ranges) == 1
+    assert dialog.range_choice.currentData() == ('inclusion_ranges', 0)
     for widget in [dialog.range_choice, dialog.remove_range_button, dialog.reset_ranges_button]:
         widget.setFocus(); QTest.qWait(100)
         assert widget.visibleRegion().boundingRect() == widget.rect()
         if hasattr(widget, 'text'):
             assert widget.fontMetrics().horizontalAdvance(widget.text()) + 16 <= widget.width()
     assert dialog.scroll.horizontalScrollBar().maximum() == 0
+    assert dialog.width() == size[0]
+    assert window.project == before and not window.editor.can_undo
 
 
 @pytest.mark.parametrize('message', [

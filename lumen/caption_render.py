@@ -5,13 +5,14 @@ points. We never silently substitute a different family or accept missing glyphs
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
 import io
 import os
 from pathlib import Path
 import shutil
-import subprocess
+from . import media_process as subprocess
 import sys
 import math
 import struct
@@ -358,7 +359,12 @@ def font_identity(style, *, check=None, run_process=None):
                     choice = (*identity, index)
                     if regular: return choice
                     if fallback is None: fallback = choice
-        except OSError: continue
+        except OSError:
+            continue
+        except CaptionRenderError:
+            if style.font_directory:
+                raise
+            continue
     if fallback is not None: return fallback
     raise CaptionRenderError(f'Caption font family "{style.font_family}" was not found locally. Install a local font or choose its family and font directory.')
 
@@ -367,9 +373,32 @@ def font_identity(style, *, check=None, run_process=None):
 # between renderers. A new process must independently extract/validate TTC faces.
 _FONT_OUTPUTS = OrderedDict()
 _FONT_OUTPUTS_LOCK = threading.Lock()
+# Distinct cache owners generally proceed independently without an unbounded
+# registry of locks. A publisher and its same-process verifier never race a
+# Windows replace on the same destination.
+_FONT_PUBLICATION_LOCKS = tuple(threading.RLock() for _ in range(64))
+
+
+@contextmanager
+def _font_publication_guard(destination, check):
+    key = os.path.normcase(str(destination.resolve(strict=False)))
+    lock = _FONT_PUBLICATION_LOCKS[hash(key) % len(_FONT_PUBLICATION_LOCKS)]
+    check()
+    while not lock.acquire(timeout=.05):
+        check()
+    try:
+        check()
+        yield
+    finally:
+        lock.release()
 
 
 def _font_cache_matches(destination, digest, size, check):
+    with _font_publication_guard(destination, check):
+        return _font_cache_matches_owned(destination, digest, size, check)
+
+
+def _font_cache_matches_owned(destination, digest, size, check):
     from .file_identity import is_plain_file
     try:
         info = destination.lstat()
@@ -385,6 +414,11 @@ def _font_cache_matches(destination, digest, size, check):
 
 def _publish_font_bytes(destination, data, check):
     """Publish only complete validated bytes, with an exclusively owned temporary."""
+    with _font_publication_guard(destination, check):
+        return _publish_font_bytes_owned(destination, data, check)
+
+
+def _publish_font_bytes_owned(destination, data, check):
     digest = hashlib.sha256(data).hexdigest()
     if _font_cache_matches(destination, digest, len(data), check):
         return digest
@@ -492,10 +526,282 @@ def _filter_path(path):
     return "'" + value + "'"
 
 
-def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_process=None):
+def _write_caption_textfile(cache_dir, text: str) -> Path:
+    digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+    textfile = Path(cache_dir) / (digest + '.txt')
+    textfile.write_text(text, encoding='utf-8')
+    return textfile
+
+
+def _drawtext_stage(font, textfile, *, font_size: int, color: str, outline_width: int,
+                    outline_color: str, line_spacing: int, x_expr: str, y_expr: str,
+                    first: int, stop: int, alpha_expr: str | None = None) -> str:
+    parts = [
+        f'drawtext=fontfile={_filter_path(font)}',
+        f'textfile={_filter_path(textfile)}',
+        'expansion=none',
+        f'fontsize={font_size}',
+        f'fontcolor={color}',
+        f'borderw={outline_width}',
+        f'bordercolor={outline_color}',
+        f'line_spacing={line_spacing}',
+        'tabsize=4',
+        f'x={x_expr}',
+        f'y={y_expr}',
+    ]
+    if alpha_expr is not None:
+        parts.append(f"alpha='{alpha_expr}'")
+    parts.append(f"enable='gte(n,{first})*lt(n,{stop})'")
+    return ':'.join(parts)
+
+
+def _fade_alpha_expr(first: int, stop: int, fade_in: int, fade_out: int) -> str:
+    fi = max(1, int(fade_in))
+    fo = max(1, int(fade_out))
+    return (
+        f'if(lt(n-{first},{fi}),(n-{first}+1)/{fi},'
+        f'if(gt(n,{stop}-1-{fo}),({stop}-n)/{fo},1))'
+    )
+
+
+def _animated_caption_filters(font, layout, style, cache_dir, *,
+                              first: int, stop: int, bottom_margin: int,
+                              project_height: int, anim_frames: int) -> list[str]:
+    span = stop - first
+    anim = getattr(style, 'animation', 'none') or 'none'
+    base_textfile = _write_caption_textfile(cache_dir, layout.text)
+    if anim == 'none' or span <= 1:
+        return [_drawtext_stage(
+            font, base_textfile,
+            font_size=style.font_size, color=style.color,
+            outline_width=style.outline_width, outline_color=style.outline_color,
+            line_spacing=layout.line_spacing,
+            x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+            first=first, stop=stop,
+        )]
+
+    fi = max(1, min(anim_frames, span // 2))
+    fo = max(1, min(max(2, anim_frames // 2), span - fi)) if span > 2 else 1
+
+    if anim == 'fade':
+        fo_sym = max(1, min(anim_frames, span - fi))
+        return [_drawtext_stage(
+            font, base_textfile,
+            font_size=style.font_size, color=style.color,
+            outline_width=style.outline_width, outline_color=style.outline_color,
+            line_spacing=layout.line_spacing,
+            x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+            first=first, stop=stop,
+            alpha_expr=_fade_alpha_expr(first, stop, fi, fo_sym),
+        )]
+
+    if anim in ('slide_up', 'slide_down'):
+        travel = max(16, min(project_height // 4, round(style.font_size * 0.85)))
+        sign = '+' if anim == 'slide_up' else '-'
+        y_expr = f"'h-text_h-{bottom_margin}{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
+        return [_drawtext_stage(
+            font, base_textfile,
+            font_size=style.font_size, color=style.color,
+            outline_width=style.outline_width, outline_color=style.outline_color,
+            line_spacing=layout.line_spacing,
+            x_expr='(w-text_w)/2', y_expr=y_expr,
+            first=first, stop=stop,
+            alpha_expr=_fade_alpha_expr(first, stop, fi, fo),
+        )]
+
+    if anim in ('slide_left', 'slide_right'):
+        travel = max(24, min(project_height // 2, round(style.font_size * 2.2)))
+        sign = '+' if anim == 'slide_left' else '-'
+        x_expr = f"'(w-text_w)/2{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
+        return [_drawtext_stage(
+            font, base_textfile,
+            font_size=style.font_size, color=style.color,
+            outline_width=style.outline_width, outline_color=style.outline_color,
+            line_spacing=layout.line_spacing,
+            x_expr=x_expr, y_expr=f'h-text_h-{bottom_margin}',
+            first=first, stop=stop,
+            alpha_expr=_fade_alpha_expr(first, stop, fi, fo),
+        )]
+
+    if anim == 'zoom_in':
+        # Smooth 4-stage cinematic zoom ramp (0.58x -> 0.76x -> 0.91x -> 1.00x).
+        entrance = max(4, min(anim_frames, span - 1)) if span >= 5 else 0
+        if entrance < 4:
+            return [_drawtext_stage(
+                font, base_textfile,
+                font_size=style.font_size, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                first=first, stop=stop,
+                alpha_expr=_fade_alpha_expr(first, stop, 1, 1),
+            )]
+        s0 = max(1, round(entrance * 0.30))
+        s1 = max(1, round(entrance * 0.34))
+        s2 = max(1, entrance - s0 - s1)
+        t0, t1, t2, t3 = first, first + s0, first + s0 + s1, first + s0 + s1 + s2
+        stages = [
+            (t0, t1, max(1, round(style.font_size * 0.58)), '0.45'),
+            (t1, t2, max(1, round(style.font_size * 0.78)), '0.78'),
+            (t2, t3, max(1, round(style.font_size * 0.93)), '0.95'),
+        ]
+        result = []
+        for a, b, sz, alpha in stages:
+            if b <= a:
+                continue
+            dy = round((sz - style.font_size) / 2)
+            y_pos = max(0, bottom_margin - dy)
+            result.append(_drawtext_stage(
+                font, base_textfile,
+                font_size=sz, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{y_pos}',
+                first=a, stop=b, alpha_expr=alpha,
+            ))
+        if t3 < stop:
+            tail_fo = max(1, min(fo, stop - t3))
+            tail_alpha = f'if(gt(n,{stop}-1-{tail_fo}),({stop}-n)/{tail_fo},1)' if tail_fo > 1 else None
+            result.append(_drawtext_stage(
+                font, base_textfile,
+                font_size=style.font_size, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                first=t3, stop=stop, alpha_expr=tail_alpha,
+            ))
+        return result
+
+    if anim == 'glitch_in':
+        # Kinetic horizontal jitter + flicker during entrance frames, settling cleanly at center.
+        jitter = max(8, min(42, round(style.font_size * 0.45)))
+        x_expr = f"'(w-text_w)/2+if(lt(n-{first},{fi}),{jitter}*sin((n-{first}+1)*9.5)*(1-(n-{first})/{fi}),0)'"
+        alpha_expr = (
+            f'if(lt(n-{first},{fi}),if(eq(mod(n-{first},2),0),0.35,0.95),'
+            f'if(gt(n,{stop}-1-{fo}),({stop}-n)/{fo},1))'
+        )
+        return [_drawtext_stage(
+            font, base_textfile,
+            font_size=style.font_size, color=style.color,
+            outline_width=style.outline_width, outline_color=style.outline_color,
+            line_spacing=layout.line_spacing,
+            x_expr=x_expr, y_expr=f'h-text_h-{bottom_margin}',
+            first=first, stop=stop,
+            alpha_expr=alpha_expr,
+        )]
+
+    if anim == 'pop_in':
+        # 3 short elastic bounce stages (0.72x -> 1.12x -> 0.96x) into resting 1.0x.
+        entrance = max(3, min(anim_frames, span - 1)) if span >= 4 else 0
+        if entrance < 3:
+            return [_drawtext_stage(
+                font, base_textfile,
+                font_size=style.font_size, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                first=first, stop=stop,
+                alpha_expr=_fade_alpha_expr(first, stop, 1, 1),
+            )]
+        s0 = max(1, round(entrance * 0.30))
+        s1 = max(1, round(entrance * 0.38))
+        s2 = max(1, entrance - s0 - s1)
+        t0, t1, t2, t3 = first, first + s0, first + s0 + s1, first + s0 + s1 + s2
+        stages = [
+            (t0, t1, max(1, round(style.font_size * 0.72)), '0.70'),
+            (t1, t2, max(1, min(project_height - 2, round(style.font_size * 1.12))), '1'),
+            (t2, t3, max(1, round(style.font_size * 0.96)), '1'),
+        ]
+        result = []
+        for a, b, sz, alpha in stages:
+            if b <= a:
+                continue
+            dy = round((sz - style.font_size) / 2)
+            y_pos = max(0, bottom_margin - dy)
+            result.append(_drawtext_stage(
+                font, base_textfile,
+                font_size=sz, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{y_pos}',
+                first=a, stop=b, alpha_expr=alpha,
+            ))
+        if t3 < stop:
+            tail_fo = max(1, min(fo, stop - t3))
+            tail_alpha = f'if(gt(n,{stop}-1-{tail_fo}),({stop}-n)/{tail_fo},1)' if tail_fo > 1 else None
+            result.append(_drawtext_stage(
+                font, base_textfile,
+                font_size=style.font_size, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                first=t3, stop=stop, alpha_expr=tail_alpha,
+            ))
+        return result
+
+    if anim == 'typewriter':
+        # Progressive reveal preserving layout line breaks, capped to <= 16 steps.
+        text = layout.text
+        visible_positions = [i + 1 for i, ch in enumerate(text) if not ch.isspace()]
+        if len(visible_positions) <= 1 or span < 3:
+            return [_drawtext_stage(
+                font, base_textfile,
+                font_size=style.font_size, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                first=first, stop=stop,
+            )]
+        reveal_span = max(2, min(span - 1, max(anim_frames, round(span * 0.65))))
+        step_count = min(16, len(visible_positions), reveal_span)
+        cut_indices = []
+        for s in range(step_count):
+            pos_idx = min(len(visible_positions) - 1, int(round((s + 1) * len(visible_positions) / step_count)) - 1)
+            cut = visible_positions[pos_idx]
+            if not cut_indices or cut > cut_indices[-1]:
+                cut_indices.append(cut)
+        if cut_indices[-1] != len(text):
+            cut_indices[-1] = len(text)
+
+        result = []
+        n_steps = len(cut_indices)
+        for idx, cut in enumerate(cut_indices):
+            seg_start = first + (idx * reveal_span) // n_steps
+            seg_end = (first + ((idx + 1) * reveal_span) // n_steps) if idx < n_steps - 1 else stop
+            if seg_end <= seg_start:
+                continue
+            partial = text[:cut]
+            tf = base_textfile if idx == n_steps - 1 else _write_caption_textfile(cache_dir, partial)
+            tail_alpha = None
+            if idx == n_steps - 1 and seg_end - seg_start > 2:
+                tail_fo = max(1, min(fo, seg_end - seg_start - 1))
+                tail_alpha = f'if(gt(n,{stop}-1-{tail_fo}),({stop}-n)/{tail_fo},1)'
+            result.append(_drawtext_stage(
+                font, tf,
+                font_size=style.font_size, color=style.color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                first=seg_start, stop=seg_end, alpha_expr=tail_alpha,
+            ))
+        return result
+
+    return [_drawtext_stage(
+        font, base_textfile,
+        font_size=style.font_size, color=style.color,
+        outline_width=style.outline_width, outline_color=style.outline_color,
+        line_spacing=layout.line_spacing,
+        x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+        first=first, stop=stop,
+    )]
+
+
+def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_process=None, output_rate=None):
     """Drawtext n is zero-based, unlike ASS's centisecond time quantization."""
     if not project.captions: return []
     style = project.caption_style
+    rate_ratio = output_rate / project.fps if output_rate is not None else 1
+    anim_frames = max(2, round(getattr(style, 'animation_frames', 8) * rate_ratio))
     font = (prepare_font(style, project.captions, cache_dir, check=check, run_process=run_process)
             if run_process is not None else
             prepare_font(style, project.captions, cache_dir) if check is None else
@@ -517,14 +823,14 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
                                     **({'check': check} if check is not None else {}))
         except CaptionLayoutError as exc:
             raise CaptionRenderError(f'Caption {caption.id} cannot fit safely: {exc}') from exc
-        digest = hashlib.sha256(layout.text.encode('utf-8')).hexdigest()
-        textfile = Path(cache_dir) / (digest + '.txt')
-        textfile.write_text(layout.text, encoding='utf-8')
         if check is not None: check()
-        filters.append(f'drawtext=fontfile={_filter_path(font)}:textfile={_filter_path(textfile)}:'
-                       f'expansion=none:fontsize={style.font_size}:fontcolor={style.color}:'
-                       f'borderw={style.outline_width}:bordercolor={style.outline_color}:'
-                       f'line_spacing={layout.line_spacing}:tabsize=4:'
-                       f'x=(w-text_w)/2:y=h-text_h-{bottom_margin}:'
-                       f"enable='gte(n,{caption.start - frame_offset})*lt(n,{caption.start + caption.duration - frame_offset})'")
+        # The first output-frame start at/after each source endpoint
+        # keeps the cue half-open, including fractional delivery ratios.
+        first = math.ceil((caption.start - frame_offset) * rate_ratio)
+        stop = math.ceil((caption.end - frame_offset) * rate_ratio)
+        filters.extend(_animated_caption_filters(
+            font, layout, style, cache_dir,
+            first=first, stop=stop, bottom_margin=bottom_margin,
+            project_height=project.height, anim_frames=anim_frames,
+        ))
     return filters

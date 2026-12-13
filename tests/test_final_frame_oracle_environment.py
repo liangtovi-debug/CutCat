@@ -114,6 +114,27 @@ def test_reference_runtime_rejects_wrong_tool_identity(monkeypatch, tmp_path, fa
                                                  {'ffmpeg.exe': 'wrong'})
 
 
+def test_standalone_reference_imports_pinned_modules_before_the_historical_renderer(tmp_path):
+    modules = ('audio_timing', 'clip_motion', 'clip_motion_render', 'color_output',
+               'timeline_markers', 'video_transition')
+    root = fixture.frozen_baseline(fixture.ROOT)
+    manifest = {**fixture.BASELINE_VISUAL_DEPENDENCIES, **fixture.STANDALONE_MODEL_DEPENDENCIES}
+    pins = {name: manifest['lumen/' + name + '.py'] for name in modules}
+    code = fixture.FROZEN_BOOTSTRAP + '''
+import hashlib, json, pathlib, sys
+from lumen import model
+directory = pathlib.Path(sys.argv[1])
+for name, expected in json.loads(sys.argv[2]).items():
+    module = sys.modules['lumen.' + name]
+    assert pathlib.Path(module.__file__).resolve() == directory / (name + '.py')
+    assert hashlib.sha256(pathlib.Path(module.__file__).read_bytes()).hexdigest() == expected
+assert model.ClipMotionKeyframe is sys.modules['lumen.clip_motion'].ClipMotionKeyframe
+assert model.TimelineMarker is sys.modules['lumen.timeline_markers'].TimelineMarker
+'''
+    subprocess.run([sys.executable, '-c', code, str(root / 'tests/frozen_final_frame'), json.dumps(pins)],
+                   cwd=tmp_path, env=fixture.frozen_environment(root, tmp_path), check=True, timeout=30)
+
+
 def test_frozen_bytes_and_legacy_only_schema_transport_are_guarded(tmp_path):
     root = fixture.frozen_baseline(fixture.ROOT)
     for name, expected in fixture.BASELINE_VISUAL_DEPENDENCIES.items():

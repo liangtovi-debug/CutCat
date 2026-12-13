@@ -71,12 +71,30 @@ def test_emission_gate_is_strict_bool(value):
 
 @pytest.mark.parametrize('value',[{},[],False,0,'anchor',{'track':0,'start':3},
     {'track':0,'start':3,'clip_id':'v','future':True},{'track':True,'start':3,'clip_id':'v'},
-    {'track':4,'start':3,'clip_id':'v'},{'track':0,'start':-1,'clip_id':'v'},
+    {'track':-1,'start':3,'clip_id':'v'},{'track':0,'start':-1,'clip_id':'v'},
     {'track':0,'start':1.0,'clip_id':'v'},{'track':0,'start':3,'clip_id':''},
     {'track':0,'start':3,'clip_id':'bad\x00id'}])
 def test_anchor_wire_is_exact_strict_and_bounded(value):
     data=sample().to_dict();data['clips'][0]['audio_mix_anchor']=value
     with pytest.raises(ValueError):Project.from_dict(data)
+
+
+def test_anchor_roundtrips_after_an_added_source_track_is_removed(tmp_path):
+    editor = Editor(sample())
+    source_track = editor.add_video_track()
+    assert source_track == 4
+    editor.move_clip('v', 3, track=source_track)
+    audio = editor._commit_source_audio_separation('v', detached(editor))
+    expected = AudioMixAnchor(source_track, 3, 'v')
+    assert audio.audio_mix_anchor == expected
+    editor.delete_clip('v')
+    editor.remove_empty_track(source_track)
+    path = tmp_path / 'historical-audio.lumen'
+    editor.project.save(path)
+    reopened = Project.load(path)
+    assert source_track not in reopened.all_tracks
+    assert reopened.clips[0].audio_mix_anchor == expected
+    assert effective_audio_mix_anchor(reopened.clips[0]) == (source_track, 3, 'v')
 
 
 def test_anchor_immutable_historical_not_live_reference():

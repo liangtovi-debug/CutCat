@@ -17,7 +17,7 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
-import subprocess
+from . import media_process as subprocess
 import sys
 import time
 from typing import TYPE_CHECKING
@@ -71,7 +71,7 @@ def _tempo_decimal(value: Fraction) -> str:
 
 
 def compile_audio_timing(clip: Clip, project_fps: Fraction,
-                         media_offset: int | float | Fraction = 0) -> AudioTiming:
+                         media_offset: int | float | Fraction = 0, *, pad_tail: bool = True) -> AudioTiming:
     """Compile selected source audio, retiming, late offset and exact PCM budget.
 
     Normalizing the stream to 48 kHz before sample-index selection makes both
@@ -108,8 +108,11 @@ def compile_audio_timing(clip: Clip, project_fps: Fraction,
         filters += rubberband_tempo_filters(mapping.speed)
     if leading:
         filters += [f'adelay={leading}S:all=1']
-    filters += [f'apad=whole_len={count}', f'atrim=end_sample={count}',
-                'asetpts=N/SR/TB']
+    # Analysis also needs the renderer's origin, but must not treat padded
+    # tail silence as additional available music.
+    if pad_tail:
+        filters += [f'apad=whole_len={count}']
+    filters += [f'atrim=end_sample={count}', 'asetpts=N/SR/TB']
     return AudioTiming(tuple(filters), start, count, leading, source_start, source_end, False)
 
 
@@ -146,7 +149,7 @@ def _probe_audio_compensation(binary: str, timeout: float, *, run_process=None) 
     import numpy as np
 
     began = time.monotonic()
-    def run(arguments, data=None):
+    def run(arguments, data=None, *, stage):
         remaining = timeout - (time.monotonic() - began)
         if remaining <= 0:
             raise ValueError('Rubber Band audio compatibility check timed out.')
@@ -156,11 +159,13 @@ def _probe_audio_compensation(binary: str, timeout: float, *, run_process=None) 
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError(f'Cannot verify required Rubber Band audio support: {exc}') from exc
         if result.returncode:
-            reason = result.stderr.decode('utf-8', errors='replace')[-1500:]
-            raise ValueError(f'Required Rubber Band audio compatibility check failed: {reason}')
+            reason = result.stderr.decode('utf-8', errors='replace')[-1500:].strip() or 'no stderr'
+            code = result.returncode
+            raise ValueError(f'Required Rubber Band audio compatibility check failed: {stage}, '
+                             f'exit {code} (0x{code & 0xffffffff:08x}): {reason}')
         return result
 
-    help_result = run(['-hide_banner', '-h', 'filter=rubberband'])
+    help_result = run(['-hide_banner', '-h', 'filter=rubberband'], stage='filter inventory')
     help_text = (help_result.stdout + help_result.stderr).decode('utf-8', errors='replace')
     if not re.search(r'^Filter rubberband\s*$', help_text, re.MULTILINE):
         raise ValueError('Pitch-preserving speed requires FFmpeg with Rubber Band (librubberband). '
@@ -183,10 +188,12 @@ def _probe_audio_compensation(binary: str, timeout: float, *, run_process=None) 
         filters = ['aformat=sample_fmts=fltp:channel_layouts=stereo',
                    *rubberband_tempo_filters(speed), f'apad=whole_len={count}',
                    f'atrim=end_sample={count}']
-        result = run(['-hide_banner', '-v', 'error', '-nostdin', '-f', 'f32le',
+        result = run(['-hide_banner', '-v', 'error', '-nostdin', '-filter_threads', '1',
+                      '-threads', '1', '-f', 'f32le',
                       '-ar', str(SAMPLE_RATE), '-ac', '1', '-i', 'pipe:0',
                       '-af', ','.join(filters), '-ar', str(SAMPLE_RATE), '-ac', '1',
-                      '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1'], raw)
+                      '-c:a', 'pcm_f32le', '-threads:a', '1', '-f', 'f32le', 'pipe:1'],
+                     raw, stage=f'{speed}x PCM')
         if len(result.stdout) != count * 4:
             raise ValueError(f'Rubber Band {float(speed):g}x failed the exact PCM sample-budget check.')
         samples = array('f')

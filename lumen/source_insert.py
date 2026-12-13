@@ -122,7 +122,7 @@ def _guard_common_pcm_shift(original: Clip, translated: Clip, project: Project,
         raise ValueError('Source insert participation would change relative audio synchronization at this sample-grid phase; choose another insertion length or project frame')
 
 
-def _participation(track, participating_tracks, follow_captions, follow_stickers):
+def _participation(track, participating_tracks, follow_captions, follow_stickers, known_tracks):
     from .model import _boolean, _integer
 
     if participating_tracks is None:
@@ -130,7 +130,9 @@ def _participation(track, participating_tracks, follow_captions, follow_stickers
     if type(participating_tracks) is not tuple or not participating_tracks:
         raise ValueError('Source insert participating tracks must be a nonempty tuple')
     for value in participating_tracks:
-        _integer(value, 'insert participating track', 0, 3)
+        _integer(value, 'insert participating track', 0)
+        if value not in known_tracks:
+            raise ValueError('Unknown insert participating track')
     if len(set(participating_tracks)) != len(participating_tracks) or track not in participating_tracks:
         raise ValueError('Source insert participating tracks must be unique and include the destination')
     _boolean(follow_captions, 'insert follow captions')
@@ -173,8 +175,8 @@ def _build_candidate(editor: Editor, media_id: str, track: int, start: int,
 
     _text(media_id, 'source media id', True)
     _text(new_clip_id, 'new insert clip id', True)
-    _integer(track, 'insert track', 0, 3)
-    tracks = _participation(track, participating_tracks, follow_captions, follow_stickers)
+    _integer(track, 'insert track', 0)
+    tracks = _participation(track, participating_tracks, follow_captions, follow_stickers, editor.project.all_tracks)
     cross_track = len(tracks) > 1 or follow_captions or follow_stickers
     _integer(start, 'insert start', 0, MAX_CAPTION_FRAME)
     _integer(source_in, 'source In', 0, MAX_CAPTION_FRAME)
@@ -191,9 +193,9 @@ def _build_candidate(editor: Editor, media_id: str, track: int, start: int,
         raise ValueError('Unknown source media')
     if source_out > complete_source_frames(media, project.fps):
         raise ValueError('Source Out exceeds the complete source media range')
-    if (track < 2 and not media.has_video) or (track >= 2 and not media.has_audio):
+    if (project.is_video_track(track) and not media.has_video) or (project.is_audio_track(track) and not media.has_audio):
         raise ValueError('Source media is incompatible with the target track')
-    _guard_picture_rate(media, track, project.fps)
+    _guard_picture_rate(media, track, project)
     if any(clip.id == new_clip_id for clip in project.clips):
         raise ValueError('New insert clip identity already exists')
     affected, remnants, translations, output, impacts = [], [], [], [], []
@@ -274,6 +276,8 @@ def _build_candidate(editor: Editor, media_id: str, track: int, start: int,
                 impact(category, item, None, item.start + duration, 'move')
                 item.start += duration
     editor._guard_track_edit_locks(editor.project, project)
+    # Seal the same ownership projection that the editor commit will apply.
+    editor._sync_soundtrack_beats(editor.project, project)
     project.validate()
     return project, tuple(affected), tuple(remnants), tuple(translations), tuple(impacts), tracks
 

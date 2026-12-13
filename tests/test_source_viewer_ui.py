@@ -516,7 +516,7 @@ def test_failure_status_retranslates_raw_backend_error_live(window, app):
 
 @pytest.mark.parametrize('locale', ['en', 'zh-CN'])
 @pytest.mark.parametrize('font_size', [10, 15])
-def test_main_bin_entry_label_fits_narrow_window_with_large_fonts(window, app, locale, font_size):
+def test_main_bin_entry_icon_and_accessible_label_fit_narrow_window_with_large_fonts(window, app, locale, font_size):
     from PySide6.QtGui import QFont, QFontDatabase
     font = QFont('Noto Sans CJK SC' if 'Noto Sans CJK SC' in QFontDatabase.families() else app.font().family(), font_size)
     window.setFont(font); set_locale(locale)
@@ -525,9 +525,9 @@ def test_main_bin_entry_label_fits_narrow_window_with_large_fonts(window, app, l
     window.media_scroll.ensureWidgetVisible(button); app.processEvents()
     assert window.width() == 1000
     assert '\n' in button.text()
-    required_width = max(button.fontMetrics().horizontalAdvance(line) for line in button.text().splitlines())
-    assert required_width <= button.width() - 24, (button.text(), required_width, button.width())
-    assert button.height() >= button.fontMetrics().height() * len(button.text().splitlines()) + 12
+    assert not button.icon().isNull()
+    assert button.width() >= button.iconSize().width() + 4
+    assert button.height() >= button.iconSize().height() + 4
     expected = 'Open source viewer…' if locale == 'en' else '打开源监看器…'
     assert button.accessibleName() == expected and button.toolTip() == button.text()
     point = button.mapTo(window.media_scroll.viewport(), button.rect().center())

@@ -423,11 +423,17 @@ def verify_sticker(path: str | os.PathLike[str], expected_digest: str,
 
 
 def builtin_stickers() -> tuple[tuple[str, Path], ...]:
-    """Return the three bundled original stickers, with UI labels and local paths."""
+    """Return the bundled original stickers, with UI labels and local paths."""
     root = Path(__file__).resolve().parent / 'assets' / 'stickers'
     return (('Spark star', root / 'spark_star.png'),
             ('Check bubble', root / 'check_bubble.png'),
-            ('Pulse ring', root / 'pulse_ring' / 'sticker.json'))
+            ('Pulse ring', root / 'pulse_ring' / 'sticker.json'),
+            ('Candy heart', root / 'candy_heart.png'),
+            ('Flash bolt', root / 'flash_bolt.png'),
+            ('Focus arrow', root / 'focus_arrow.png'),
+            ('Happy sun', root / 'happy_sun.png'),
+            ('Chat dots', root / 'chat_dots.png'),
+            ('Mini rocket', root / 'mini_rocket.png'))
 
 
 def read_sticker_frame(path: str | os.PathLike[str], cancel=None) -> bytes:

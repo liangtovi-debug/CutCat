@@ -9,13 +9,13 @@ from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import pytest
-from PySide6.QtCore import QObject, QSettings, Qt, Signal, QRect
+from PySide6.QtCore import QObject, QSettings, Qt, Signal, QRect, QPoint, QTimer
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from lumen.final_frame_preview import project_signature
-from lumen.i18n import set_locale
+from lumen.i18n import set_locale, tr
 from lumen.model import Editor, Media, Project, Clip
 from lumen.ui import MainWindow
 from lumen.ui_range_preview import RangePreviewDialog, open_range_preview
@@ -608,7 +608,7 @@ def test_live_locale_switch_updates_action_accessible_names_without_session_edit
 @pytest.mark.parametrize('locale', ['en', 'zh-CN'])
 def test_main_range_header_preserves_scopes_and_comparison_text_at_minimum_window(window, app, tmp_path, locale):
     from PySide6.QtWidgets import QStyle, QStyleOptionComboBox
-    from test_color_reference_ui import activate_synthetic, control_geometry
+    from test_color_reference_ui import activate_synthetic
     w = window
     set_locale(locale)
     w.set_workspace_mode('professional', persist=False)
@@ -619,17 +619,211 @@ def test_main_range_header_preserves_scopes_and_comparison_text_at_minimum_windo
     pump(app, .2)
     assert (w.width(), w.height()) == (1000, 700)
     assert w.range_preview_button.geometry().top() == w.preview_mode_choice.geometry().top()
-    assert control_geometry(w.range_preview_button)['text_fits']
     assert w.range_preview_button.visibleRegion().boundingRect() == w.range_preview_button.rect()
     assert w.video.visibleRegion().boundingRect() == w.video.rect()
     assert all(child.visibleRegion().boundingRect() == child.rect()
                for child in (w.scopes.source_label, w.scopes.mode_choice, w.scopes.canvas))
     assert w.scopes.canvas.height() >= 44
     combo = w.preview_mode_choice
+    siblings = (w.range_preview_button, w.play_button, w.preview_button,
+                w.final_frame_preview_button, w.reference_controls)
+    assert combo.visibleRegion().boundingRect() == combo.rect()
+    assert all(not combo.geometry().intersects(widget.geometry()) for widget in siblings)
+    assert combo.parentWidget().childAt(combo.geometry().topRight() + QPoint(-7, 12)) is combo
     option = QStyleOptionComboBox(); combo.initStyleOption(option)
     contents = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
                                           QStyle.SubControl.SC_ComboBoxEditField, combo)
     assert max(combo.fontMetrics().horizontalAdvance(combo.itemText(i))
                for i in range(combo.count())) <= contents.width()
     w.set_workspace_mode('simple', persist=False); pump(app)
-    assert w.range_preview_button.isVisible() and control_geometry(w.range_preview_button)['text_fits']
+    assert w.range_preview_button.isVisible()
+    assert w.range_preview_button.accessibleName() == tr('Range preview')
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh-CN'])
+def test_drawn_range_control_and_popup(window, app, locale):
+    w = window
+    set_locale(locale)
+    w.resize(1000, 700)
+    w.side_tabs.setFixedWidth(320)
+    w.main_split.setSizes([210, 450, 320])
+    pump(app, .2)
+    b = w.range_preview_button
+    assert not b.icon().isNull() and not w.snapping_button.icon().isNull()
+    assert b.visibleRegion().boundingRect() == b.rect()
+    b.setFocus()
+    labels = ['校正后', '校正前'] if locale == 'zh-CN' else ['After', 'Before']
+    assert [w.preview_mode_choice.itemText(i) for i in range(2)] == labels
+    assert w.preview_mode_choice.toolTip()
+    original = b.text()
+    image = b.grab().toImage()
+    b.setText('A' * 200)
+    assert b.grab().toImage() == image
+    b.setText(original)
+    assert b.accessibleName() == tr('Range preview') and b.toolTip()
+    expected = [w.range_preview_action, *(w.shortcuts.actions[k] for k in
+        ('timeline.preview_in', 'timeline.preview_out', 'timeline.preview_mark_clip',
+         'timeline.preview_selection', 'timeline.preview_clear'))]
+    popup = b.menu()
+    results = []
+    def dismiss():
+        if not popup.isVisible():
+            return
+        results.append([(action, popup.actionAt(popup.actionGeometry(action).center()),
+                         (not popup.actionGeometry(action).isEmpty()
+                          and popup.rect().contains(popup.actionGeometry(action)))) for action in expected])
+        popup.hide()
+    watch = QTimer()
+    watch.timeout.connect(dismiss)
+    watch.start(25)
+    try:
+        QTest.mouseClick(b, Qt.MouseButton.LeftButton)
+        pump(app)
+        assert len(results) == 1
+        w.activateWindow()
+        b.setFocus()
+        pump(app)
+        QTest.keyClick(b, Qt.Key.Key_Space)
+        pump(app)
+    finally:
+        watch.stop()
+        popup.hide()
+    assert len(results) == 2, results
+    assert all(actual is action and fits for opened in results for action, actual, fits in opened)
+    assert [a for a in popup.actions() if not a.isSeparator()] == expected
+    def icon(value):
+        return value.pixmap(18, 18).toImage()
+    assert icon(b.icon()) != icon(w.snapping_button.icon()), 'Range uses the same painted glyph as Snapping'
+    assert icon(b.icon()) == icon(w.range_preview_action.icon())
+
+
+def test_invalid_encoded_range_cache_is_released_and_rebuilt(window, app, monkeypatch, tmp_path):
+    """Exercise the real Windows Qt/FFmpeg decoder, not the fake player."""
+    from dataclasses import replace
+    import shutil
+    import subprocess
+    import lumen.ui_range_preview as module
+    from lumen.color_picker_source import _source_identity
+    from lumen.media import ffmpeg_binary, probe
+    from lumen.range_preview import capture_range_preview, verify_range_preview
+
+    if shutil.which(ffmpeg_binary()) is None:
+        pytest.skip('FFmpeg required to build a real range')
+    availability = QMediaPlayer()
+    available = availability.isAvailable()
+    availability.deleteLater()
+    if not available:
+        pytest.skip('Qt playback backend unavailable')
+    path = tmp_path / 'range-source.mkv'
+    subprocess.run([ffmpeg_binary(), '-v', 'error', '-nostdin',
+        '-f', 'lavfi', '-i', 'color=red:size=64x48:rate=30:duration=1',
+        '-c:v', 'ffv1', '-threads', '1', '-color_primaries', 'bt709',
+        '-color_trc', 'bt709', '-colorspace', 'bt709', str(path)],
+        check=True, capture_output=True, timeout=20)
+    original = path.read_bytes()
+    media = probe(path)
+    w = window
+    w.editor = Editor(Project(width=64, height=48, media=[media],
+        clips=[Clip('real', media.id, 0, 0, 0, 30)]))
+    w.refresh(); w.seek_frame(12)
+    before = deepcopy(w.project)
+    attempts = []
+
+    def capture(*args, **kwargs):
+        item = capture_range_preview(*args, **kwargs)
+        if not attempts:
+            # Model an output that passes file-identity validation, but
+            # cannot be decoded by the playback backend.
+            item.path.write_bytes(b'not a decodable MP4')
+            item = replace(item, identity=replace(item.identity, output_identity=_source_identity(item.path)))
+        attempts.append(item)
+        return item
+
+    monkeypatch.setattr(module, 'QMediaPlayer', QMediaPlayer)
+    monkeypatch.setattr(module, 'capture_range_preview', capture)
+    monkeypatch.setattr(module, 'verify_range_preview', verify_range_preview)
+    d = opened(w); d.radius.setValue(.5); d.build_button.click()
+    until(app, lambda: d.current() and not w.jobs, timeout=30)
+    bad = d.snapshot
+    assert bad.path.exists()
+    d.loop_checkbox.setChecked(True)
+    d.play_button.click()
+    until(app, lambda: 'playback unavailable' in d.status.text(), timeout=10)
+    assert d.snapshot is None and not d.current() and not d.play_button.isEnabled()
+    assert d.player is None and not d._play_intent
+    assert 'Build the range again' in d.status.text()
+    until(app, lambda: not bad.path.exists() and not w.jobs, timeout=10)
+    assert len(attempts) == 1
+    d.loop_checkbox.setChecked(False)
+    d.build_button.click()
+    until(app, lambda: d.current() and not w.jobs, timeout=30)
+    assert len(attempts) == 2 and d.snapshot is attempts[1] and d.player is None
+    d.play_button.click()
+    until(app, lambda: not d.canvas.image.isNull(), timeout=10)
+    assert d.canvas.image.size().width() == 64 and d.canvas.image.size().height() == 48
+    assert w.timeline.playhead == 12 and w.project == before and path.read_bytes() == original
+
+
+@pytest.mark.parametrize('code, rebuild', [
+    (QMediaPlayer.Error.ResourceError, True),
+    (QMediaPlayer.Error.FormatError, True),
+    (QMediaPlayer.Error.AccessDeniedError, False),
+])
+def test_only_terminal_range_file_errors_request_rebuild(window, app, monkeypatch, code, rebuild):
+    import lumen.ui_range_preview as module
+
+    class TypedPlayer(Player):
+        Error = QMediaPlayer.Error
+        errorOccurred = Signal(object, str)
+
+    monkeypatch.setattr(module, 'QMediaPlayer', TypedPlayer)
+    w = window
+    d = loaded(w, app)
+    d.toggle_play()
+    until(app, lambda: d.player is not None and not w.jobs)
+    bad_player = d.player
+    candidate = d.snapshot
+    full_cache = dict(w.preview_paths)
+    bad_player.errorOccurred.emit(code, 'Fixture error')
+    assert d.player is None and not d._play_intent
+    assert d.build_button.isEnabled() and d.play_button.isEnabled() is (not rebuild)
+    assert (d.snapshot is None) is rebuild
+    if rebuild:
+        assert 'Build the range again' in d.status.text()
+        until(app, lambda: candidate.closed and not w.jobs)
+        assert w.test_closed.count(candidate) == 1
+    else:
+        assert d.snapshot is candidate and not candidate.closed and d.state == 'ready'
+        assert 'Build the range again' not in d.status.text()
+    assert w.preview_paths == full_cache
+
+def test_close_disconnects_tts_playback_by_owned_connection(window, monkeypatch):
+    real = window.tts_preview_player
+
+    class ConnectionOnlySignal:
+        def connect(self, slot):
+            self.connection = real.playbackStateChanged.connect(slot)
+            return self.connection
+
+        def disconnect(self, *_args):
+            pytest.fail('Closing range preview must not look up the TTS bound callback')
+
+    signal = ConnectionOnlySignal()
+
+    class TtsProxy:
+        playbackStateChanged = signal
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    monkeypatch.setattr(window, 'tts_preview_player', TtsProxy())
+    dialog = opened(window)
+    observed = []
+    monkeypatch.setattr(dialog, 'invalidate', lambda: observed.append(True))
+    try:
+        assert signal.connection
+        real.playbackStateChanged.emit(QMediaPlayer.PlaybackState.PlayingState)
+        assert observed == [True]
+    finally:
+        dialog.reject()
+    assert not signal.connection

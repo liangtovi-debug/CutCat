@@ -112,6 +112,7 @@ def native_build(tmp_path, monkeypatch):
     versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
                 'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
+    monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
     monkeypatch.setattr(build_app.importlib.metadata, 'version', versions.__getitem__)
     monkeypatch.setattr(build_app, 'sys', SimpleNamespace(
@@ -198,3 +199,18 @@ def test_build_script_direct_entry_imports_without_root_pythonpath(tmp_path):
                             cwd=tmp_path, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert '--console' in result.stdout
+
+
+def test_asset_staging_excludes_ignored_local_files(tmp_path):
+    import subprocess
+    root = tmp_path / 'repo'
+    assets = root / 'lumen/assets'
+    assets.mkdir(parents=True)
+    (root / '.gitignore').write_text('.DS_Store\n')
+    (assets / 'tracked.txt').write_text('included')
+    (assets / '.DS_Store').write_text('untracked')
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+    subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+    staged = tmp_path / 'stage'
+    build_app.stage_assets(root, staged)
+    assert [f.name for f in staged.iterdir()] == ['tracked.txt']

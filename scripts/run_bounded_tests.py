@@ -171,13 +171,26 @@ def verify_receipt(path, expected, *, collection=False):
         raise ValueError('Receipt collection differs from the planned exact node IDs/order')
     if any(report.get('outcome') == 'failed' for report in receipt.get('collection_reports', [])):
         raise ValueError('Collection errors are not allowed')
+    subtests = receipt.get('subtests', [])
+    if not isinstance(subtests, list):
+        raise ValueError('Invalid subtest reports')
     if collection:
-        if any(receipt.get(key) != [] for key in ('started', 'finished', 'reports')):
+        if subtests or any(receipt.get(key) != [] for key in ('started', 'finished', 'reports')):
             raise ValueError('Collection-only subprocess unexpectedly executed tests')
         return {}
     if receipt.get('started') != expected or receipt.get('finished') != expected:
         raise ValueError('Missing, duplicate, reordered, or unexpected starts/finishes')
     phases = {node: {} for node in expected}
+    subtest_counts = Counter()
+    for report in subtests:
+        if not isinstance(report, dict):
+            raise ValueError('Invalid subtest report')
+        node = report.get('nodeid')
+        if node not in phases or report.get('when') != 'call' or report.get('outcome') not in {'passed', 'skipped'}:
+            raise ValueError('Unexpected or failing subtest report')
+        subtest_counts[node] += 1
+        if type(report.get('index')) is not int or report['index'] != subtest_counts[node]:
+            raise ValueError('Missing, duplicate, or reordered subtest report')
     for report in receipt.get('reports', []):
         node, when = report.get('nodeid'), report.get('when')
         if node not in phases or when not in {'setup', 'call', 'teardown'} or when in phases[node]:

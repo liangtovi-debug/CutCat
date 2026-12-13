@@ -415,6 +415,8 @@ class QualifierDialog(QDialog):
         self.resize(680, 680)
         self.setMinimumSize(320, 600)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 7, 8, 7)
+        layout.setSpacing(4)
         # Preview and transaction controls stay visible while range controls
         # scroll, so tuning a lower control never hides the real static matte.
         self.scroll = QScrollArea(self)
@@ -1014,18 +1016,21 @@ class QualifierDialog(QDialog):
         # entire numeric control and (when space permits) its label visible.
         body = self.scroll.widget(); viewport_height = self.scroll.viewport().height()
         top = target.mapTo(body, QPoint()).y(); bottom = top + target.height()
+        margin = 8
         label = self.control_labels.get(target)
         if label is not None:
             label_top = label.mapTo(body, QPoint()).y()
             labelled_top = min(top, label_top)
             labelled_bottom = max(bottom, label_top + label.height())
-            if labelled_bottom - labelled_top + 16 <= viewport_height:
+            span = labelled_bottom - labelled_top
+            if span <= viewport_height:
                 top, bottom = labelled_top, labelled_bottom
+                margin = min(margin, (viewport_height - span) // 2)
         bar = self.scroll.verticalScrollBar()
-        if top < bar.value() + 8:
-            bar.setValue(max(0, top - 8))
-        elif bottom > bar.value() + viewport_height - 8:
-            bar.setValue(max(0, bottom - viewport_height + 8))
+        if top < bar.value() + margin:
+            bar.setValue(max(0, top - margin))
+        elif bottom > bar.value() + viewport_height - margin:
+            bar.setValue(max(0, bottom - viewport_height + margin))
 
     def context_current(self):
         window = self.window

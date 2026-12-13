@@ -237,6 +237,18 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
         x = (x + lift) * gain
         x = np.sign(x) * np.abs(x) ** (np.float32(1) / gamma)
         x = linear_to_rec709(x)
+    offset = _finite(getattr(grade, 'offset', [0, 0, 0]))
+    if np.any(offset != 0):
+        x = x + offset
+    log_sh = _finite(getattr(grade, 'log_shadows', [0, 0, 0]))
+    log_mid = _finite(getattr(grade, 'log_midtones', [0, 0, 0]))
+    log_hi = _finite(getattr(grade, 'log_highlights', [0, 0, 0]))
+    if np.any(log_sh != 0) or np.any(log_mid != 0) or np.any(log_hi != 0):
+        y_log = np.clip(np.sum(x * LUMA, axis=-1, keepdims=True), 0, 1)
+        w_sh = np.clip((np.float32(0.38) - y_log) / np.float32(0.38), 0, 1) ** 2
+        w_hi = np.clip((y_log - np.float32(0.62)) / np.float32(0.38), 0, 1) ** 2
+        w_mid = np.clip(np.float32(1.0) - np.abs(y_log - np.float32(0.5)) / np.float32(0.42), 0, 1) ** 2
+        x = x + w_sh * log_sh + w_mid * log_mid + w_hi * log_hi
     if grade.exposure:
         x *= np.float32(2 ** grade.exposure)
     if grade.contrast != 1:
@@ -248,6 +260,19 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
     if grade.saturation != 1:
         y = np.sum(x * LUMA, axis=-1, keepdims=True)
         x = y + np.float32(grade.saturation) * (x - y)
+    color_boost = float(getattr(grade, 'color_boost', 0.0))
+    if color_boost:
+        y_b = np.sum(x * LUMA, axis=-1, keepdims=True)
+        c_max = np.max(x, axis=-1, keepdims=True)
+        c_min = np.min(x, axis=-1, keepdims=True)
+        sat_est = np.clip(c_max - c_min, 0, 1)
+        boost = np.float32(1.0) + np.float32(color_boost) * (np.float32(1.0) - sat_est)
+        x = y_b + boost * (x - y_b)
+    mid_det = float(getattr(grade, 'midtone_detail', 0.0))
+    if mid_det:
+        y_m = np.clip(np.sum(x * LUMA, axis=-1, keepdims=True), 0, 1)
+        w_m = np.float32(4.0) * y_m * (np.float32(1.0) - y_m)
+        x = x + np.float32(mid_det * 0.25) * w_m * (x - np.float32(0.5))
     if grade.temperature or grade.tint:
         t, tint = np.float32(grade.temperature * .25), np.float32(grade.tint * .25)
         x += np.array([t + tint / 2, -tint, -t + tint / 2], np.float32)

@@ -640,8 +640,25 @@ def origin_pcm_oracle(path):
     return subprocess.run([ffmpeg_binary(), '-v', 'error', '-i', str(path), '-map', '0:a:0',
                            '-af', 'asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,'
                            'aformat=sample_fmts=fltp:channel_layouts=stereo',
-                           '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'],
+                           '-ac', '2', '-ar', '48000', '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1'],
                           check=True, capture_output=True, timeout=15).stdout
+
+
+def audition_s16_oracle(raw_f32):
+    # This is the app's audition contract, not FFmpeg's CPU-dependent
+    # planar-float to packed-int16 converter. Compare bytes, not by tolerance.
+    from array import array
+    samples = array('h', (max(-32768, min(32767, round(float(x) * 32768)))
+                          for x in np.frombuffer(raw_f32, dtype='<f4')))
+    if sys.byteorder != 'little':
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def assert_audition_pcm(backend, identity, info, session, start, end, deadline, expected, *, pad=False):
+    args = (identity, info, session, start, end, None, deadline)
+    assert backend._audio_f32(*args, pad=pad) == expected, (start, end, "f32 window")
+    assert backend._audio(*args, pad=pad) == audition_s16_oracle(expected), (start, end, "s16 audition")
 
 
 @pytest.mark.parametrize('rate', [22050, 32000, 44100, 48000, 96000])
@@ -659,10 +676,10 @@ def test_non48k_nonzero_in_and_late_seek_match_full_origin_pcm_exactly(own_media
         info = _probe(session, identity, None, deadline)
         for start, end in [(5, 45), (50, 51), (120, 140),
                            (session.total_frames - 2, session.total_frames)]:
-            actual = backend._audio(identity, info, session, start, end, None, deadline, pad=False)
             begin, finish = sample_boundary(start, fps), sample_boundary(end, fps)
-            assert len(actual) == (finish-begin) * 4
-            assert actual == full[begin*4:finish*4], (rate, fps, start, end)
+            expected = full[begin*8:finish*8]
+            assert len(expected) == (finish-begin) * 8
+            assert_audition_pcm(backend, identity, info, session, start, end, deadline, expected)
     finally:
         backend.close()
 
@@ -686,13 +703,12 @@ def test_positive_offset_video_audio_resampling_matches_origin_pcm(own_media, ra
         identity = _identity(session, None, deadline)
         info = _probe(session, identity, None, deadline)
         for start, end in [(0, 10), (8, 35), (120, 140), (201, 205)]:
-            actual = backend._audio(identity, info, session, start, end, None, deadline, pad=False)
             lo = round_half_up(max(Fraction(0), Fraction(start, 25) - Fraction(1, 5)) * 48000)
             hi = round_half_up(max(Fraction(0), Fraction(end, 25) - Fraction(1, 5)) * 48000)
             leading = max(0, round_half_up((Fraction(1, 5) - Fraction(start, 25)) * 48000))
-            expected = (bytes(leading * 4) + full[lo*4:hi*4])[:(end-start)*1920*4]
-            assert len(actual) == (end-start)*1920*4
-            assert actual == expected, (rate, start, end)
+            expected = (bytes(leading * 8) + full[lo*8:hi*8])[:(end-start)*1920*8]
+            assert len(expected) == (end-start)*1920*8
+            assert_audition_pcm(backend, identity, info, session, start, end, deadline, expected)
     finally:
         backend.close()
 
@@ -789,16 +805,17 @@ def test_known_short_delayed_embedded_audio_only_pads_verified_absent_tail(own_m
     path = make_short_offset_av(own_media, 'legitimate-short-audio.mov', '0.6')
     project, session = session_for(path, Fraction(25))
     full = origin_pcm_oracle(path)
-    assert len(full) == 28800 * 4
+    assert len(full) == 28800 * 8
     backend = SourcePreviewBackend()
     try:
         deadline = time.monotonic()+30
         identity = _identity(session, None, deadline)
         info = _probe(session, identity, None, deadline)
         assert info['audio_duration'] == Fraction(3, 5)
-        actual = backend._audio(identity, info, session, 0, 50, None, deadline, pad=True)
-        assert actual == bytes(9600 * 4) + full + bytes(57600 * 4)
-        assert backend._audio(identity, info, session, 25, 50, None, deadline, pad=True) == bytes(48000 * 4)
+        assert_audition_pcm(backend, identity, info, session, 0, 50, deadline,
+                            bytes(9600 * 8) + full + bytes(57600 * 8), pad=True)
+        assert_audition_pcm(backend, identity, info, session, 25, 50, deadline,
+                            bytes(48000 * 8), pad=True)
         result = backend.audition(session, 0, 50)
         assert result.path.exists()
         with pytest.raises(SourceViewerError, match='missing|incomplete'):
@@ -842,9 +859,8 @@ def test_compressed_audio_priming_matches_origin_without_input_seek(own_media, e
         identity = _identity(session, None, deadline)
         info = _probe(session, identity, None, deadline)
         for start, end in [(5, 45), (120, 140), (175, 180)]:
-            actual = backend._audio(identity, info, session, start, end, None, deadline, pad=False)
-            expected = full[sample_boundary(start, session.fps)*4:sample_boundary(end, session.fps)*4]
-            assert actual == expected, (extension, start, end)
+            expected = full[sample_boundary(start, session.fps)*8:sample_boundary(end, session.fps)*8]
+            assert_audition_pcm(backend, identity, info, session, start, end, deadline, expected)
     finally:
         backend.close()
 
@@ -862,10 +878,10 @@ def test_late_compressed_audio_matches_origin_and_reuses_verified_window(own_med
         deadline = time.monotonic()+30
         identity = _identity(session, None, deadline)
         info = _probe(session, identity, None, deadline)
-        expected = origin_pcm_oracle(path)[32*48000*4:33*48000*4]
-        assert backend._audio(identity, info, session, 800, 825, None, deadline, pad=False) == expected
+        expected = origin_pcm_oracle(path)[32*48000*8:33*48000*8]
+        assert_audition_pcm(backend, identity, info, session, 800, 825, deadline, expected)
         monkeypatch.setattr(module._Pipeline, 'spawn', lambda *a, **kw: pytest.fail('verified warm window must not decode'))
-        assert backend._audio(identity, info, session, 800, 825, None, deadline, pad=False) == expected
+        assert_audition_pcm(backend, identity, info, session, 800, 825, deadline, expected)
     finally:
         backend.close()
 

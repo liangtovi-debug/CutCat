@@ -22,6 +22,8 @@ ZH_CN = {
     GAP_CLOSE_HELP: '“时间线 → 关闭单个空隙”与删除片段是独立操作。明确选择目标轨道，在两个相邻真实片段之间的空隙内捕获播放头，然后预览并应用。实时播放头或片段选择变化不会改变捕获目标；更换轨道必须重新捕获。仅关闭一个内部空隙，不处理首尾空白或全部空隙，删除片段数量为零。目标轨道必须参与；其他轨道、字幕和贴纸仅在本次操作中可选参与。任何参与项与空隙相交都会阻止编辑，包括完全位于其中的项目。未勾选项目保持固定，可能失去同步。每个移动的有声项目都必须保持局部编译结果和同一个精确采样位移，即使只操作一条轨道也如此。需要更改的锁定轨道、片段组和移动转场端点会被拒绝。不包含持久同步锁、关联音画、任意区间提取或字幕自动带动语音。一次原子编辑，一次撤销；总时长包含固定锚点。',
 }
 ERROR_ZH_CN = {
+    'Unknown gap participating track': '未知的空隙参与轨道',
+    'Unknown gap target track': '未知的空隙目标轨道',
     'No interior gap at the captured playhead on this track; choose the space between two clips': '此轨道的捕获播放头处没有内部空隙；请选择两个片段之间的空白',
     'Gap close participant intersects the gap; leave it fixed or choose another gap': '关闭空隙的参与项与空隙相交；请将其保持固定，或选择其他空隙',
     'Gap close would change relative audio synchronization at this sample-grid phase; choose another gap or project frame': '在此采样网格相位，关闭空隙会改变音频相对同步；请选择其他空隙或项目帧',

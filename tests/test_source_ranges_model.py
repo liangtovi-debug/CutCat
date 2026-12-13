@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 
-from lumen.model import Clip, ClipGroup, Editor, Media, Project, VERSION
+from lumen.model import Clip, ClipGroup, Editor, SPLIT_SCREEN_VERSION, Media, Project, VERSION
 from lumen.project_recovery import RecoveryStore
 from lumen.source_ranges import (MAX_SOURCE_RANGES, MAX_SOURCE_RANGE_FRAME,
     SourceRange, SourceRangeBinding, range_frames, validate_source_range,
@@ -71,12 +71,10 @@ def test_current_required_field_forward_fence_and_independent_default():
     payload.pop('source_ranges')
     with pytest.raises(ValueError, match='require saved source ranges'):
         Project.from_dict(payload)
-    payload = b.to_dict(); payload['version'] = VERSION + 1
+    payload = b.to_dict(); payload['version'] = SPLIT_SCREEN_VERSION + 1
     with pytest.raises(ValueError, match='Unsupported project'):
         Project.from_dict(payload)
-    assert fields(Project)[-3].name == 'source_ranges'
-    assert fields(Project)[-2].name == 'timeline_markers'
-    assert fields(Project)[-1].name == 'av_links'
+    assert Project.__match_args__[16:19] == ('source_ranges', 'timeline_markers', 'av_links')
 
 
 @pytest.mark.parametrize('value', [None, {}, (), '', 3, [None], [{}], [[]], [True]])

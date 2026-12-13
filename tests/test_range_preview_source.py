@@ -154,7 +154,8 @@ def test_probe_adapter_preserves_text_and_redirected_output(tmp_path):
     result=backend._checked_run(guard,[sys.executable,'-c','print("metadata")'],capture_output=True,text=True,check=True)
     assert result.stdout=='metadata\n' and result.stderr==''
     with (tmp_path/'probe').open('w+b') as output:
-        result=backend._checked_run(guard,[sys.executable,'-c','print("tail")'],stdout=output,stderr=subprocess.PIPE)
+        result=backend._checked_run(guard,[sys.executable,'-c',r'import sys; sys.stdout.buffer.write(b"tail\n")'],
+                                    stdout=output,stderr=subprocess.PIPE)
         assert result.stdout is None and result.stderr==b''
         output.seek(0);assert output.read()==b'tail\n'
 

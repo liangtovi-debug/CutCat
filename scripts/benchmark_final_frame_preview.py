@@ -29,6 +29,18 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE_RENDER_SHA256 = '30c3e231583cb12cc262be35bdb7cf70580ff7bbd42c4d14c846653b23a400e0'
 BASELINE_COMMIT = '2c70ebb1e31733ee4d95fe20a43152ae0d38f5df'
+# Load dependencies before modules that bind their classes or functions.
+# This one ordering is also used for integrity checks and import receipts.
+FROZEN_LEAVES = ('audio_timing', 'clip_motion', 'clip_motion_render', 'color_output',
+                 'timeline_markers', 'video_transition',
+                 'clip_composite', 'model', 'caption_layout', 'caption_render',
+                 'media', 'color_media', 'overlay_render', 'render')
+# Historical model imports that were not in the original schema41 manifest.
+# The standalone fallback uses the independently pinned accepted range archive.
+STANDALONE_MODEL_DEPENDENCIES = {
+    'lumen/timeline_markers.py': '4bb19adc691e84eafcb3cb960316a9d358d0011f261a4c234272e6bc29738506',
+    'lumen/video_transition.py': 'aff419afd2908c8d17f7fd4d4a651944926586cd17e08934aa48d747efed95b1',
+}
 BASELINE_VISUAL_DEPENDENCIES = {'lumen/audio_components.py': '2ce06aca3ca83fa5aa5f5da6161367227662d7acb9ef1ce11ea1687adca94554',
  'lumen/audio_gain.py': 'd6c6856a19c4759aaa7847dae0f9a0031e4086284f728eae0f2752d4c37f77a0',
  'lumen/audio_mix.py': '899712de16a203aa932821b8f2ba701fe8bc08c8a681ec563f3ea833fa39c847',
@@ -67,10 +79,12 @@ def frozen_baseline(path=None):
     actual = hashlib.sha256(renderer.read_bytes()).hexdigest()
     if actual != BASELINE_RENDER_SHA256:
         raise AssertionError(f'Frozen full renderer changed: {value}: {actual}')
-    for name, expected in BASELINE_VISUAL_DEPENDENCIES.items():
+    pins = BASELINE_VISUAL_DEPENDENCIES
+    if value == ROOT:
+        pins = {**pins, **STANDALONE_MODEL_DEPENDENCIES}
+    for name, expected in pins.items():
         dependency = value / name
-        if value == ROOT and Path(name).name in ('model.py', 'caption_render.py', 'caption_layout.py',
-                                                'render.py', 'color_media.py', 'clip_composite.py', 'overlay_render.py', 'media.py'):
+        if value == ROOT and Path(name).stem in FROZEN_LEAVES:
             dependency = ROOT / 'tests/frozen_final_frame' / Path(name).name
         if hashlib.sha256(dependency.read_bytes()).hexdigest() != expected:
             raise AssertionError(f'Frozen full-render dependency changed: {name}')
@@ -235,12 +249,12 @@ FROZEN_BOOTSTRAP = r'''
 import importlib.util,os,pathlib,sys
 if os.environ.get('CUTCAT_FROZEN_MODULES'):
  import lumen
- for leaf in ('clip_composite','model','caption_layout','caption_render','media','color_media','overlay_render','render'):
+ for leaf in FROZEN_MODULE_NAMES:
   name='lumen.'+leaf
   spec=importlib.util.spec_from_file_location(name,pathlib.Path(os.environ['CUTCAT_FROZEN_MODULES'])/(leaf+'.py'))
   module=importlib.util.module_from_spec(spec);sys.modules[name]=module;spec.loader.exec_module(module)
   setattr(lumen,leaf,module)
-'''
+'''.replace('FROZEN_MODULE_NAMES', repr(FROZEN_LEAVES))
 
 
 def frozen_environment(root, directory):

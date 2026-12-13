@@ -97,6 +97,47 @@
       "origin": "procedural"
     },
     {
+      "id": "ui_camera_snap",
+      "name_en": "Camera shutter",
+      "name_zh": "相机咔嚓",
+      "category": "ui",
+      "tags": [
+        "camera",
+        "shutter",
+        "photo",
+        "相机",
+        "咔嚓"
+      ],
+      "file": "ui_camera_snap.wav",
+      "sha256": "0a7d5b86bc4d3bf6b0a3c9024d9bbec2c1e670f376207d7bedb92256a5e37edd",
+      "sample_rate": 48000,
+      "sample_count": 11520,
+      "peak_dbfs": -8.404216,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "ui_coin_ding",
+      "name_en": "Coin sparkle",
+      "name_zh": "金币叮当",
+      "category": "ui",
+      "tags": [
+        "coin",
+        "reward",
+        "variety",
+        "金币",
+        "叮当",
+        "综艺"
+      ],
+      "file": "ui_coin_ding.wav",
+      "sha256": "a611672c162081d4337e0a06f1273769af46621284705fb4fac4f3dd906c6b65",
+      "sample_rate": 48000,
+      "sample_count": 27840,
+      "peak_dbfs": -8.874303,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
       "id": "transition_air_swipe",
       "name_en": "Air swipe",
       "name_zh": "空气掠过",
@@ -187,6 +228,90 @@
       "sha256": "397227d151198663d45ad7722a12bbad85b75d1be0d48f4f3f4e1c6bf4a51eec",
       "sample_rate": 48000,
       "sample_count": 38400,
+      "peak_dbfs": -7.958933,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_whip_pan",
+      "name_en": "Whip pan whoosh",
+      "name_zh": "极速甩屏呼啸",
+      "category": "transitions",
+      "tags": [
+        "whip",
+        "pan",
+        "amv",
+        "甩屏",
+        "呼啸",
+        "转场"
+      ],
+      "file": "transition_whip_pan.wav",
+      "sha256": "6fc2cd0ac4138efc393637ab7336221f21821162368ca8d66efa7543d53c0e74",
+      "sample_rate": 48000,
+      "sample_count": 23040,
+      "peak_dbfs": -7.130898,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_laser_sweep",
+      "name_en": "Laser sweep",
+      "name_zh": "激光扫屏",
+      "category": "transitions",
+      "tags": [
+        "laser",
+        "scifi",
+        "sweep",
+        "激光",
+        "科幻",
+        "扫屏"
+      ],
+      "file": "transition_laser_sweep.wav",
+      "sha256": "6ae763ce541820100d320e328bd7477a7661e8bbfffce47ba59ed1d95c1ea3f5",
+      "sample_rate": 48000,
+      "sample_count": 34560,
+      "peak_dbfs": -8.404216,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_shutter_flash",
+      "name_en": "Flash shutter",
+      "name_zh": "闪白快门转场",
+      "category": "transitions",
+      "tags": [
+        "flash",
+        "shutter",
+        "cut",
+        "闪白",
+        "快门",
+        "转场"
+      ],
+      "file": "transition_shutter_flash.wav",
+      "sha256": "a25fa18666520dae3648d800b95e627b7b45c78cb13bf3eb7480ee028fe88a50",
+      "sample_rate": 48000,
+      "sample_count": 20160,
+      "peak_dbfs": -7.958933,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_glitch_zip",
+      "name_en": "Glitch zip",
+      "name_zh": "故障拉链转场",
+      "category": "transitions",
+      "tags": [
+        "glitch",
+        "cyber",
+        "zip",
+        "故障",
+        "赛博",
+        "转场"
+      ],
+      "file": "transition_glitch_zip.wav",
+      "sha256": "4cc714aaed514cd8db89865d551739fb2c8c1239e95fa06105cac979b4387f3e",
+      "sample_rate": 48000,
+      "sample_count": 24960,
       "peak_dbfs": -7.958933,
       "license": "CutCat original / CC0-1.0",
       "origin": "procedural"
@@ -287,6 +412,90 @@
       "origin": "procedural"
     },
     {
+      "id": "impact_sub_drop",
+      "name_en": "Sub bass drop",
+      "name_zh": "重低音砸击",
+      "category": "impacts",
+      "tags": [
+        "sub",
+        "drop",
+        "boom",
+        "重低音",
+        "卡点",
+        "砸击"
+      ],
+      "file": "impact_sub_drop.wav",
+      "sha256": "767677383d9835130674cee82e0e8bd1eece8ed36ffebb764010aedd3f35d94f",
+      "sample_rate": 48000,
+      "sample_count": 88800,
+      "peak_dbfs": -6.55802,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "impact_sword_slash",
+      "name_en": "Blade slash",
+      "name_zh": "漫剪剑光斩",
+      "category": "impacts",
+      "tags": [
+        "sword",
+        "slash",
+        "anime",
+        "剑光",
+        "漫剪",
+        "斩击"
+      ],
+      "file": "impact_sword_slash.wav",
+      "sha256": "77de54b8879d45faf94b2dd5636a29316eca890246d4d0904dfab9eba705bc08",
+      "sample_rate": 48000,
+      "sample_count": 29760,
+      "peak_dbfs": -7.534737,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "impact_energy_burst",
+      "name_en": "Energy burst",
+      "name_zh": "能量蓄力爆发",
+      "category": "impacts",
+      "tags": [
+        "energy",
+        "burst",
+        "boom",
+        "能量",
+        "爆发",
+        "高燃"
+      ],
+      "file": "impact_energy_burst.wav",
+      "sha256": "5e899c28574a34f102bebf2db32eb1a4aa26c1693f9883904ebb31503eb33d8f",
+      "sample_rate": 48000,
+      "sample_count": 64800,
+      "peak_dbfs": -6.935514,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "impact_heartbeat",
+      "name_en": "Tense heartbeat",
+      "name_zh": "紧张心跳",
+      "category": "impacts",
+      "tags": [
+        "heartbeat",
+        "pulse",
+        "tense",
+        "心跳",
+        "紧张",
+        "节奏"
+      ],
+      "file": "impact_heartbeat.wav",
+      "sha256": "d8504801147dbbdf64fb11847e418f37cc98d67f0d2d4444b38cee5b87536954",
+      "sample_rate": 48000,
+      "sample_count": 69600,
+      "peak_dbfs": -7.534737,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
       "id": "notification_chime",
       "name_en": "Gentle chime",
       "name_zh": "轻柔提示",
@@ -382,6 +591,90 @@
       "origin": "procedural"
     },
     {
+      "id": "notification_buzzer",
+      "name_en": "Variety wrong buzzer",
+      "name_zh": "综艺报错嘟嘟",
+      "category": "notifications",
+      "tags": [
+        "buzzer",
+        "wrong",
+        "comedy",
+        "综艺",
+        "报错",
+        "搞笑"
+      ],
+      "file": "notification_buzzer.wav",
+      "sha256": "951ebf8e20bb2a8454f1914f0e25477b6227a7313e5ee9bed824c60fa2587987",
+      "sample_rate": 48000,
+      "sample_count": 31200,
+      "peak_dbfs": -8.874303,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "notification_magic_wand",
+      "name_en": "Magic wand chime",
+      "name_zh": "魔法星芒",
+      "category": "notifications",
+      "tags": [
+        "magic",
+        "wand",
+        "fairy",
+        "魔法",
+        "星芒",
+        "治愈"
+      ],
+      "file": "notification_magic_wand.wav",
+      "sha256": "1926f99707bb4fbecc692220d41209dba97f2ed2da57f4e52d5dcd02bb055701",
+      "sample_rate": 48000,
+      "sample_count": 64800,
+      "peak_dbfs": -8.874303,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "foley_clock_tick",
+      "name_en": "Countdown clock tick",
+      "name_zh": "时钟倒计滴答",
+      "category": "foley",
+      "tags": [
+        "clock",
+        "tick",
+        "countdown",
+        "时钟",
+        "滴答",
+        "倒计时"
+      ],
+      "file": "foley_clock_tick.wav",
+      "sha256": "aa4d25eb5059cf2ef6f9e2c4673f1ade8deeb2b4a7f46a0dc192deabdd6b7b35",
+      "sample_rate": 48000,
+      "sample_count": 76800,
+      "peak_dbfs": -9.370515,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "foley_vinyl_crackle",
+      "name_en": "Vintage vinyl crackle",
+      "name_zh": "复古黑胶底噪",
+      "category": "foley",
+      "tags": [
+        "vinyl",
+        "retro",
+        "crackle",
+        "黑胶",
+        "复古",
+        "唱片"
+      ],
+      "file": "foley_vinyl_crackle.wav",
+      "sha256": "2f2a434fad11b17dd3f6fe5bd6c2dbc16a6310ed2d0ea179aa2e76bd3033e29a",
+      "sample_rate": 48000,
+      "sample_count": 216000,
+      "peak_dbfs": -11.700207,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
       "id": "atmosphere_breeze",
       "name_en": "Synthetic breeze",
       "name_zh": "合成微风",
@@ -454,6 +747,48 @@
       "sample_rate": 48000,
       "sample_count": 288000,
       "peak_dbfs": -15.917402,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "atmosphere_ocean_waves",
+      "name_en": "Gentle ocean waves",
+      "name_zh": "海浪轻拍",
+      "category": "atmosphere",
+      "tags": [
+        "ocean",
+        "waves",
+        "sea",
+        "海浪",
+        "大海",
+        "治愈"
+      ],
+      "file": "atmosphere_ocean_waves.wav",
+      "sha256": "b86cd78110d090b27d252287860fe710d386b9185b50fd272d30977d339a3ad9",
+      "sample_rate": 48000,
+      "sample_count": 288000,
+      "peak_dbfs": -12.0412,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "atmosphere_cyber_hum",
+      "name_en": "Cyber neon hum",
+      "name_zh": "赛博霓虹电流",
+      "category": "atmosphere",
+      "tags": [
+        "cyber",
+        "neon",
+        "hum",
+        "赛博",
+        "霓虹",
+        "电流"
+      ],
+      "file": "atmosphere_cyber_hum.wav",
+      "sha256": "9a061512f1ffec740d6ae31bd009a75beff5fda81d487ad8af7948d11d5f9273",
+      "sample_rate": 48000,
+      "sample_count": 240000,
+      "peak_dbfs": -12.396129,
       "license": "CutCat original / CC0-1.0",
       "origin": "procedural"
     }

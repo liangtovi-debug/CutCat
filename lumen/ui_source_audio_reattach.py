@@ -52,8 +52,8 @@ class SourceAudioReattachMixin:
             return None, REATTACH_SELECTION
         ids = set(self.selected_clip_ids)
         clips = [c for c in self.project.clips if c.id in ids]
-        videos = [c for c in clips if c.track in (0, 1) and not c.source_audio_enabled]
-        audios = [c for c in clips if c.track in (2, 3) and c.source_audio_enabled]
+        videos = [c for c in clips if self.project.is_video_track(c.track) and not c.source_audio_enabled]
+        audios = [c for c in clips if self.project.is_audio_track(c.track) and c.source_audio_enabled]
         if len(clips) != 2 or len(videos) != 1 or len(audios) != 1:
             return None, REATTACH_SELECTION
         video, audio = videos[0], audios[0]
@@ -176,14 +176,15 @@ class SourceAudioReattachDialog(QDialog):
         self.setWindowTitle(tr('Reattach source audio — explicit pair'))
         clips = {c.id: c for c in self.window.project.clips}
         video, audio = clips.get(self.video_clip_id), clips.get(self.audio_clip_id)
-        if video is not None and audio is not None:
+        if (video is not None and audio is not None and self.window.project.is_video_track(video.track)
+                and self.window.project.is_audio_track(audio.track)):
             from .audio_components import effective_audio_mix_anchor
             slot = effective_audio_mix_anchor(audio)
             self.source.setText(tr('KEEP V{video_track} · video ID {video_id} · Media {video_media}\nTimeline [{video_start}, {video_end}) · {video_duration} frames; source [{video_in}, {video_out}) · {video_speed}×.\nDELETE A{audio_track} · audio ID {audio_id} · Media {audio_media}\nTimeline [{audio_start}, {audio_end}) · {audio_duration} frames; source [{audio_in}, {audio_out}) · {audio_speed}×.\nTransfer {gain} dB · mute {muted} · fades {fade_in}/{fade_out} frames. Historical mix slot: ({slot_track}, {slot_start}, {slot_id}).',
-                video_track=video.track, video_id=video.id, video_media=video.media_id,
+                video_track=self.window.project.video_tracks.index(video.track), video_id=video.id, video_media=video.media_id,
                 video_start=video.start, video_end=video.end, video_duration=video.duration,
                 video_in=str(video.source_in), video_out=str(video.source_out), video_speed=str(video.speed),
-                audio_track=audio.track-2, audio_id=audio.id, audio_media=audio.media_id,
+                audio_track=self.window.project.audio_tracks.index(audio.track), audio_id=audio.id, audio_media=audio.media_id,
                 audio_start=audio.start, audio_end=audio.end, audio_duration=audio.duration,
                 audio_in=str(audio.source_in), audio_out=str(audio.source_out), audio_speed=str(audio.speed),
                 gain=audio.gain_db, muted=tr('On') if audio.muted else tr('Off'),

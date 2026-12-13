@@ -26,13 +26,20 @@ def test_overlay_reveal_includes_wrapped_label_bottom_and_no_overlap(window, app
         before = deepcopy(window.project)
         dialog = loaded(window)
         dialog.preview_choice.setCurrentIndex(dialog.preview_choice.findData('overlay'))
-        dialog.zoom_choice.setCurrentIndex(dialog.zoom_choice.findData(2))
-        dialog.set_detail_center(32, 270)
+        # This is a layout test. Make the intended source cell addressable by
+        # an integer Qt click even when localized controls reduce canvas height.
+        # The picker raster tests separately cover downsampling and fractional DPR.
+        dialog.zoom_choice.setCurrentIndex(dialog.zoom_choice.findData(4))
+        target = (32, 270)
+        dialog.set_detail_center(*target)
         QTest.mouseClick(dialog.pick_button, Qt.MouseButton.LeftButton)
         assert dialog.pick_button.isChecked() and dialog.canvas.picking
-        click_sample(dialog, *dialog.viewport.grid_at(32, 270))
+        rect = dialog.canvas.image_rect()
+        assert rect.width() >= dialog.canvas.image.width()
+        assert rect.height() >= dialog.canvas.image.height()
+        click_sample(dialog, *dialog.viewport.grid_at(*target))
         assert dialog.preview_choice.currentData() == 'overlay'
-        assert dialog.sample_source_position is not None
+        assert dialog.sample_source_position == target
         assert not dialog.pick_button.isChecked() and not dialog.canvas.picking
         dialog.resize(*size)
         # Allow the production 50 ms preview timer and Qt wrap/layout events

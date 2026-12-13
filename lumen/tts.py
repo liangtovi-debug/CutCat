@@ -8,7 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import stat
 import time
 import sys

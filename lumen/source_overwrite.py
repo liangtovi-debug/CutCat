@@ -8,7 +8,7 @@ from __future__ import annotations
 from .audio_components import clip_emits_source_audio
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -105,7 +105,7 @@ def _guard_safe_clip(clip: Clip, project: Project, *, allow_fades: bool = False,
         raise ValueError("Source overwrite cannot cut clips with audio gain keyframes yet")
     mapping = clip.timing
     media = next(item for item in project.media if item.id == clip.media_id)
-    _guard_picture_rate(media, clip.track, project.fps)
+    _guard_picture_rate(media, clip.track, project)
     if (mapping.speed != 1 or mapping.source_in.denominator != 1
             or mapping.source_out.denominator != 1
             or mapping.source_out - mapping.source_in != clip.duration
@@ -119,12 +119,12 @@ def _guard_safe_clip(clip: Clip, project: Project, *, allow_fades: bool = False,
         raise ValueError("Source overwrite cannot cut affected fades, animation, effects, stabilization, restoration, transforms or transparent compositing")
 
 
-def _guard_picture_rate(media: Media, track: int, project_fps: Fraction) -> None:
+def _guard_picture_rate(media: Media, track: int, project: Project) -> None:
     # Existing schema-37 1x rendering trims before native-to-project frame-rate
     # normalization. Cutting mixed-rate video can change cadence beyond the
     # overwritten span. Do not alter historical rendering or guess a rebase.
     # The viewer additionally verifies actual CFR/PTS in its I/O preflight.
-    if track < 2 and Fraction(media.fps_num, media.fps_den) != project_fps:
+    if project.is_video_track(track) and Fraction(media.fps_num, media.fps_den) != project.fps:
         raise ValueError("Source overwrite does not support mixed-rate video; use source media at the exact project frame rate")
 
 
@@ -157,6 +157,38 @@ def _guard_pcm_remnant(original: Clip, remnant: Clip, project: Project) -> None:
         raise ValueError("Source overwrite would change retained audio at this sample-grid boundary; choose another project frame")
 
 
+def _project_overwrite_beats(before: Project, project: Project, affected, remnants) -> None:
+    """Only the explicit, PCM-guarded remnants can inherit an overwritten owner's beats."""
+    affected_ids = set(affected)
+    if not any(m.soundtrack_clip_id in affected_ids for m in before.timeline_markers):
+        return
+    by_owner = {}
+    clips = {c.id: c for c in project.clips}
+    old = {c.id: c for c in before.clips}
+    for remnant in remnants:
+        original = old[remnant.original_clip_id]
+        piece = clips[remnant.clip_id]
+        if (original.id not in affected_ids or piece.media_id != original.media_id
+                or piece.track != original.track or piece.speed != original.speed
+                or piece.source_in != original.source_in + piece.start - original.start
+                or not original.start <= piece.start < piece.end <= original.end
+                or (piece.start, piece.source_in, piece.duration)
+                   != (remnant.start, remnant.source_in, remnant.duration)):
+            raise ValueError("Invalid overwrite remnant plan")
+        by_owner.setdefault(original.id, []).append(piece)
+    adjusted = []
+    for marker in before.timeline_markers:
+        owner = marker.soundtrack_clip_id
+        if owner not in affected_ids:
+            adjusted.append(marker)
+            continue
+        piece = next((p for p in by_owner.get(owner, ())
+                      if p.start <= marker.start_frame < p.end), None)
+        if piece is not None:
+            adjusted.append(replace(marker, soundtrack_clip_id=piece.id) if piece.id != owner else marker)
+    project.timeline_markers = adjusted
+
+
 def _candidate(editor: Editor, media_id: str, track: int, start: int,
                source_in: int, source_out: int, new_clip_id: str,
                second_remnant_ids: dict[str, str] | None = None
@@ -165,7 +197,7 @@ def _candidate(editor: Editor, media_id: str, track: int, start: int,
 
     _text(media_id, "source media id", True)
     _text(new_clip_id, "new overwrite clip id", True)
-    _integer(track, "overwrite track", 0, 3)
+    _integer(track, "overwrite track", 0)
     _integer(start, "overwrite start", 0, MAX_CAPTION_FRAME)
     _integer(source_in, "source In", 0, MAX_CAPTION_FRAME)
     _integer(source_out, "source Out", 1, MAX_CAPTION_FRAME)
@@ -181,9 +213,9 @@ def _candidate(editor: Editor, media_id: str, track: int, start: int,
         raise ValueError("Unknown source media")
     if source_out > complete_source_frames(media, project.fps):
         raise ValueError("Source Out exceeds the complete source media range")
-    if (track < 2 and not media.has_video) or (track >= 2 and not media.has_audio):
+    if (project.is_video_track(track) and not media.has_video) or (project.is_audio_track(track) and not media.has_audio):
         raise ValueError("Source media is incompatible with the target track")
-    _guard_picture_rate(media, track, project.fps)
+    _guard_picture_rate(media, track, project)
     if any(clip.id == new_clip_id for clip in project.clips):
         raise ValueError("New overwrite clip identity already exists")
     affected, remnants, output = [], [], []
@@ -233,6 +265,7 @@ def _candidate(editor: Editor, media_id: str, track: int, start: int,
     output.append(inserted)
     project.clips = output
     editor._guard_track_edit_locks(editor.project, project)
+    _project_overwrite_beats(editor.project, project, affected, remnants)
     project.validate()
     return project, tuple(affected), tuple(remnants)
 
@@ -277,4 +310,7 @@ def apply_source_overwrite(editor: Editor, plan: SourceOverwritePlan) -> Clip:
         editor.project.clips[:] = [unaffected.get(clip.id, clip) for clip in candidate.clips]
         return next(clip for clip in editor.project.clips if clip.id == plan.new_clip_id)
 
+    affected_ids = set(affected)
+    if any(m.soundtrack_clip_id in affected_ids for m in editor.project.timeline_markers):
+        return editor._commit_source_overwrite(change, affected, remnants)
     return editor._commit(change)

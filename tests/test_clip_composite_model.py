@@ -52,8 +52,11 @@ def legacy_payload(version):
 
 
 def test_appended_field_and_strict_settings_roundtrip():
-    assert fields(Clip)[-5].name == 'composite'
-    assert [item.name for item in fields(Clip)[-3:]] == ['source_audio_enabled', 'audio_mix_anchor', 'audio_gain_keyframes']
+    names = [item.name for item in fields(Clip)]
+    assert names[names.index('composite'):] == [
+        'composite', 'motion_keyframes', 'source_audio_enabled', 'audio_mix_anchor',
+        'audio_gain_keyframes', 'frame_interpolation', 'beauty', 'mask', 'spatial_key',
+    ]
     assert Clip('c', 'm', 0, 0, 0, 1).composite == ClipComposite()
     for toggle in (False, True):
         for opacity in (0, .123456789012345, 1):

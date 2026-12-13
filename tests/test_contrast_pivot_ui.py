@@ -93,7 +93,9 @@ def test_keyboard_edit_is_staged_then_one_commit_and_noop_repeat(window, app, co
 def test_control_is_basic_adjacent_and_bounded_with_exact_default(window):
     w = window; spin = w.grade_spins['contrast_pivot']; form = spin.parentWidget().layout()
     assert 'contrast_pivot' in BASIC_GRADE_FIELDS
-    assert form.getWidgetPosition(spin)[0] == form.getWidgetPosition(w.grade_spins['contrast'])[0] + 1
+    contrast_row = form.getWidgetPosition(w.grade_spins['contrast'])[0]
+    assert form.getWidgetPosition(w.grade_sliders['contrast'])[0] == contrast_row + 1
+    assert form.getWidgetPosition(spin)[0] == contrast_row + 2
     assert spin.value() == .5 and (spin.minimum(), spin.maximum()) == (0., 1.)
     assert spin.singleStep() == .01
     assert form.labelForField(spin).text() == 'Contrast pivot'
@@ -261,8 +263,8 @@ def test_narrow_basic_pivot_layout_at_real_dpi(tmp_path, locale, scale):
         assert record['inspector_width'] <= 322
         assert record['dpr'] == pytest.approx(scale)
         assert record['horizontal_overflow'] == 0
-        assert record['pivot_fully_visible'] and record['note_fully_visible']
-        assert record['note_text_height'] <= record['note_height']
+        assert record['pivot_fully_visible'] and record['note_hidden']
+        assert record['slider_fully_visible'] and record['tooltip_has_guidance']
         assert record['label_fully_visible'] and record['numeric_text_fits']
         assert (output / record['screenshot']).is_file()
 
@@ -286,23 +288,23 @@ def capture_layout(output, locale, scale):
             w.set_workspace_mode(mode); w.color_tabs.setCurrentIndex(0)
             for _ in range(8): app.processEvents(); QTest.qWait(20)
             spin = w.grade_spins['contrast_pivot']; note = w.contrast_pivot_note
+            slider = w.grade_sliders['contrast_pivot']
             label = spin.parentWidget().layout().labelForField(spin)
             # Start the visible content at Basic, not halfway through the
             # unrelated grade-transfer explanation above the color tabs.
             basic_top = w.color_tabs.mapTo(w.inspector.widget(), QPoint(0, 0)).y()
             w.inspector.verticalScrollBar().setValue(basic_top)
             for _ in range(4): app.processEvents(); QTest.qWait(20)
-            bounds = note.fontMetrics().boundingRect(QRect(0, 0, note.contentsRect().width(), 10000),
-                Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextExpandTabs, note.text())
             name = f'basic-pivot-{locale}-{mode}-{scale:g}.png'
             assert w.grab().save(str(output / name))
             assert w.side_tabs.grab().save(str(output / f'inspector-{name}'))
             records.append(dict(mode=mode, inspector_width=w.side_tabs.width(),
                 dpr=w.devicePixelRatioF(), horizontal_overflow=w.inspector.horizontalScrollBar().maximum(),
                 pivot_fully_visible=spin.visibleRegion().boundingRect() == spin.rect(),
+                slider_fully_visible=slider.visibleRegion().boundingRect() == slider.rect(),
                 label_fully_visible=label.visibleRegion().boundingRect() == label.rect(),
-                note_fully_visible=note.visibleRegion().boundingRect() == note.rect(),
-                note_height=note.contentsRect().height(), note_text_height=bounds.height(),
+                note_hidden=note.isHidden(),
+                tooltip_has_guidance=('中心' if locale == 'zh-CN' else 'pivot') in spin.toolTip(),
                 numeric_text_fits=spin.lineEdit().fontMetrics().horizontalAdvance(spin.text()) < spin.lineEdit().width(),
                 screenshot=name))
         assert not w.editor.can_undo

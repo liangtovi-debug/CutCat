@@ -53,7 +53,7 @@ class SourceAudioSeparationMixin:
                 or len(self.selected_clip_ids) != 1):
             return False
         clip = self.selected_clip()
-        if clip is None or clip.track not in (0, 1) or not clip.source_audio_enabled:
+        if clip is None or not self.project.is_video_track(clip.track) or not clip.source_audio_enabled:
             return False
         media = next((m for m in self.project.media if m.id == clip.media_id), None)
         return bool(media and media.has_video and media.has_audio
@@ -116,17 +116,17 @@ class SourceAudioSeparationMixin:
             text = tr('Linked A/V · only the audio-track member emits source audio. Unlink does not restore embedded video audio.')
         elif clip is not None and not clip.source_audio_enabled:
             text = tr('Source audio separated · this video stays silent even when unmuted. Edit the independent audio clip; Undo reverses separation. To reattach, select this video and one matching audio clip, then use Edit → Reattach source audio… .')
-        elif clip is not None and clip.track in (2, 3) and clip.audio_mix_anchor is not None:
+        elif clip is not None and self.project.is_audio_track(clip.track) and clip.audio_mix_anchor is not None:
             text = tr('Independent source audio · no linked editing. Moving, trimming or deleting this clip does not change its video.')
-        elif clip is not None and clip.track in (0, 1) and clip.audio_mix_anchor is not None:
+        elif clip is not None and self.project.is_video_track(clip.track) and clip.audio_mix_anchor is not None:
             text = tr('Source audio enabled · historical mixing slot retained. Gain, mute and fades belong to this video. No linked editing.')
         else:
             media = next((m for m in self.project.media if clip and m.id == clip.media_id), None)
-            text = tr('Source audio is part of this clip. Separate it to edit an independent audio clip.') if clip is not None and clip.track < 2 and media and media.has_audio else ''
+            text = tr('Source audio is part of this clip. Separate it to edit an independent audio clip.') if clip is not None and self.project.is_video_track(clip.track) and media and media.has_audio else ''
         self.source_audio_status.setText(text)
         self.source_audio_status.setVisible(bool(text))
         self.separate_source_audio_button.setEnabled(self.can_separate_source_audio())
-        self.separate_source_audio_button.setVisible(bool(clip and clip.track < 2))
+        self.separate_source_audio_button.setVisible(bool(clip and self.project.is_video_track(clip.track)))
 
 
 class SourceAudioSeparationDialog(QDialog):
@@ -150,7 +150,8 @@ class SourceAudioSeparationDialog(QDialog):
         self.track_label = plain_label(tr('Destination audio track (choose explicitly)')); body.addWidget(self.track_label)
         self.track = QComboBox(); self.track.setMinimumWidth(0)
         self.track.addItem(tr('Choose audio track…'), None)
-        self.track.addItem('A0', 2); self.track.addItem('A1', 3)
+        for index, track in enumerate(window.project.audio_tracks):
+            self.track.addItem(f'A{index}', track)
         self.track.setAccessibleName(tr('Destination audio track (choose explicitly)'))
         self.track.setToolTip(tr('The full source-clip interval must be free. No automatic repositioning.'))
         self.track_label.setBuddy(self.track); body.addWidget(self.track)
@@ -226,14 +227,14 @@ class SourceAudioSeparationDialog(QDialog):
             return
         self.setWindowTitle(tr('Separate source audio — independent clips'))
         clip = next((c for c in self.window.project.clips if c.id == self.clip_id), None)
-        if clip is not None:
+        if clip is not None and self.window.project.is_video_track(clip.track):
             self.source.setText(tr('Video V{track} · [{start}, {end}) project frames · {duration} frames · {speed}× speed.',
-                track=clip.track, start=clip.start, end=clip.end, duration=clip.duration, speed=str(clip.speed)))
+                track=self.window.project.video_tracks.index(clip.track), start=clip.start, end=clip.end, duration=clip.duration, speed=str(clip.speed)))
         if self._last_error:
             text = tr('Cannot separate source audio: {error}', error=tr_error(self._last_error))
         elif self.plan is not None:
             text = tr('Keep the video picture unchanged. Add one independent clip to A{track}; all other clips, captions, stickers, ranges and markers stay fixed.',
-                track=self.plan.track - 2)
+                track=self.track.findData(self.plan.track) - 1)
         else:
             text = tr('No destination selected. The project and original source remain unchanged.')
         self.impact.setText(text)

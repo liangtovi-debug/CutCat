@@ -374,9 +374,11 @@ def test_dependency_listing_does_not_decode_png(pack, monkeypatch):
 def test_original_builtins_are_transparent_distinct_and_reproducible(tmp_path):
     from scripts.create_original_stickers import generate
     builtins = assets.builtin_stickers()
-    assert [name for name, _ in builtins] == ['Spark star', 'Check bubble', 'Pulse ring']
+    assert [name for name, _ in builtins] == [
+        'Spark star', 'Check bubble', 'Pulse ring', 'Candy heart', 'Flash bolt',
+        'Focus arrow', 'Happy sun', 'Chat dots', 'Mini rocket']
     regenerated = generate(tmp_path / 'generated')
-    for (_, bundled), recreated in zip(builtins, regenerated):
+    for (_, bundled), recreated in zip(builtins, regenerated, strict=True):
         asset = assets.load_sticker(bundled)
         copy = assets.load_sticker(recreated)
         # Compare exactly in the compositor's premultiplied representation.
@@ -397,14 +399,11 @@ def test_original_builtins_are_transparent_distinct_and_reproducible(tmp_path):
             assert image.hasAlphaChannel()
             assert image.pixelColor(0, 0).alpha() == 0
             assert image.pixelColor(128, 128).alpha() > 0
-    animation = assets.load_sticker(builtins[-1][1])
+    animation = assets.load_sticker(dict(builtins)['Pulse ring'])
     assert len(animation.frames) == 8 and animation.frame_duration == 3 and animation.loop
     assert len({hashlib.sha256(p.read_bytes()).hexdigest() for p in animation.frames}) == 8
     notice = builtins[0][1].parent / 'LICENSE.txt'
-    notice_text = notice.read_text(encoding='utf-8')
-    assert 'DISTRIBUTION LICENSE PENDING' not in notice_text
-    assert 'repository root LICENSE' in notice_text
-    assert 'CutCat Use, Modification and No-Sale License' in notice_text
+    assert 'DISTRIBUTION LICENSE PENDING' in notice.read_text()
 
 
 # These are the preserved distributed bytes, not values regenerated at test time.
@@ -421,6 +420,12 @@ SHIPPED_STICKER_SHA256 = {
     'pulse_ring/frame_05.png': 'e4290d120c6926803477148c23e172ee276c561f1282132d484be57c5b84d9a2',
     'pulse_ring/frame_06.png': '49e8fedc0123f738b71f751d9b12cdd20ea421421bacbc3f3b4de21b82c9ebe1',
     'pulse_ring/frame_07.png': 'e78be5f64566ddd8e7d869d3a922ec66c5bd1285ba87935c3be41872f5c0e5a0',
+    'candy_heart.png': 'fe85e8c26e01fbd95ba4656fb90969a4da16a8983bc181ab9d3c0918f7fa77f6',
+    'flash_bolt.png': '225f4be154f7f37b09d34ee308885a114410765b3d1205703b695d4634f573c2',
+    'focus_arrow.png': '7ad6e3adefb4a4cc2da19afe26edbd3e32e03f17f3beec0ae16947876451d21a',
+    'happy_sun.png': '07f3d9e030034d23de5461c1bdba874ded48e60fc02bcd2fccb7c9fd907d1efe',
+    'chat_dots.png': '45eee97afb4ddea52789a1d64207f6931bb303d8df624e8c3a8578c8ba75e9ae',
+    'mini_rocket.png': '26c980101ccb223ffc8af81aea47f8b9527d1d5fc6dc044ede9ce49f46573ff7',
 }
 
 
@@ -435,6 +440,12 @@ def test_shipped_sticker_project_identities_are_unchanged():
         '28675a1df840785dbc77ceae03557b980c450b56e546ea0f1b9da6c1b1645da6',
         '9b4912ff6318219984dd2de037045e416e0f5ef495e7c69fbea2a6c9fbe2f73e',
         '1b2e9267ed748dc2cd4f54b996a7b054472a27e936734b332e9066dbcd7cb30e',
+        'd1b2ed5a7f1bae7c650ee66995e190714c6d0ebe43be1c1169830418463251b6',
+        'a8cf789fb607e711da67f79bcb95bff69499630ee00e3a70d1d004d2d3e0bbad',
+        'd434d3641cb9a26cb2b03cf2590e4f34ab5ade9a451eff77262d89cdf17665e6',
+        'ebdc6599920e48431d3c56a46865246eddc44fe97116e07aa1c14545f7aafeb8',
+        '3db135786c186f841c7c633146860a501d340432728266d9e09890303de4e68a',
+        'ad67fa4e5aa6b2b8918f86dbb59e82127e0b4db2869ae20f666196ee5a498dd6',
     )
 
 

@@ -22,8 +22,7 @@ from scripts.benchmark_range_preview import (
 )
 from scripts.provision_frozen_reference import TOOL_HASHES, verify_manifest
 
-FROZEN_LEAVES = ('clip_composite', 'model', 'caption_layout', 'caption_render',
-                 'media', 'color_media', 'overlay_render', 'render')
+FROZEN_LEAVES = fixture.FROZEN_LEAVES
 
 
 def verify_application_imports(root, candidate_root, frozen, modules):
@@ -130,6 +129,7 @@ def child_source(frozen):
               f'ROOT=Path({str(fixture.ROOT)!r})\n'
               f'BASELINE_RENDER_SHA256={fixture.BASELINE_RENDER_SHA256!r}\n'
               f'BASELINE_VISUAL_DEPENDENCIES={fixture.BASELINE_VISUAL_DEPENDENCIES!r}\n'
+              f'STANDALONE_MODEL_DEPENDENCIES={fixture.STANDALONE_MODEL_DEPENDENCIES!r}\n'
               f'FROZEN_LEAVES={FROZEN_LEAVES!r}\n')
     prefix += runtime_bootstrap_source()
     prefix += '\n' + inspect.getsource(fixture.frozen_baseline)

@@ -111,3 +111,52 @@ def test_smoke_requires_some_real_local_caption_font(monkeypatch):
     monkeypatch.setattr(caption, 'font_identity', fail)
     with pytest.raises(RuntimeError, match='requires a local'):
         self_test._self_test_caption_style('')
+
+
+def test_self_test_cli_returns_failure_without_windowed_exception(tmp_path, monkeypatch):
+    from lumen import main, self_test
+    def fail(_folder):
+        raise ValueError("synthetic smoke failure")
+    monkeypatch.setattr(self_test, '_run', fail)
+    out = tmp_path / 'headless'
+    assert main.main(['cutcat', '--lumen-self-test', str(out)]) == 1
+    assert 'synthetic smoke failure' in (out / 'failure.json').read_text()
+
+
+def test_native_smoke_does_not_use_normal_project_recovery(tmp_path, monkeypatch):
+    pytest.importorskip('PySide6')
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    from lumen import ui_recovery
+
+    lookups = []
+    decoy = tmp_path / 'synthetic-normal-profile'
+
+    def isolated_default(location):
+        lookups.append(location)
+        return str(decoy)
+
+    class NoDefaultRecovery:
+        StandardLocation = ui_recovery.QStandardPaths.StandardLocation
+        writableLocation = staticmethod(isolated_default)
+
+    monkeypatch.setattr(ui_recovery, 'QStandardPaths', NoDefaultRecovery)
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / 'synthetic-smoke'
+    folder.mkdir()
+    window = self_test._self_test_window(folder)
+    try:
+        assert not lookups, 'Smoke window looked up the normal project recovery directory'
+        assert not decoy.exists()
+        assert window.recovery_store.root.resolve() == (folder / 'recovery').resolve()
+        entry = window.recovery_store.write(window.project, window.recovery_identity)
+        copy = window.recovery_store.load(entry)
+        assert copy.to_dict() == window.project.to_dict()
+        assert entry.path.parent.resolve() == (folder / 'recovery').resolve()
+    finally:
+        window.dirty = False
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)

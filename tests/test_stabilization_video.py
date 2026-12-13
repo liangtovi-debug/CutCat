@@ -401,3 +401,90 @@ def test_real_combined_rotation_translation_reduces_two_independent_marker_paths
     assert rotation_after < rotation_before * .45, (rotation_before, rotation_after)
     print(f'Combined actual-engine marker jitter: translation {translation_before.tolist()} -> '
           f'{translation_after.tolist()} pixels/frame; rotation {rotation_before:.6f} -> {rotation_after:.6f} radians/frame')
+
+
+def test_real_stabilization_preserves_a_deliberate_push_in(tmp_path, engine):
+    """Measure authored magnification and unwanted motion as different signals."""
+    from dataclasses import replace
+
+    filters = ff('-hide_banner', '-filters')
+    if b'vidstabdetect' not in filters or b'vidstabtransform' not in filters:
+        pytest.skip('External FFmpeg lacks libvidstab')
+    base = original_picture()
+    base[139:157, 90:110] = (4500, 4500, 61000)
+    yy, xx = np.mgrid[:HEIGHT, :WIDTH]
+    origin_x, origin_y = (WIDTH - 1) / 2, (HEIGHT - 1) / 2
+    scales = np.linspace(1.01, 1.18, COUNT)
+    shifts = np.array([(round(5 * math.sin(i * 1.2)), round(4 * math.cos(i * .9))) for i in range(COUNT)])
+
+    def sequence(positions):
+        frames = []
+        for zoom, (dx, dy) in zip(scales, positions):
+            u = np.clip(np.rint((xx - origin_x - dx) / zoom + origin_x), 0, WIDTH-1).astype(int)
+            v = np.clip(np.rint((yy - origin_y - dy) / zoom + origin_y), 0, HEIGHT-1).astype(int)
+            frames.append(base[v, u])
+        return np.array(frames)
+
+    path = tmp_path/'push-in.mkv'
+    input_frames = sequence(shifts)
+    ff('-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{WIDTH}x{HEIGHT}', '-r', '30',
+       '-i', 'pipe:0', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:duration=2',
+       '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'gbrp16le',
+       '-threads:v', '1', '-color_range', 'pc', '-color_primaries', 'bt709',
+       '-color_trc', 'bt709', '-colorspace', 'rgb', '-c:a', 'pcm_s16le', '-shortest', path,
+       data=input_frames.astype('<u2').tobytes())
+    source = ShakeSource(probe(path), input_frames, shifts, Fraction(30))
+    source_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    plain = project_for(source, enabled=False)
+    neutral = sequence(np.zeros_like(shifts))[:plain.duration_frames]
+
+    def measure(frames):
+        rgb = frames.astype(np.float32)
+        centers = []
+        for channel in (0, 2):
+            weight = np.maximum(0., rgb[..., channel] - rgb[..., 1] - 12000.)
+            mass = weight.sum(axis=(1, 2))
+            assert (mass > 0).all(), 'An independently tracked marker was lost'
+            centers.append(np.column_stack(((weight*xx).sum(axis=(1, 2))/mass,
+                                            (weight*yy).sum(axis=(1, 2))/mass)))
+        a, b = centers
+        return (a+b)/2, np.linalg.norm(a-b, axis=1)
+
+    expected_mid, expected_distance = measure(neutral)
+    baseline_mid, baseline_distance = measure(segment(engine, plain))
+    np.testing.assert_allclose(baseline_distance, expected_distance, atol=.3)
+    window = slice(8, -8)
+    jitter = lambda points: np.std(np.diff(points[window], axis=0), axis=0)
+    source_jitter = jitter(baseline_mid-expected_mid)
+    assert (source_jitter > 2.).all()
+    source_audio = ff('-i', engine.render(plain, tmp_path/'unstabilized.mp4'),
+                      '-map', '0:a:0', '-f', 's16le', 'pipe:1')
+    assert source_audio and np.max(np.abs(np.frombuffer(source_audio, '<i2'))) > 1000
+
+    for border in ('black', 'crop'):
+        p = project_for(source)
+        clip = p.clips[0]
+        clip.stabilization = replace(clip.stabilization, border=border)
+        stable = segment(engine, p)
+        mid, distance = measure(stable)
+        assert len(stable) == len(neutral)
+        zoom = np.median(distance/expected_distance)
+        if border == 'black':
+            assert abs(zoom-1) < .006
+        else:
+            assert 1.01 < zoom < 1.2
+        np.testing.assert_allclose(distance / zoom, expected_distance, atol=1.2, rtol=0)
+        focused = np.array([origin_x, origin_y])
+        remaining = jitter(mid - (focused + zoom*(expected_mid-focused)))
+        print(border, 'crop scale', zoom, 'input and remaining XY', source_jitter, remaining)
+        assert (remaining < source_jitter * .65).all(), (border, source_jitter, remaining)
+        preview = engine.preview(p)
+        delivered = engine.render(p, tmp_path/f'{border}.mp4')
+        out_mid, out_distance = measure(decode(delivered))
+        prev_mid, prev_distance = measure(decode(preview))
+        np.testing.assert_allclose(out_distance, distance, atol=1.1, rtol=0)
+        np.testing.assert_allclose(out_mid, prev_mid, atol=1.2, rtol=0)
+        np.testing.assert_allclose(out_distance, prev_distance, atol=1.2, rtol=0)
+        assert ff('-i', delivered, '-map', '0:a:0', '-f', 's16le', 'pipe:1') == source_audio
+
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == source_hash

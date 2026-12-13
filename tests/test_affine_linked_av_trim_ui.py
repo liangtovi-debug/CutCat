@@ -37,6 +37,7 @@ def affine_window(pair_window, app, monkeypatch):
 @pytest.mark.parametrize('edge,delta', [('left', 3), ('left', -3), ('right', 3), ('right', -3)])
 def test_own_edges_and_tails_pure_draft_one_commit_undo_redo(affine_window, member, edge, delta, monkeypatch):
     w = affine_window; w.select_clip(member)
+    w.timeline.snapping_enabled = False  # Assert the raw affine displacement of each member.
     invalidations = []; monkeypatch.setattr(w, 'invalidate_preview_frame', lambda *a, **k: invalidations.append(True))
     monkeypatch.setattr(w, 'build_preview', lambda: pytest.fail('Trim gesture must not render'))
     before = full_state(w); old = deepcopy(w.project); depth = len(w.editor._undo)
@@ -74,6 +75,7 @@ def test_own_edges_and_tails_pure_draft_one_commit_undo_redo(affine_window, memb
 @pytest.mark.parametrize('reverse_order', [False, True])
 def test_canonical_summary_ignores_active_role_and_clip_candidate_order(affine_window, locale, reverse_order):
     w = affine_window; set_locale(locale)
+    w.timeline.snapping_enabled = False  # The two different anchors receive the same free-trim delta.
     if reverse_order: w.project.clips.reverse(); w.refresh()
     texts = []
     for member in ('video-id', 'audio-id'):

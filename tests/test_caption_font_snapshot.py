@@ -157,3 +157,48 @@ def test_source_fdopen_failure_closes_descriptor(tmp_path,monkeypatch):
         captions._read_font_bytes(path,lambda:None)
     for fd in seen:
         with pytest.raises(OSError):os.fstat(fd)
+
+def test_one_font_cache_destination_is_not_read_during_peer_publication(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, get_ident
+
+    destination = tmp_path / 'snapshot.ttf'
+    contents = b'synthetic prepared font publication test'
+    publishing, peer_started, peer_read, release = (Event() for _ in range(4))
+    writer = []
+    real_match, real_replace = captions._font_cache_matches, captions.os.replace
+
+    def replace(temporary, target):
+        if target == destination and get_ident() == writer[0]:
+            publishing.set()
+            assert release.wait(10)
+        return real_replace(temporary, target)
+
+    def match(target, *args):
+        if target == destination and publishing.is_set() and not release.is_set() and get_ident() != writer[0]:
+            peer_read.set()
+            raise PermissionError('synthetic Windows sharing denial during publication')
+        return real_match(target, *args)
+
+    def write_first():
+        writer.append(get_ident())
+        return captions._publish_font_bytes(destination, contents, lambda: None)
+
+    def read_or_publish():
+        peer_started.set()
+        return captions._publish_font_bytes(destination, contents, lambda: None)
+
+    monkeypatch.setattr(captions.os, 'replace', replace)
+    monkeypatch.setattr(captions, '_font_cache_matches', match)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(write_first)
+        try:
+            assert publishing.wait(10)
+            second = pool.submit(read_or_publish)
+            assert peer_started.wait(10)
+            assert not peer_read.wait(.4), 'peer consulted an in-flight cache destination'
+        finally:
+            release.set()
+        assert first.result(timeout=10) == second.result(timeout=10)
+    assert destination.read_bytes() == contents
+    assert list(tmp_path.iterdir()) == [destination]

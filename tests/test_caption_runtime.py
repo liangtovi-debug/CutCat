@@ -92,7 +92,7 @@ def test_missing_raqm_never_silently_uses_basic(monkeypatch):
 
 def test_preflight_writes_failure_report_without_claiming_capability(tmp_path, monkeypatch):
     import subprocess
-    from scripts import provision_caption_runtime as provision
+    from lumen import provision_caption_runtime as provision
     report = tmp_path / 'report.json'
     monkeypatch.setattr(provision.sys, 'argv', ['probe', '--report', str(report)])
     monkeypatch.setattr(provision.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess([], 0, '{"raqm":false,"fribidi":null}', ''))
@@ -110,7 +110,7 @@ def test_preflight_writes_failure_report_without_claiming_capability(tmp_path, m
 
 def test_unverified_download_cannot_reach_native_compilation(tmp_path, monkeypatch):
     import io
-    from scripts import provision_caption_runtime as provision
+    from lumen import provision_caption_runtime as provision
     class Response(io.BytesIO):
         def geturl(self): return provision.URL
     monkeypatch.setattr(provision, 'sys', SimpleNamespace(platform='win32', executable='python'))
@@ -171,7 +171,7 @@ def test_actual_shaper_available():
 
 def test_initial_probe_failure_also_leaves_diagnostic_receipt(tmp_path, monkeypatch):
     import subprocess
-    from scripts import provision_caption_runtime as provision
+    from lumen import provision_caption_runtime as provision
     report = tmp_path / 'probe-failure.json'
     monkeypatch.setattr(provision.sys, 'argv', ['probe', '--report', str(report)])
     def fail(*args, **kwargs): raise subprocess.CalledProcessError(1, ['python', 'probe'])

@@ -1,12 +1,44 @@
 """Explicit, staged two-source picture transitions, independent of clip effects."""
 from copy import copy
-from PySide6.QtCore import QRectF, QTimer
+from PySide6.QtCore import QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QPen
-from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QMessageBox, QApplication, QAbstractItemView, QSizePolicy
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QListWidgetItem, QMessageBox, QApplication, QAbstractItemView, QSizePolicy
 from .i18n import tr, tr_error
-from .i18n_widgets import QDialog, QLabel, QPushButton, QSpinBox, QFormLayout, QMenu, QScrollArea, QWidget
+from .i18n_widgets import QDialog, QLabel, QPushButton, QSpinBox, QComboBox, QFormLayout, QMenu, QScrollArea, QWidget
+from .ui_asset_gallery import AssetGallery
+from .ui_card_icons import transition_card_icon
 from .ui_recovery import project_fingerprint
 from .video_transition import VideoTransition, plan_video_transitions
+
+_TRANSITION_SHORT_LABELS = {
+    'cross_dissolve': 'Dissolve',
+    'dip_to_black': 'Dip Black',
+    'dip_to_white': 'Dip White',
+    'flash_cut': 'Flash White',
+    'flash_zoom': 'Flash Zoom',
+    'zoom_in': 'Zoom In',
+    'zoom_out': 'Zoom Out',
+    'whip_left': 'Whip Left',
+    'whip_right': 'Whip Right',
+    'whip_up': 'Whip Up',
+    'whip_down': 'Whip Down',
+    'glitch_cut': 'RGB Glitch',
+    'wipe_left': 'Wipe Left',
+    'wipe_right': 'Wipe Right',
+    'wipe_up': 'Wipe Up',
+    'wipe_down': 'Wipe Down',
+    'iris_open': 'Iris Open',
+    'iris_close': 'Iris Close',
+    'barn_door_open': 'Barn Door',
+}
+
+_TRANSITION_CATEGORIES = (
+    ('all', 'All', None),
+    ('dissolve_flash', 'Flash', {'cross_dissolve', 'dip_to_black', 'dip_to_white', 'flash_cut', 'flash_zoom'}),
+    ('zoom', 'Zoom', {'zoom_in', 'zoom_out', 'flash_zoom'}),
+    ('whip_glitch', 'Whip / Glitch', {'whip_left', 'whip_right', 'whip_up', 'whip_down', 'glitch_cut'}),
+    ('wipe_iris', 'Wipe / Iris', {'wipe_left', 'wipe_right', 'wipe_up', 'wipe_down', 'iris_open', 'iris_close', 'barn_door_open'}),
+)
 
 STALE = 'Transition context changed. Close and reopen this editor.'
 PAIR = 'Select exactly two adjacent video clips on the same track.'
@@ -21,7 +53,7 @@ def selected_pair(window):
     if len(clips) != 2:
         raise ValueError(PAIR)
     left, right = clips
-    if left.track not in (0, 1) or left.track != right.track or left.start + left.duration != right.start:
+    if not window.project.is_video_track(left.track) or left.track != right.track or left.start + left.duration != right.start:
         raise ValueError(PAIR)
     return left, right
 
@@ -42,8 +74,8 @@ class VideoTransitionDialog(QDialog):
         self._committed = False
         self._validation_error = ''
         self.context = self._context()
-        self.setWindowTitle(tr('Cross Dissolve · video only'))
-        self.resize(520, 360)
+        self.setWindowTitle(tr('Video transitions · video only'))
+        self.resize(580, 560)
         layout = QVBoxLayout(self)
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
         content = QWidget(); body = QVBoxLayout(content)
@@ -51,13 +83,78 @@ class VideoTransitionDialog(QDialog):
         self.scroll.setWidget(content); layout.addWidget(self.scroll, 1)
         media = {m.id: m for m in window.project.media}
         pair_label = QLabel(tr('Left: {left}\nRight: {right}\nTrack V{track} · cut at frame {cut}',
-            left=media[left.media_id].name, right=media[right.media_id].name, track=left.track + 1, cut=self.cut))
+            left=media[left.media_id].name, right=media[right.media_id].name, track=window.project.video_tracks.index(left.track) + 1, cut=self.cut))
         pair_label.setWordWrap(True); body.addWidget(pair_label)
-        form = QFormLayout(); self.duration = QSpinBox(); self.duration.setRange(2, 100_000_000)
+        form = QFormLayout()
+        self.kind_choice = QComboBox()
+        self.kind_choice.addItem(tr('Cross Dissolve'), 'cross_dissolve')
+        self.kind_choice.addItem(tr('Dip to Black'), 'dip_to_black')
+        self.kind_choice.addItem(tr('Dip to White (Flash)'), 'dip_to_white')
+        self.kind_choice.addItem(tr('Impact Flash White'), 'flash_cut')
+        self.kind_choice.addItem(tr('Flash Zoom (AMV)'), 'flash_zoom')
+        self.kind_choice.addItem(tr('Zoom In (Push)'), 'zoom_in')
+        self.kind_choice.addItem(tr('Zoom Out (Pull)'), 'zoom_out')
+        self.kind_choice.addItem(tr('Whip Slide Left'), 'whip_left')
+        self.kind_choice.addItem(tr('Whip Slide Right'), 'whip_right')
+        self.kind_choice.addItem(tr('Whip Slide Up'), 'whip_up')
+        self.kind_choice.addItem(tr('Whip Slide Down'), 'whip_down')
+        self.kind_choice.addItem(tr('Glitch RGB Cut'), 'glitch_cut')
+        self.kind_choice.addItem(tr('Wipe Left'), 'wipe_left')
+        self.kind_choice.addItem(tr('Wipe Right'), 'wipe_right')
+        self.kind_choice.addItem(tr('Wipe Up'), 'wipe_up')
+        self.kind_choice.addItem(tr('Wipe Down'), 'wipe_down')
+        self.kind_choice.addItem(tr('Iris Open (Circle)'), 'iris_open')
+        self.kind_choice.addItem(tr('Iris Close (Circle)'), 'iris_close')
+        self.kind_choice.addItem(tr('Barn Door Open'), 'barn_door_open')
+        if transition:
+            idx = self.kind_choice.findData(transition.kind)
+            if idx >= 0:
+                self.kind_choice.setCurrentIndex(idx)
+        self.kind_choice.currentIndexChanged.connect(self._on_kind_choice_synced)
+        self.kind_choice.hide()
+        body.addWidget(self.kind_choice)
+        self._transition_category = 'all'
+        cat_row = QWidget()
+        cat_layout = QHBoxLayout(cat_row)
+        cat_layout.setContentsMargins(0, 0, 0, 0)
+        cat_layout.setSpacing(4)
+        self.transition_cat_buttons = {}
+        for key, label, _kinds in _TRANSITION_CATEGORIES:
+            pill = QPushButton(tr(label))
+            pill.setObjectName('soundCatChip')
+            pill.setCheckable(True)
+            pill.setChecked(key == 'all')
+            pill.setAutoDefault(False)
+            pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.clicked.connect(lambda _=False, k=key: self._select_transition_category(k))
+            cat_layout.addWidget(pill, 1)
+            self.transition_cat_buttons[key] = pill
+        body.addWidget(cat_row)
+        self.transition_gallery = AssetGallery('transitionGallery', no_plus=True, min_cell_w=92, max_rows=3)
+        self.transition_gallery.setAccessibleName(tr('Transition style'))
+        self._populate_transition_gallery()
+        self.transition_gallery.currentRowChanged.connect(self._on_transition_gallery_selected)
+        self.transition_gallery.itemDoubleClicked.connect(lambda *_: self.apply_settings())
+        body.addWidget(self.transition_gallery)
+        self.duration = QSpinBox(); self.duration.setRange(2, 100_000_000)
         self.duration.setKeyboardTracking(False); self.duration.setAccessibleName(tr('Transition duration · frames'))
         self.duration.setValue(transition.duration_frames if transition else min(12, max(2, min(left.duration, right.duration))))
+        dur_row = QHBoxLayout(); dur_row.setContentsMargins(0, 0, 0, 0); dur_row.setSpacing(4)
+        dur_row.addWidget(self.duration, 1)
+        self._duration_chips = []
+        for frames in (6, 12, 18, 24):
+            chip = QPushButton(f'{frames}f')
+            chip.setObjectName('soundCatChip')
+            chip.setAutoDefault(False)
+            chip.setMaximumWidth(46)
+            chip.setToolTip(tr('Set transition duration to {frames} frames', frames=frames))
+            chip.clicked.connect(lambda _=False, v=frames: self.duration.setValue(v))
+            dur_row.addWidget(chip)
+            self._duration_chips.append(chip)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.addRow(tr('Transition duration · frames'), self.duration); body.addLayout(form)
+        form.addRow(tr('Transition duration · frames'), dur_row); body.addLayout(form)
         self.window_note = QLabel(); self.window_note.setWordWrap(True); body.addWidget(self.window_note)
         for text in (AUDIO, LIMITS, 'No project changes until Apply.'):
             label = QLabel(tr(text)); label.setWordWrap(True); body.addWidget(label)
@@ -73,6 +170,70 @@ class VideoTransitionDialog(QDialog):
         self.duration.valueChanged.connect(self.refresh_draft)
         self.timer = QTimer(self); self.timer.setInterval(150); self.timer.timeout.connect(self.refresh_draft); self.timer.start()
         self.finished.connect(self.closed)
+        self.refresh_draft()
+
+    def _select_transition_category(self, key: str):
+        self._transition_category = key
+        for cat_key, pill in self.transition_cat_buttons.items():
+            pill.blockSignals(True)
+            pill.setChecked(cat_key == key)
+            pill.blockSignals(False)
+        self._populate_transition_gallery()
+
+    def _populate_transition_gallery(self):
+        allowed = None
+        for key, _label, kinds in _TRANSITION_CATEGORIES:
+            if key == self._transition_category:
+                allowed = kinds
+                break
+        cur_kind = self.kind_choice.currentData() or 'cross_dissolve'
+        self.transition_gallery.blockSignals(True)
+        self.transition_gallery.clear()
+        matched_row = -1
+        for i in range(self.kind_choice.count()):
+            kind = self.kind_choice.itemData(i)
+            if allowed is not None and kind not in allowed:
+                continue
+            full = self.kind_choice.itemText(i)
+            short = tr(_TRANSITION_SHORT_LABELS.get(kind, full))
+            item = QListWidgetItem(transition_card_icon(kind), short)
+            item.setData(Qt.ItemDataRole.UserRole, kind)
+            item.setToolTip(f'{full}\n{tr("Click to choose; double-click to apply")}')
+            self.transition_gallery.addItem(item)
+            if kind == cur_kind:
+                matched_row = self.transition_gallery.count() - 1
+        if matched_row >= 0:
+            self.transition_gallery.setCurrentRow(matched_row)
+        elif self.transition_gallery.count():
+            self.transition_gallery.setCurrentRow(0)
+            first_kind = self.transition_gallery.item(0).data(Qt.ItemDataRole.UserRole)
+            idx = self.kind_choice.findData(first_kind)
+            if idx >= 0 and self.kind_choice.currentIndex() != idx:
+                self.kind_choice.blockSignals(True)
+                self.kind_choice.setCurrentIndex(idx)
+                self.kind_choice.blockSignals(False)
+        self.transition_gallery.blockSignals(False)
+        self.transition_gallery.reflow()
+
+    def _on_transition_gallery_selected(self, row: int):
+        item = self.transition_gallery.item(row) if 0 <= row < self.transition_gallery.count() else None
+        if item is None:
+            return
+        kind = item.data(Qt.ItemDataRole.UserRole)
+        idx = self.kind_choice.findData(kind)
+        if idx >= 0 and self.kind_choice.currentIndex() != idx:
+            self.kind_choice.setCurrentIndex(idx)
+
+    def _on_kind_choice_synced(self, row: int):
+        if hasattr(self, 'transition_gallery') and 0 <= row < self.kind_choice.count():
+            kind = self.kind_choice.itemData(row)
+            for i in range(self.transition_gallery.count()):
+                if self.transition_gallery.item(i).data(Qt.ItemDataRole.UserRole) == kind:
+                    if self.transition_gallery.currentRow() != i:
+                        self.transition_gallery.blockSignals(True)
+                        self.transition_gallery.setCurrentRow(i)
+                        self.transition_gallery.blockSignals(False)
+                    break
         self.refresh_draft()
 
     def _context(self):
@@ -94,7 +255,8 @@ class VideoTransitionDialog(QDialog):
                     self.job.cancel.set()
                 raise ValueError(STALE)
             self.window.editor.guard_track_editable(next(c.track for c in self.window.project.clips if c.id == self.left_id))
-            candidate = VideoTransition(self.transition_id or 'draft-transition', self.left_id, self.right_id, d)
+            kind = self.kind_choice.currentData() or 'cross_dissolve'
+            candidate = VideoTransition(self.transition_id or 'draft-transition', self.left_id, self.right_id, d, kind=kind)
             project = copy(self.window.project)
             project.video_transitions = [t for t in project.video_transitions if t.id != self.transition_id] + [candidate]
             plan_video_transitions(project)
@@ -106,6 +268,12 @@ class VideoTransitionDialog(QDialog):
             self.status.setText(tr_error(error or self._validation_error) if error or self._validation_error else tr('Apply, then Build Preview to review the transition.'))
         self.apply_button.setEnabled(not error and self.job is None)
         self.duration.setEnabled(self.job is None)
+        if hasattr(self, 'transition_gallery'):
+            self.transition_gallery.setEnabled(self.job is None)
+            for pill in self.transition_cat_buttons.values():
+                pill.setEnabled(self.job is None)
+        for chip in self._duration_chips:
+            chip.setEnabled(self.job is None)
 
     def apply_settings(self):
         if self._closed or self.job is not None:
@@ -114,15 +282,16 @@ class VideoTransitionDialog(QDialog):
         if not self.apply_button.isEnabled():
             return
         w = self.window
+        kind = self.kind_choice.currentData() or 'cross_dissolve'
         if self.transition_id:
             current = next((t for t in w.project.video_transitions if t.id == self.transition_id), None)
-            if current and current.duration_frames == self.duration.value():
+            if current and current.duration_frames == self.duration.value() and current.kind == kind:
                 self.accept(); return
         # Capture the exact candidate on the owning thread. Source copy/probe is
         # deliberately not part of Editor._commit or this Qt event callback.
         try:
             request = w.editor.prepare_video_transition(self.left_id, self.right_id,
-                self.duration.value(), transition_id=self.transition_id)
+                self.duration.value(), transition_id=self.transition_id, kind=kind)
         except Exception as exc:
             self._validation_error = str(exc); self.refresh_draft(); return
         self._validation_error = ''
@@ -175,7 +344,7 @@ class VideoTransitionMixin:
     def build_video_transition_controls(self, layout):
         # Keep the existing one-row timeline header. An extra controls row
         # exceeds the small-window splitter minimum and hides the track area.
-        self.video_transition_button = self._button(tr('Video transitions…'), lambda: None)
+        self.video_transition_button = self._icon_button(tr('Video transitions…'), 'icon-transition.svg', lambda: None, width=42)
         self.video_transition_button.setToolTip(tr(AUDIO))
         menu = QMenu(self.video_transition_button)
         for title, callback in [('Add Cross Dissolve…', self.add_video_transition_dialog),
@@ -231,7 +400,8 @@ def transition_rect(timeline, transition):
     right = next((c for c in timeline.project.clips if c.id == transition.right_clip_id), None)
     if right is None:
         return QRectF()
-    return QRectF(88 + right.start * timeline.scale - 8, 34 + right.track * 53 + 13, 16, 19)
+    row = timeline.project.track_row_index(right.track)
+    return QRectF(88 + right.start * timeline.scale - 8, 34 + row * 53 + 13, 16, 19)
 
 
 def paint_transitions(timeline, painter):
@@ -239,8 +409,22 @@ def paint_transitions(timeline, painter):
         rect = transition_rect(timeline, transition)
         context = timeline.selection_context() if callable(getattr(timeline, 'selection_context', None)) else None
         selected = transition.id == getattr(timeline, 'transition_selection', '') and (context is None or context[1] == 'transition')
-        painter.setBrush(QColor('#80552c'))
-        painter.setPen(QPen(QColor('#fff0b0' if selected else '#dfbb79'), 2 if selected else 1))
+        fills = {'cross_dissolve': '#6c4fd6', 'dip_to_black': '#20202e', 'dip_to_white': '#d8d2f0',
+                 'flash_cut': '#e6d598', 'flash_zoom': '#d49a4a',
+                 'zoom_in': '#954ce0', 'zoom_out': '#7a3ec4',
+                 'whip_left': '#2b6cd6', 'whip_right': '#2b6cd6', 'whip_up': '#2b86d6', 'whip_down': '#2b86d6',
+                 'glitch_cut': '#c93878',
+                 'wipe_left': '#2e7d8f', 'wipe_right': '#2e7d8f', 'wipe_up': '#2e8f6b', 'wipe_down': '#2e8f6b',
+                 'iris_open': '#5a4fa8', 'iris_close': '#5a4fa8', 'barn_door_open': '#4c6fa8'}
+        borders = {'cross_dissolve': '#b49cff', 'dip_to_black': '#7f7c99', 'dip_to_white': '#ffffff',
+                   'flash_cut': '#fff6c7', 'flash_zoom': '#ffd480',
+                   'zoom_in': '#e0b0ff', 'zoom_out': '#cba6ff',
+                   'whip_left': '#8bc4ff', 'whip_right': '#8bc4ff', 'whip_up': '#8be2ff', 'whip_down': '#8be2ff',
+                   'glitch_cut': '#ff8ec4',
+                   'wipe_left': '#7ce0f5', 'wipe_right': '#7ce0f5', 'wipe_up': '#7cf5c4', 'wipe_down': '#7cf5c4',
+                   'iris_open': '#b6abff', 'iris_close': '#b6abff', 'barn_door_open': '#9ec8ff'}
+        painter.setBrush(QColor(fills.get(transition.kind, '#6c4fd6')))
+        painter.setPen(QPen(QColor('#fff0b0' if selected else borders.get(transition.kind, '#b49cff')), 2 if selected else 1))
         painter.drawRoundedRect(rect, 3, 3)
         painter.drawLine(rect.topLeft(), rect.bottomRight())
         painter.drawLine(rect.bottomLeft(), rect.topRight())

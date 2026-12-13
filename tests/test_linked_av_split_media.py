@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 
 import numpy as np
 import pytest
@@ -19,7 +20,7 @@ from lumen.audio_gain import AudioGainKeyframe as Key
 from lumen.clip_motion import ClipMotionKeyframe
 from lumen.linked_av_split import (apply_linked_av_split, plan_linked_av_split,
                                    verify_linked_av_split)
-from lumen.media import ffmpeg_available, probe
+from lumen.media import ffmpeg_available, ffprobe_binary, probe
 from lumen.model import AudioMixAnchor, Clip, Editor, Project
 from lumen.qualifier import WindowKeyframe
 from lumen.source_viewer import SourceViewerError
@@ -39,7 +40,9 @@ def split_source(root,fps,offset=0,short_audio=False,vfr=False):
     # True16-bit PNG retains frame-ID source pixels exactly; MOV's explicit720000Hz
     # timebase represents all chosen project rates without millisecond jitter.
     args=['-f','rawvideo','-pix_fmt','rgb48le','-s',f'{WIDTH}x{HEIGHT}','-r',str(fps),'-i','pipe:0']
-    if vfr:args+=['-vf',"settb=1/720000,setpts=N*24000+if(mod(N\\,2)\\,3600\\,0)"]
+    if vfr:
+        # Preserve the per-picture timestamp offsets through the encoder, not just the MOV muxer.
+        args+=['-vf',"settb=1/720000,setpts=N*24000+if(mod(N\\,2)\\,3600\\,0)", '-enc_time_base:v', '1:720000']
     ff(*args,'-fps_mode','passthrough','-an','-c:v','png','-pix_fmt','rgb48be',
        '-video_track_timescale','720000','-color_range','pc','-color_primaries','bt709',
        '-color_trc','bt709','-colorspace','rgb',picture,data=pictures.astype('<u2').tobytes())
@@ -154,7 +157,14 @@ def test_real_user_muted_pair_preserves_potential_audio_after_unmute(tmp_path,en
 
 def test_real_vfr_rejected_even_if_container_fps_claims_are_patched(tmp_path,monkeypatch):
     import lumen.source_viewer as viewer
-    fps=Fraction(30);media,_,_=split_source(tmp_path,fps,vfr=True)
+    fps=Fraction(30);media,pictures,_=split_source(tmp_path,fps,vfr=True)
+    # Confirm the final muxed video has the intended jitter before masking its rate metadata.
+    clock = json.loads(subprocess.check_output([ffprobe_binary(), '-v', 'error', '-select_streams', 'v:0',
+        '-show_packets', '-show_streams', '-show_entries', 'packet=pts:stream=time_base',
+        '-of', 'json', media.path], timeout=20))
+    assert Fraction(clock['streams'][0]['time_base']) == Fraction(1, 720000)
+    assert [int(packet['pts']) for packet in clock['packets']] == [
+        i * 24000 + (i % 2) * 3600 for i in range(len(pictures))]
     media.fps_num,media.fps_den=30,1
     editor=split_project(media,fps);plan=plan_linked_av_split(editor,'v',4);before=deepcopy(editor.project)
     original=viewer._run

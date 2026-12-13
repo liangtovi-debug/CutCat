@@ -1,23 +1,33 @@
 """Caption editing and opt-in, offline transcription controls for the Qt window."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import copy
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from fractions import Fraction
 import json
 from pathlib import Path
+import re
+from threading import Event
+import unicodedata
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QSettings, QUrl, QRect, QEvent
+from PySide6.QtCore import Qt, QSettings, QUrl, QRect, QRectF, QEvent, QTimer, Signal
+from PySide6.QtGui import (
+    QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QPen, QShortcut,
+)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-    QListWidget, QListWidgetItem, QSpinBox,
-    QDoubleSpinBox, QFileDialog, QMessageBox, QScrollArea, QSizePolicy)
+    QColorDialog, QListWidget, QListWidgetItem, QPushButton, QSpinBox,
+    QToolButton, QDoubleSpinBox, QFileDialog, QMessageBox, QScrollArea, QSizePolicy)
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
-from .i18n import tr, tr_error
+from .i18n import locale_events, tr, tr_error
 from .i18n_widgets import (QFormLayout, QLabel, QLineEdit, QPlainTextEdit,
                            QComboBox, QGroupBox, QCheckBox)
+from .ui_asset_gallery import AssetGallery, ITEM_ENABLED
+from .ui_card_icons import caption_animation_icon, caption_style_icon, tool_card_icon
 from .model import Caption, validate_captions
-from .subtitles import read_srt, write_srt
+from .subtitles import read_srt, srt_frame_time, srt_has_blank_line, write_srt
 from .timing import round_half_up, source_to_local, duration_frames
 
 
@@ -162,13 +172,207 @@ class VoiceComboBox(QComboBox):
         self.setCurrentIndex(index)
 
 
+_CAPTION_FIND_INLINE_ROWS = 128
+_CAPTION_FIND_INLINE_CHARS = 64_000
+_CAPTION_FIND_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix='cutcat-captions')
+_CAPTION_WHITESPACE = re.compile(r'\s+')
+_HAN_IDEOGRAPH_NAMES = ('CJK UNIFIED IDEOGRAPH-', 'CJK COMPATIBILITY IDEOGRAPH-')
+
+
+def _is_han_ideograph(char):
+    return char == '〇' or unicodedata.name(char, '').startswith(_HAN_IDEOGRAPH_NAMES)
+
+
+def _join_han_line_wraps(text):
+    # Match the integration branch: a single LF between Han characters is a
+    # visual wrap. Inline spaces, blank lines and non-Han boundaries survive.
+    chunks = []
+    offset = 0
+    for gap in _CAPTION_WHITESPACE.finditer(text):
+        start, end = gap.span()
+        if (start > 0 and end < len(text) and gap[0].strip(' \t') == '\n'
+                and _is_han_ideograph(text[start - 1]) and _is_han_ideograph(text[end])):
+            chunks.append(text[offset:start])
+            offset = end
+    if not chunks:
+        return None
+    chunks.append(text[offset:])
+    return ''.join(chunks)
+
+
+def _caption_search_key(text):
+    return ' '.join(unicodedata.normalize('NFC', text.casefold()).split())
+
+
+def _caption_matching_rows(texts, term, cancel=None):
+    # The worker reads only immutable strings; it does not touch Qt or
+    # retain a reference to the window/project. Cancellation is per cue.
+    han_search = any(_is_han_ideograph(char) for char in term)
+    rows = []
+    for row, text in enumerate(texts):
+        if cancel is not None and cancel.is_set():
+            return []
+        matched = term in _caption_search_key(text)
+        if not matched and han_search and '\n' in text:
+            joined = _join_han_line_wraps(text)
+            matched = joined is not None and term in _caption_search_key(joined)
+        if matched:
+            rows.append(row)
+    return rows
+
+
+class _CaptionFindLineEdit(QLineEdit):
+    focusLeft = Signal()
+
+    def focusOutEvent(self, event):
+        self.focusLeft.emit()
+        super().focusOutEvent(event)
+
+
+class _CaptionStylePreviewWidget(QWidget):
+    """Compact WYSIWYG stroked-subtitle preview card (display-only)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = ''
+        self._font_family = ''
+        self._font_size = 42
+        self._color = '#FFFFFF'
+        self._outline_color = '#000000'
+        self._outline_width = 2
+        self._animation_label = ''
+        self.setMinimumHeight(56)
+        self.setMaximumHeight(64)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_style_preview(self, *, text: str, font_family: str, font_size: int,
+                          color: str, outline_color: str, outline_width: int,
+                          animation_label: str = ''):
+        self._text = text
+        self._font_family = font_family
+        self._font_size = int(font_size)
+        self._color = color
+        self._outline_color = outline_color
+        self._outline_width = int(outline_width)
+        self._animation_label = animation_label
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        grad.setColorAt(0.0, QColor('#1d1a31'))
+        grad.setColorAt(0.65, QColor('#121020'))
+        grad.setColorAt(1.0, QColor('#0a0912'))
+        painter.setBrush(grad)
+        painter.setPen(QPen(QColor('#312d4b'), 1))
+        painter.drawRoundedRect(rect, 8, 8)
+
+        sample = (self._text or '').strip().splitlines()[0] if (self._text or '').strip() else tr('CutCat Subtitle Preview')
+        if len(sample) > 22:
+            sample = sample[:21] + '…'
+        # Scale visual px smoothly from 1080p/720p output font_size into card height
+        px = max(13, min(26, int(round(self._font_size * 0.42))))
+        font = QFont(self._font_family or self.font().family())
+        font.setPixelSize(px)
+        font.setBold(True)
+        path = QPainterPath()
+        path.addText(0, 0, font, sample)
+        bounds = path.boundingRect()
+        if bounds.width() > 0 and bounds.height() > 0:
+            max_w = max(40.0, rect.width() - 20.0)
+            scale = min(1.0, max_w / bounds.width())
+            painter.save()
+            cx = rect.center().x()
+            cy = rect.center().y()
+            painter.translate(cx - bounds.center().x() * scale, cy - bounds.center().y() * scale)
+            painter.scale(scale, scale)
+            if self._outline_width > 0:
+                stroke_px = max(1.0, min(8.0, self._outline_width * 0.95))
+                pen = QPen(QColor(self._outline_color), stroke_px * 2.0,
+                           Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                painter.strokePath(path, pen)
+            painter.fillPath(path, QColor(self._color))
+            painter.restore()
+        if self._animation_label:
+            badge_font = QFont(self.font())
+            badge_font.setPointSizeF(7.5)
+            painter.save()
+            painter.setFont(badge_font)
+            bw = min(int(rect.width() * 0.45), painter.fontMetrics().horizontalAdvance(self._animation_label) + 12)
+            bh = 16
+            pill = QRectF(rect.right() - bw - 5, rect.top() + 4, bw, bh)
+            painter.setBrush(QColor(124, 92, 255, 195))
+            painter.setPen(QPen(QColor('#cbbaff'), 1))
+            painter.drawRoundedRect(pill, 5, 5)
+            painter.setPen(QColor('#ffffff'))
+            lbl = painter.fontMetrics().elidedText(self._animation_label, Qt.TextElideMode.ElideRight, bw - 8)
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, lbl)
+            painter.restore()
+
+
 class CaptionPanelMixin:
     def build_caption_panel(self):
+        self._caption_fields_editor = None
+        self._caption_fields_cue = None
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         panel = QWidget(); layout = QVBoxLayout(panel); scroll.setWidget(panel)
         note = QLabel(tr('Subtitles · independent timeline track\nClip edits do not move captions. Build preview after editing.')); note.setWordWrap(True); layout.addWidget(note)
+        self.caption_quick_tools = AssetGallery('captionQuickTools', action=True, min_cell_w=66, max_rows=1, max_cols=4)
+        self.caption_quick_tools.setAccessibleName(tr('Caption quick tools'))
+        self._populate_caption_quick_tools()
+        self.caption_quick_tools.actionTriggered.connect(self._trigger_caption_quick_tool)
+        locale_events.changed.connect(self._populate_caption_quick_tools)
+        layout.addWidget(self.caption_quick_tools)
+        find_row = QHBoxLayout()
+        self.caption_find = _CaptionFindLineEdit()
+        self.caption_find.setPlaceholderText(tr('Find in captions'))
+        self.caption_find.setClearButtonEnabled(True)
+        self.caption_find.setMinimumWidth(0)
+        self.caption_find_previous = QToolButton()
+        self.caption_find_next = QToolButton()
+        for button, arrow in ((self.caption_find_previous, Qt.ArrowType.UpArrow),
+                              (self.caption_find_next, Qt.ArrowType.DownArrow)):
+            button.setArrowType(arrow)
+            button.setEnabled(False)
+        self.caption_find_previous.setToolTip(tr('Previous matching caption'))
+        self.caption_find_next.setToolTip(tr('Next matching caption'))
+        self.caption_find_count = QLabel()
+        find_row.addWidget(self.caption_find, 1)
+        for control in (self.caption_find_previous, self.caption_find_next, self.caption_find_count):
+            find_row.addWidget(control)
+        layout.addLayout(find_row)
+        self._caption_find_rows = []
+        self._caption_find_texts = ()
+        self._caption_find_chars = 0
+        self._caption_find_pending = None
+        self._caption_find_enter_intent = None
+        self._caption_find_timer = QTimer(self)
+        self._caption_find_timer.setInterval(24)
+        self._caption_find_timer.timeout.connect(self._poll_caption_find)
         self.caption_list = QListWidget(); self.caption_list.setMinimumHeight(110)
         self.caption_list.currentItemChanged.connect(self.load_caption); layout.addWidget(self.caption_list)
+        self.caption_list.itemDoubleClicked.connect(
+            lambda item: self.locate_selected_caption() if item is self.caption_list.currentItem() else None)
+        self.caption_locate_button = self._button(tr('Locate caption'), self.locate_selected_caption)
+        self.caption_locate_button.setToolTip(tr('Jump to this caption’s saved start. Also available by double-click or Enter in the caption list.'))
+        self.caption_locate_button.setEnabled(False)
+        locate_row = QHBoxLayout()
+        locate_row.addStretch()
+        locate_row.addWidget(self.caption_locate_button)
+        layout.addLayout(locate_row)
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self.caption_list)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(self.locate_selected_caption)
+        self.caption_find.textChanged.connect(self._refresh_caption_find)
+        self.caption_find.returnPressed.connect(self._enter_caption_find)
+        self.caption_find.focusLeft.connect(self._clear_caption_find_enter_intent)
+        self.caption_find_previous.clicked.connect(lambda: self._go_to_caption_match(-1))
+        self.caption_find_next.clicked.connect(lambda: self._go_to_caption_match(1))
+        self.caption_list.currentRowChanged.connect(self._clear_caption_find_enter_intent)
+        self.caption_list.currentRowChanged.connect(self._update_caption_find_position)
         form = QFormLayout(); layout.addLayout(form)
         self.caption_start = QSpinBox(); self.caption_start.setRange(0, 100_000_000)
         self.caption_duration = QSpinBox(); self.caption_duration.setRange(1, 100_000_000); self.caption_duration.setValue(60)
@@ -181,13 +385,104 @@ class CaptionPanelMixin:
             row.addWidget(self._button(title, action))
         layout.addLayout(row)
         row = QHBoxLayout(); row.addWidget(self._button(tr('Import SRT…'), self.import_srt)); row.addWidget(self._button(tr('Export SRT…'), self.export_srt)); layout.addLayout(row)
+        layout.addWidget(self._button(tr('Auto-split long captions'), self.auto_split_long_captions_ui))
         style = QGroupBox(tr('Subtitle appearance')); sf = QFormLayout(style)
+        sf.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.caption_style_preview = _CaptionStylePreviewWidget()
+        sf.addRow(self.caption_style_preview)
+        self.caption_style_preset = QComboBox()
+        self.caption_style_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.caption_style_preset.setMinimumContentsLength(10)
+        self.caption_style_preset.addItem(tr('Choose 1-click subtitle style…'), '')
+        self.caption_style_preset.addItem(tr('Bilibili / Douyin Yellow'), 'viral_yellow')
+        self.caption_style_preset.addItem(tr('Cinema Crisp White'), 'cinema_white')
+        self.caption_style_preset.addItem(tr('Anime Lavender Glow'), 'anime_lavender')
+        self.caption_style_preset.addItem(tr('Variety Bold Large'), 'variety_bold')
+        self.caption_style_preset.addItem(tr('Cyberpunk Cyan Neon'), 'cyber_cyan')
+        self.caption_style_preset.addItem(tr('Makoto Sky Anime'), 'makoto_sky')
+        self.caption_style_preset.addItem(tr('Sunset Warm Gold'), 'sunset_gold')
+        self.caption_style_preset.addItem(tr('Minimal Documentary'), 'minimal_doc')
+        self.caption_style_preset.addItem(tr('Neon Magenta Glow'), 'neon_magenta')
+        self.caption_style_preset.addItem(tr('Black & Gold Luxury'), 'black_gold')
+        self.caption_style_preset.addItem(tr('Electric Lime Pop'), 'electric_lime')
+        self.caption_style_preset.addItem(tr('Anime Flame Red'), 'flame_red')
+        self.caption_style_preset.addItem(tr('Sakura Sweet Pink'), 'sakura_pink')
+        self.caption_style_preset.addItem(tr('Retro Film Yellow'), 'retro_film')
+        self.caption_style_preset.addItem(tr('Ice Crystal Blue'), 'ice_crystal')
+        self.caption_style_preset.addItem(tr('Chinese Ink Classic'), 'ink_china')
+        self.caption_style_preset.currentIndexChanged.connect(self._apply_caption_style_preset)
+        self.caption_style_preset.hide()
+        sf.addRow(self.caption_style_preset)
+        self.caption_style_gallery = AssetGallery('captionStyleGallery', min_cell_w=86, max_rows=2)
+        self.caption_style_gallery.setAccessibleName(tr('Subtitle style presets'))
+        self._populate_caption_style_gallery()
+        self.caption_style_gallery.itemClicked.connect(self._on_caption_style_activated)
+        self.caption_style_gallery.itemActivated.connect(self._on_caption_style_activated)
+        self.caption_style_gallery.addRequested.connect(self._on_caption_style_add)
+        locale_events.changed.connect(self._populate_caption_style_gallery)
+        sf.addRow(self.caption_style_gallery)
+        self._caption_color_value = '#FFFFFF'
+        self._caption_outline_color_value = '#000000'
+        self.caption_color_button = QPushButton('#FFFFFF')
+        self.caption_color_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.caption_color_button.setToolTip(tr('Choose subtitle text fill color'))
+        self.caption_color_button.clicked.connect(lambda: self._pick_caption_color(outline=False))
+        self.caption_outline_color_button = QPushButton('#000000')
+        self.caption_outline_color_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.caption_outline_color_button.setToolTip(tr('Choose subtitle stroke outline color'))
+        self.caption_outline_color_button.clicked.connect(lambda: self._pick_caption_color(outline=True))
+        self.caption_outline_width = QSpinBox()
+        self.caption_outline_width.setRange(0, 100)
+        self.caption_outline_width.setSuffix(' px')
+        self.caption_outline_width.setKeyboardTracking(False)
+        self.caption_outline_width.valueChanged.connect(self._update_caption_style_preview)
         self.caption_font = QLineEdit(); self.caption_size = QSpinBox(); self.caption_size.setRange(1, 1000)
+        self.caption_font.textChanged.connect(self._update_caption_style_preview)
+        self.caption_size.valueChanged.connect(self._update_caption_style_preview)
         self.caption_margin = QSpinBox(); self.caption_margin.setRange(0, 16384)
         self.caption_safe_margin = QSpinBox(); self.caption_safe_margin.setRange(0, 20); self.caption_safe_margin.setValue(5); self.caption_safe_margin.setSuffix(' %')
         self.caption_max_lines = QSpinBox(); self.caption_max_lines.setRange(1, 20); self.caption_max_lines.setValue(6)
+        self.caption_animation = QComboBox()
+        self.caption_animation.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.caption_animation.setMinimumContentsLength(6)
+        for anim_label, anim_key in (
+            ('None (Static)', 'none'),
+            ('Fade In & Out', 'fade'),
+            ('Slide Up', 'slide_up'),
+            ('Slide Down', 'slide_down'),
+            ('Pop Bounce', 'pop_in'),
+            ('Typewriter', 'typewriter'),
+            ('Slide Left', 'slide_left'),
+            ('Slide Right', 'slide_right'),
+            ('Zoom In', 'zoom_in'),
+            ('Glitch Flicker', 'glitch_in'),
+        ):
+            self.caption_animation.addItem(tr(anim_label), anim_key)
+        self.caption_animation.setToolTip(tr('Entrance and exit animation applied to subtitles in preview and export (including 10-bit ProRes).'))
+        self.caption_animation.currentIndexChanged.connect(self._on_caption_animation_synced)
+        self.caption_animation.hide()
+        self.caption_anim_gallery = AssetGallery('captionAnimGallery', no_plus=True, min_cell_w=86, max_rows=2)
+        self.caption_anim_gallery.setAccessibleName(tr('Subtitle animation'))
+        self._populate_caption_anim_gallery()
+        self.caption_anim_gallery.currentRowChanged.connect(self._on_caption_anim_gallery_selected)
+        self.caption_anim_gallery.itemDoubleClicked.connect(lambda *_: self.apply_caption_style())
+        locale_events.changed.connect(self._populate_caption_anim_gallery)
+        self.caption_animation_frames = QSpinBox()
+        self.caption_animation_frames.setRange(2, 60)
+        self.caption_animation_frames.setValue(8)
+        self.caption_animation_frames.setSuffix(' f')
+        self.caption_animation_frames.setKeyboardTracking(False)
+        self.caption_animation_frames.setToolTip(tr('Entrance/exit animation length in project frames (2–60).'))
+        self.caption_animation_frames.valueChanged.connect(self._update_caption_style_preview)
         self.caption_font_directory = QLineEdit(); self.caption_font_directory.setPlaceholderText(tr('Optional local font folder'))
         font_row = QHBoxLayout(); font_row.addWidget(self.caption_font_directory); font_row.addWidget(self._button(tr('Choose…'), self.choose_caption_font_directory))
+        sf.addRow(tr('Text color'), self.caption_color_button)
+        sf.addRow(tr('Outline color'), self.caption_outline_color_button)
+        sf.addRow(tr('Outline width'), self.caption_outline_width)
+        sf.addRow(self.caption_animation)
+        sf.addRow(QLabel(tr('Subtitle animation')))
+        sf.addRow(self.caption_anim_gallery)
+        sf.addRow(tr('Animation duration'), self.caption_animation_frames)
         sf.addRow(tr('Font folder'), font_row)
         sf.addRow(tr('Font family'), self.caption_font); sf.addRow(tr('Size · output pixels'), self.caption_size); sf.addRow(tr('Bottom margin'), self.caption_margin)
         sf.addRow(tr('Safe horizontal margin'), self.caption_safe_margin)
@@ -196,15 +491,29 @@ class CaptionPanelMixin:
         self.caption_wrap_note.setWordWrap(True); sf.addRow(self.caption_wrap_note)
         sf.addRow(self._button(tr('Apply appearance'), self.apply_caption_style)); layout.addWidget(style)
         asr = QGroupBox(tr('Transcribe locally')); af = QFormLayout(asr)
-        note = QLabel(tr('Choose your existing whisper.cpp executable and model. No downloads or cloud services. Review recognition before export.')); note.setWordWrap(True); af.addRow(note)
+        note = QLabel(tr('Select a timeline clip and generate editable captions. Audio stays on this device.'))
+        note.setWordWrap(True); af.addRow(note)
+        self.asr_button = self._button(tr('Generate captions'), self.transcribe_selected, True)
+        af.addRow(self.asr_button)
+        advanced = QCheckBox(tr('Advanced transcription settings'))
+        af.addRow(advanced)
+        options = QWidget(); details = QFormLayout(options)
+        help_text = QLabel(tr('Leave both paths blank to use the installed local model, or select both files to use your own.'))
+        help_text.setWordWrap(True); details.addRow(help_text)
         self.asr_runtime = QLineEdit(); self.asr_model = QLineEdit()
         for label, field in [(tr('Runtime'), self.asr_runtime), (tr('Model'), self.asr_model)]:
-            row = QHBoxLayout(); row.addWidget(field); row.addWidget(self._button(tr('Choose…'), lambda checked=False, f=field: self.choose_asr_file(f))); af.addRow(label, row)
+            row = QHBoxLayout(); row.addWidget(field); row.addWidget(self._button(tr('Choose…'), lambda checked=False, f=field: self.choose_asr_file(f))); details.addRow(label, row)
         self.asr_source = QComboBox(); self.asr_source.addItems([tr('Selected timeline clip · trim + speed + position'), tr('Selected media-bin source · start at zero')])
         self.asr_source.currentIndexChanged.connect(lambda *_: self.update_playback_controls())
         self.asr_language = QLineEdit('auto'); self.asr_language.setPlaceholderText('auto, en, es, zh…')
-        af.addRow(tr('Source'), self.asr_source); af.addRow(tr('Language'), self.asr_language)
-        self.asr_button = self._button(tr('Generate captions'), self.transcribe_selected, True); af.addRow(self.asr_button); layout.addWidget(asr)
+        details.addRow(tr('Source'), self.asr_source); details.addRow(tr('Language'), self.asr_language)
+        options.hide()
+        advanced.toggled.connect(options.setVisible)
+        af.addRow(options); layout.addWidget(asr)
+        self._asr_bin_generation = 0
+        media_bin = getattr(self, 'bin', None)
+        if media_bin is not None:
+            media_bin.currentItemChanged.connect(self._asr_bin_changed)
         speech = QGroupBox(tr('Voice · subtitle reading')); tf = QFormLayout(speech)
         tf.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         note = _WrappedCaptionNote(tr('Choose and verify an existing local TTS pack. No downloads or cloud calls. Voice origins are upstream labels; every listed voice can receive English or Chinese text. Auditions never change the timeline.')); note.setWordWrap(True); note.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum); tf.addRow(note)
@@ -289,30 +598,186 @@ class CaptionPanelMixin:
         return next((c for c in self.project.captions if c.id == cid), None)
 
     def refresh_captions(self):
-        selected = self.selected_caption()
+        same_editor = self._caption_fields_editor is self.editor
+        selected = self.selected_caption() if same_editor else None
         cid = selected.id if selected else None
         self.caption_list.blockSignals(True); self.caption_list.clear()
-        for caption in sorted(self.project.captions, key=lambda c: c.start):
+        captions = sorted(self.project.captions, key=lambda c: c.start)
+        self._caption_find_texts = tuple(c.text for c in captions)
+        self._caption_find_chars = sum(map(len, self._caption_find_texts))
+        for caption in captions:
             item = QListWidgetItem(f'f{caption.start}–{caption.end}  ·  {caption.text.replace(chr(10), " / ")}')
             item.setData(Qt.ItemDataRole.UserRole, caption.id); self.caption_list.addItem(item)
             if caption.id == cid: self.caption_list.setCurrentItem(item)
         self.caption_list.blockSignals(False)
+        self._refresh_caption_find()
         style = self.project.caption_style
+        self._caption_color_value = style.color.upper()
+        self._caption_outline_color_value = style.outline_color.upper()
+        self._style_caption_color_button(self.caption_color_button, self._caption_color_value)
+        self._style_caption_color_button(self.caption_outline_color_button, self._caption_outline_color_value)
+        self.caption_outline_width.setValue(style.outline_width)
         self.caption_font_directory.setText(style.font_directory)
         self.caption_font.setText(style.font_family); self.caption_size.setValue(style.font_size); self.caption_margin.setValue(style.margin_bottom)
         self.caption_safe_margin.setValue(style.safe_margin_percent); self.caption_max_lines.setValue(style.max_lines)
-        if cid: self.load_caption()
-        else: self.timeline.caption_selection = ""
+        anim_idx = self.caption_animation.findData(getattr(style, 'animation', 'none'))
+        self.caption_animation.blockSignals(True)
+        self.caption_animation.setCurrentIndex(anim_idx if anim_idx >= 0 else 0)
+        self.caption_animation.blockSignals(False)
+        if hasattr(self, 'caption_anim_gallery'):
+            self.caption_anim_gallery.blockSignals(True)
+            self.caption_anim_gallery.setCurrentRow(anim_idx if anim_idx >= 0 else 0)
+            self.caption_anim_gallery.blockSignals(False)
+        self.caption_animation_frames.blockSignals(True)
+        self.caption_animation_frames.setValue(getattr(style, 'animation_frames', 8))
+        self.caption_animation_frames.blockSignals(False)
+        self.caption_animation_frames.setEnabled((self.caption_animation.currentData() or 'none') != 'none')
+        self.load_caption()
+        self._update_caption_style_preview()
+
+    def _set_caption_find_rows(self, rows):
+        self._caption_find_rows = rows
+        self.caption_find_previous.setEnabled(bool(rows))
+        self.caption_find_next.setEnabled(bool(rows))
+        self._update_caption_find_position()
+
+    def cancel_caption_find(self):
+        self._clear_caption_find_enter_intent()
+        self._caption_find_timer.stop()
+        pending = self._caption_find_pending
+        self._caption_find_pending = None
+        if pending is not None:
+            cancel, future, _, _ = pending
+            cancel.set()
+            future.cancel()
+
+    def _refresh_caption_find(self, *_):
+        # New input or a rebuilt cue list invalidates every old row.
+        self.cancel_caption_find()
+        term = _caption_search_key(self.caption_find.text())
+        if not term or self.closing:
+            self._set_caption_find_rows([])
+            return
+        texts = self._caption_find_texts
+        if (len(texts) <= _CAPTION_FIND_INLINE_ROWS
+                and self._caption_find_chars <= _CAPTION_FIND_INLINE_CHARS):
+            self._set_caption_find_rows(_caption_matching_rows(texts, term))
+            return
+        cancel = Event()
+        future = _CAPTION_FIND_POOL.submit(_caption_matching_rows, texts, term, cancel)
+        self._caption_find_pending = cancel, future, self.editor, self.project
+        self._set_caption_find_rows([])
+        self._caption_find_timer.start()
+
+    def _poll_caption_find(self):
+        pending = self._caption_find_pending
+        if pending is None:
+            return
+        _, future, editor, project = pending
+        if self.closing or self.editor is not editor or self.project is not project:
+            self.cancel_caption_find()
+            self._set_caption_find_rows([])
+            return
+        if not future.done():
+            return
+        intent = self._caption_find_enter_intent
+        self._clear_caption_find_enter_intent()
+        self._caption_find_pending = None
+        self._caption_find_timer.stop()
+        try:
+            rows = future.result()
+        except Exception:
+            self.caption_find_count.setText(tr('Caption search unavailable.'))
+            return
+        self._set_caption_find_rows(rows)
+        if (intent is not None and intent[0] is pending
+                and intent[1] == self._preview_tab_epoch and self.caption_find.hasFocus()):
+            self._go_to_caption_match(1)
+
+    def _clear_caption_find_enter_intent(self, *_):
+        self._caption_find_enter_intent = None
+
+    def _enter_caption_find(self):
+        pending = self._caption_find_pending
+        if pending is None:
+            self._go_to_caption_match(1)
+        elif not self.closing and self._preview_tab_is_current() and self.caption_find.hasFocus():
+            # Coalesce pending presses. Only this exact search, while the user
+            # stays in Find on this project tab, may perform one navigation.
+            self._caption_find_enter_intent = pending, self._preview_tab_epoch
+
+    def _update_caption_find_position(self, *_):
+        if self._caption_find_pending is not None:
+            self.caption_find_count.setText(tr('Searching…'))
+            return
+        rows = self._caption_find_rows
+        current = self.caption_list.currentRow()
+        if current in rows:
+            self.caption_find_count.setText(f'{rows.index(current) + 1} / {len(rows)}')
+        elif _caption_search_key(self.caption_find.text()):
+            self.caption_find_count.setText(tr('{count} matches', count=len(rows)))
+        else:
+            self.caption_find_count.clear()
+
+    def _go_to_caption_match(self, direction):
+        if self.closing or not self._preview_tab_is_current() or not self._caption_find_rows:
+            return
+        rows = self._caption_find_rows
+        current = self.caption_list.currentRow()
+        if direction > 0:
+            target = next((row for row in rows if row > current), rows[0])
+        else:
+            target = next((row for row in reversed(rows) if row < current), rows[-1])
+        if target != current and self._caption_has_unapplied_changes():
+            self.statusBar().showMessage(
+                tr('Apply the current caption changes before jumping to another match.'), 5000)
+            return
+        self.caption_list.setCurrentRow(target)
+        self.caption_list.scrollToItem(self.caption_list.item(target))
+        self.locate_selected_caption()
+
+    def _caption_has_unapplied_changes(self):
+        cue = self.selected_caption()
+        saved = (cue.start, cue.duration, cue.text, cue.language) if cue else (0, 60, '', 'und')
+        fields = (self.caption_start.value(), self.caption_duration.value(),
+                  self.caption_text.toPlainText(), self.caption_language.text())
+        return fields != saved
+
+    def locate_selected_caption(self):
+        if self.closing or not self._preview_tab_is_current():
+            return
+        caption = self.selected_caption()
+        if caption is None or not 0 <= caption.start < self.project.duration_frames:
+            return
+        self.seek_frame(caption.start)
+        rect = self.timeline.caption_rect(caption)
+        # Scroll to the cue's start, not its midpoint: a long subtitle may
+        # run beyond the viewport even after its playhead is visible.
+        self.timeline_scroll.ensureVisible(round(rect.left()), round(rect.center().y()), 32, 22)
 
     def load_caption(self, *_):
         caption = self.selected_caption()
-        if caption:
+        self.caption_locate_button.setEnabled(caption is not None)
+        previous_editor, previous_cue = self._caption_fields_editor, self._caption_fields_cue
+        self._caption_fields_editor = self.editor
+        if caption is None:
+            self._caption_fields_cue = None
+            self.timeline.caption_selection = ""
+            if previous_cue is not None or (previous_editor is not None and previous_editor is not self.editor):
+                self.caption_start.setValue(0); self.caption_duration.setValue(60)
+                self.caption_text.clear(); self.caption_language.setText('und')
+            return
+        # Keep the live widgets (especially the document, cursor and selection)
+        # when a refresh leaves this cue's committed values unchanged.
+        if previous_editor is not self.editor or caption != previous_cue:
+            self._caption_fields_cue = replace(caption)
             self.caption_start.setValue(caption.start); self.caption_duration.setValue(caption.duration)
             self.caption_text.setPlainText(caption.text); self.caption_language.setText(caption.language)
-            self.active_selection_type = "caption"; self.clear_clip_selection()
-            self.refresh_inspector(); self.refresh_clip_effects()
-            self.timeline.caption_selection = caption.id; self.timeline.update()
-            self.update_playback_controls()
+        self.active_selection_type = "caption"; self.clear_clip_selection()
+        self.refresh_inspector(); self.refresh_clip_effects()
+        self.timeline.caption_selection = caption.id; self.timeline.update()
+        self.update_playback_controls()
+        self._update_caption_style_preview()
 
     def select_caption(self, cid):
         self.side_tabs.setCurrentIndex(1)
@@ -334,11 +799,241 @@ class CaptionPanelMixin:
         caption = self.selected_caption()
         if caption: self.edit(lambda: self.editor.delete_caption(caption.id))
 
+    @staticmethod
+    def _style_caption_color_button(button: QPushButton, hex_color: str):
+        c = QColor(hex_color)
+        lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+        fg = '#0f0e17' if lum > 140 else '#f5f4fb'
+        button.setText(hex_color.upper())
+        button.setStyleSheet(
+            f'QPushButton {{ background: {hex_color}; color: {fg}; '
+            'font-family: Consolas, monospace; font-weight: 600; border: 1px solid #3c3857; '
+            'border-radius: 6px; padding: 3px 8px; min-height: 22px; }}'
+        )
+
+    def _pick_caption_color(self, *, outline: bool):
+        current = self._caption_outline_color_value if outline else self._caption_color_value
+        title = tr('Choose subtitle outline color') if outline else tr('Choose subtitle text color')
+        picked = QColorDialog.getColor(QColor(current), self, title)
+        if not picked.isValid():
+            return
+        hex_val = picked.name().upper()
+        if outline:
+            self._caption_outline_color_value = hex_val
+            self._style_caption_color_button(self.caption_outline_color_button, hex_val)
+        else:
+            self._caption_color_value = hex_val
+            self._style_caption_color_button(self.caption_color_button, hex_val)
+        self._update_caption_style_preview()
+
+    def _update_caption_style_preview(self, *_):
+        if not hasattr(self, 'caption_style_preview'):
+            return
+        anim_key = self.caption_animation.currentData() if hasattr(self, 'caption_animation') else 'none'
+        if hasattr(self, 'caption_animation_frames'):
+            self.caption_animation_frames.setEnabled((anim_key or 'none') != 'none')
+        anim_badge = ''
+        if anim_key and anim_key != 'none':
+            anim_badge = f'{self.caption_animation.currentText()} · {self.caption_animation_frames.value()}f'
+        cue = self.selected_caption()
+        sample = cue.text if cue is not None and cue.text.strip() else ''
+        self.caption_style_preview.set_style_preview(
+            text=sample,
+            font_family=self.caption_font.text().strip(),
+            font_size=self.caption_size.value(),
+            color=self._caption_color_value,
+            outline_color=self._caption_outline_color_value,
+            outline_width=self.caption_outline_width.value(),
+            animation_label=anim_badge,
+        )
+
     def apply_caption_style(self):
         self.edit(lambda: self.editor.update_caption_style(
             font_family=self.caption_font.text().strip(), font_size=self.caption_size.value(),
+            color=self._caption_color_value, outline_color=self._caption_outline_color_value,
+            outline_width=self.caption_outline_width.value(),
             margin_bottom=self.caption_margin.value(), font_directory=self.caption_font_directory.text().strip(),
-            safe_margin_percent=self.caption_safe_margin.value(), max_lines=self.caption_max_lines.value()))
+            safe_margin_percent=self.caption_safe_margin.value(), max_lines=self.caption_max_lines.value(),
+            animation=self.caption_animation.currentData() or 'none',
+            animation_frames=self.caption_animation_frames.value()))
+
+    def _populate_caption_quick_tools(self, *_):
+        if not hasattr(self, 'caption_quick_tools'):
+            return
+        specs = (
+            ('new_cap', tr('New text'), tr('Add caption at playhead')),
+            ('ai_asr', tr('Auto captions'), tr('Generate captions')),
+            ('split_long', tr('Smart split'), tr('Auto-split long captions')),
+            ('srt_import', tr('Import SRT'), tr('Import SRT…')),
+        )
+        self.caption_quick_tools.clear()
+        for key, label, tip in specs:
+            item = QListWidgetItem(tool_card_icon(key), label)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setToolTip(tip)
+            self.caption_quick_tools.addItem(item)
+        self.caption_quick_tools.reflow()
+        self._refresh_caption_quick_tools()
+
+    def _refresh_caption_quick_tools(self):
+        gallery = getattr(self, 'caption_quick_tools', None)
+        if gallery is None:
+            return
+        can_asr = bool(hasattr(self, 'asr_button') and self.asr_button.isEnabled())
+        for i in range(gallery.count()):
+            item = gallery.item(i)
+            key = str(item.data(Qt.ItemDataRole.UserRole) or '')
+            item.setData(ITEM_ENABLED, can_asr if key == 'ai_asr' else True)
+        gallery.viewport().update()
+
+    def _trigger_caption_quick_tool(self, key: str):
+        if key == 'new_cap':
+            self.quick_add_caption_at_playhead()
+        elif key == 'ai_asr':
+            self.transcribe_selected()
+        elif key == 'split_long':
+            self.auto_split_long_captions_ui()
+        elif key == 'srt_import':
+            self.import_srt()
+
+    def quick_add_caption_at_playhead(self):
+        self.side_tabs.setCurrentIndex(1)
+        self.caption_start.setValue(max(0, int(self.timeline.playhead)))
+        if not self.caption_text.toPlainText().strip():
+            self.caption_text.setPlainText(tr('New subtitle'))
+        self.add_caption()
+        self.caption_text.setFocus()
+        self.caption_text.selectAll()
+
+    def _populate_caption_style_gallery(self, *_):
+        if not hasattr(self, 'caption_style_gallery'):
+            return
+        cur_key = ''
+        cur_item = self.caption_style_gallery.currentItem()
+        if cur_item is not None:
+            cur_key = str(cur_item.data(Qt.ItemDataRole.UserRole) or '')
+        specs = (
+            ('viral_yellow', tr('Viral Yellow'), tr('Bilibili / Douyin Yellow')),
+            ('cinema_white', tr('Cinema White'), tr('Cinema Crisp White')),
+            ('anime_lavender', tr('Anime Glow'), tr('Anime Lavender Glow')),
+            ('variety_bold', tr('Variety Bold'), tr('Variety Bold Large')),
+            ('cyber_cyan', tr('Cyber Cyan'), tr('Cyberpunk Cyan Neon')),
+            ('makoto_sky', tr('Makoto Sky'), tr('Makoto Sky Anime')),
+            ('sunset_gold', tr('Sunset Gold'), tr('Sunset Warm Gold')),
+            ('minimal_doc', tr('Minimal Doc'), tr('Minimal Documentary')),
+            ('neon_magenta', tr('Neon Pink'), tr('Neon Magenta Glow')),
+            ('black_gold', tr('Black Gold'), tr('Black & Gold Luxury')),
+            ('electric_lime', tr('Acid Lime'), tr('Electric Lime Pop')),
+            ('flame_red', tr('Flame Red'), tr('Anime Flame Red')),
+            ('sakura_pink', tr('Sakura Pink'), tr('Sakura Sweet Pink')),
+            ('retro_film', tr('Retro Film'), tr('Retro Film Yellow')),
+            ('ice_crystal', tr('Ice Blue'), tr('Ice Crystal Blue')),
+            ('ink_china', tr('Ink Classic'), tr('Chinese Ink Classic')),
+        )
+        self.caption_style_gallery.blockSignals(True)
+        self.caption_style_gallery.clear()
+        for idx, (key, short, full) in enumerate(specs):
+            item = QListWidgetItem(caption_style_icon(key), short)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setToolTip(f'{full}\n{tr("Click to apply subtitle style")}')
+            self.caption_style_gallery.addItem(item)
+            if key == cur_key:
+                self.caption_style_gallery.setCurrentRow(idx)
+        self.caption_style_gallery.blockSignals(False)
+        self.caption_style_gallery.reflow()
+
+    def _on_caption_style_activated(self, item):
+        if item is None:
+            return
+        key = str(item.data(Qt.ItemDataRole.UserRole) or '')
+        idx = self.caption_style_preset.findData(key)
+        if idx >= 0:
+            self.caption_style_preset.setCurrentIndex(idx)
+
+    def _on_caption_style_add(self):
+        self._on_caption_style_activated(self.caption_style_gallery.currentItem())
+
+    def _populate_caption_anim_gallery(self, *_):
+        if not hasattr(self, 'caption_anim_gallery'):
+            return
+        cur = self.caption_animation.currentIndex() if hasattr(self, 'caption_animation') else 0
+        specs = (
+            ('none', tr('Static'), tr('None (Static)')),
+            ('fade', tr('Fade'), tr('Fade In & Out')),
+            ('slide_up', tr('Slide Up'), tr('Slide Up')),
+            ('slide_down', tr('Slide Down'), tr('Slide Down')),
+            ('pop_in', tr('Pop Bounce'), tr('Pop Bounce')),
+            ('typewriter', tr('Typewriter'), tr('Typewriter')),
+            ('slide_left', tr('Slide Left'), tr('Slide Left')),
+            ('slide_right', tr('Slide Right'), tr('Slide Right')),
+            ('zoom_in', tr('Zoom In'), tr('Zoom In')),
+            ('glitch_in', tr('Glitch'), tr('Glitch Flicker')),
+        )
+        self.caption_anim_gallery.blockSignals(True)
+        self.caption_anim_gallery.clear()
+        for key, short, full in specs:
+            item = QListWidgetItem(caption_animation_icon(key), short)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setToolTip(f'{full}\n{tr("Click to choose; double-click to apply")}')
+            self.caption_anim_gallery.addItem(item)
+        if 0 <= cur < self.caption_anim_gallery.count():
+            self.caption_anim_gallery.setCurrentRow(cur)
+        self.caption_anim_gallery.blockSignals(False)
+        self.caption_anim_gallery.reflow()
+
+    def _on_caption_anim_gallery_selected(self, row: int):
+        if 0 <= row < self.caption_animation.count() and self.caption_animation.currentIndex() != row:
+            self.caption_animation.setCurrentIndex(row)
+
+    def _on_caption_animation_synced(self, row: int):
+        if hasattr(self, 'caption_anim_gallery') and 0 <= row < self.caption_anim_gallery.count() and self.caption_anim_gallery.currentRow() != row:
+            self.caption_anim_gallery.blockSignals(True)
+            self.caption_anim_gallery.setCurrentRow(row)
+            self.caption_anim_gallery.blockSignals(False)
+        self._update_caption_style_preview()
+
+    def _apply_caption_style_preset(self, *_):
+        preset = self.caption_style_preset.currentData()
+        if not preset:
+            return
+        if hasattr(self, 'caption_style_gallery'):
+            self.caption_style_gallery.blockSignals(True)
+            for i in range(self.caption_style_gallery.count()):
+                if self.caption_style_gallery.item(i).data(Qt.ItemDataRole.UserRole) == preset:
+                    self.caption_style_gallery.setCurrentRow(i)
+                    break
+            self.caption_style_gallery.blockSignals(False)
+        self.caption_style_preset.blockSignals(True)
+        self.caption_style_preset.setCurrentIndex(0)
+        self.caption_style_preset.blockSignals(False)
+        presets = {
+            'viral_yellow': dict(font_size=52, color='#FFE600', outline_color='#000000', outline_width=4, margin_bottom=64, animation='pop_in', animation_frames=8),
+            'cinema_white': dict(font_size=38, color='#FFFFFF', outline_color='#101014', outline_width=2, margin_bottom=44, animation='fade', animation_frames=8),
+            'anime_lavender': dict(font_size=46, color='#F6F0FF', outline_color='#5C3CC4', outline_width=3, margin_bottom=52, animation='slide_up', animation_frames=8),
+            'variety_bold': dict(font_size=62, color='#FFFFFF', outline_color='#D92B4B', outline_width=5, margin_bottom=72, animation='pop_in', animation_frames=7),
+            'cyber_cyan': dict(font_size=50, color='#7CF8FF', outline_color='#1A1040', outline_width=4, margin_bottom=58, animation='typewriter', animation_frames=10),
+            'makoto_sky': dict(font_size=44, color='#FFFFFF', outline_color='#2E7BB8', outline_width=3, margin_bottom=48, animation='slide_up', animation_frames=9),
+            'sunset_gold': dict(font_size=46, color='#FFD89B', outline_color='#5A2218', outline_width=3, margin_bottom=52, animation='fade', animation_frames=8),
+            'minimal_doc': dict(font_size=34, color='#F5F5F7', outline_color='#000000', outline_width=1, margin_bottom=36, animation='none', animation_frames=8),
+            'neon_magenta': dict(font_size=50, color='#FF78E8', outline_color='#4B0E6E', outline_width=4, margin_bottom=58, animation='glitch_in', animation_frames=9),
+            'black_gold': dict(font_size=44, color='#F5D27A', outline_color='#16120B', outline_width=3, margin_bottom=48, animation='zoom_in', animation_frames=10),
+            'electric_lime': dict(font_size=54, color='#B4FF39', outline_color='#0B2B14', outline_width=4, margin_bottom=64, animation='pop_in', animation_frames=7),
+            'flame_red': dict(font_size=56, color='#FF643B', outline_color='#2E0804', outline_width=5, margin_bottom=64, animation='slide_left', animation_frames=8),
+            'sakura_pink': dict(font_size=46, color='#FFD6EB', outline_color='#D44A8A', outline_width=4, margin_bottom=54, animation='slide_up', animation_frames=9),
+            'retro_film': dict(font_size=42, color='#F2D074', outline_color='#3D2712', outline_width=3, margin_bottom=46, animation='fade', animation_frames=10),
+            'ice_crystal': dict(font_size=48, color='#DDF8FF', outline_color='#1C6CA8', outline_width=3, margin_bottom=54, animation='slide_right', animation_frames=8),
+            'ink_china': dict(font_size=44, color='#F7F1E1', outline_color='#2A241E', outline_width=3, margin_bottom=46, animation='fade', animation_frames=12),
+        }
+        if preset not in presets:
+            return
+        if all(getattr(self.project.caption_style, k, None) == v for k, v in presets[preset].items()):
+            return
+        self.edit(lambda: self.editor.update_caption_style(**presets[preset]))
+
+    def auto_split_long_captions_ui(self):
+        count = self.edit(lambda: self.editor.auto_split_long_captions(max_chars=18))
+        if count:
+            self.statusBar().showMessage(tr('Split {count} long captions into crisp short cues.', count=count), 6000)
 
     def choose_caption_font_directory(self):
         path = QFileDialog.getExistingDirectory(self, tr("Choose local caption fonts"))
@@ -354,10 +1049,56 @@ class CaptionPanelMixin:
         except ValueError as exc:
             # Never infer that overlapping imported text can replace user work.
             if not self.project.captions: raise
+            editor, project = self.editor, self.project
+            reviewed = editor.revision, self.revision, self._preview_tab_epoch
             answer = QMessageBox.question(self, tr('Replace subtitle track?'), tr('{error}\n\nReplace ALL existing captions with this import? This is one undoable edit.', error=tr_error(exc)), QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes: return
+            if answer != QMessageBox.StandardButton.Yes or self.closing:
+                return
+            # Recognition may add subtitles inside the question's event loop.
+            if (self.editor is not editor or self.project is not project
+                    or not self._preview_tab_is_current()
+                    or reviewed != (editor.revision, self.revision, self._preview_tab_epoch)):
+                self.statusBar().showMessage(tr(
+                    'Subtitles were not replaced because the project changed. Review the timeline and import again.'), 8000)
+                return
             replace = True
         self.edit(lambda: self.editor.import_captions(captions, replace=replace))
+
+    def add_recognized_captions(self, captions):
+        """Append only nonconflicting cues. Recognition never replaces edits."""
+        if not captions:
+            QMessageBox.information(self, tr('No captions'), tr('No caption cues were found.'))
+            return
+        validate_captions(captions)
+        existing = sorted(self.project.captions, key=lambda cue: cue.start)
+        pending = []
+        index = 0
+        for cue in sorted(captions, key=lambda cue: cue.start):
+            # These are half-open frame ranges: touching an edge is not overlap.
+            while index < len(existing) and existing[index].end <= cue.start:
+                index += 1
+            if index == len(existing) or cue.end <= existing[index].start:
+                pending.append(cue)
+
+        skipped = len(captions) - len(pending)
+        if not pending:
+            self.statusBar().showMessage(tr(
+                'Skipped {skipped} generated captions because they overlap existing subtitles. Existing subtitles were kept.',
+                skipped=skipped), 12000)
+            return
+
+        # A capacity or ID error is not a conflict and must not offer replacement.
+        validate_captions([*existing, *pending])
+        revision = self.editor.revision
+        self.edit(lambda: self.editor.import_captions(pending))
+        if self.editor.revision == revision:
+            return
+        if skipped:
+            message = tr('Added {added} captions; skipped {skipped} that overlap existing subtitles.',
+                         added=len(pending), skipped=skipped)
+        else:
+            message = tr('Added {added} captions.', added=len(pending))
+        self.statusBar().showMessage(message, 12000)
 
     def import_srt(self):
         path, _ = QFileDialog.getOpenFileName(self, tr('Import UTF-8 subtitles'), '', 'SubRip (*.srt)')
@@ -366,25 +1107,74 @@ class CaptionPanelMixin:
         except Exception as exc: QMessageBox.warning(self, tr('Cannot import subtitles'), tr_error(exc))
 
     def export_srt(self):
-        path, _ = QFileDialog.getSaveFileName(self, tr('Export subtitles to a new file'), '', 'SubRip (*.srt)')
-        if not path: return
+        if self.closing or not self._preview_tab_is_current():
+            return
+        editor, project = self.editor, self.project
+        reviewed = editor.revision, self.revision, self._preview_tab_epoch
+        for number, cue in enumerate(sorted(project.captions, key=lambda c: c.start), 1):
+            if not srt_has_blank_line(cue.text):
+                continue
+            message = tr('Caption {number} at {time} contains a blank line. Remove the blank line before exporting SRT.',
+                         number=number, time=srt_frame_time(cue.start, project.fps))
+            answer = QMessageBox.question(
+                self, tr('Cannot export subtitles'), message + '\n\n' + tr('Locate this caption?'),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if (answer == QMessageBox.StandardButton.Yes and not self.closing
+                    and self.editor is editor and self.project is project
+                    and self._preview_tab_is_current()
+                    and reviewed == (editor.revision, self.revision, self._preview_tab_epoch)):
+                selected = self.selected_caption()
+                if (selected is None or selected.id != cue.id) and self._caption_has_unapplied_changes():
+                    self.statusBar().showMessage(
+                        tr('Apply the current caption changes before locating another caption.'), 7000)
+                    return
+                self.select_caption(cue.id)
+                item = self.caption_list.currentItem()
+                if item and item.data(Qt.ItemDataRole.UserRole) == cue.id:
+                    self.caption_list.scrollToItem(item)
+                    self.locate_selected_caption()
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr('Export subtitles to a new file'), '', 'SubRip (*.srt)',
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not path or self.closing:
+            return
+        # An ASR result can edit the project during the dialog's event loop.
+        if (self.editor is not editor or self.project is not project
+                or not self._preview_tab_is_current()
+                or reviewed != (editor.revision, self.revision, self._preview_tab_epoch)):
+            self.statusBar().showMessage(tr(
+                'The project changed while export was open. Review the timeline and start export again.'), 7000)
+            return
+        target = Path(path)
+        if target.suffix.lower() != '.srt':
+            target = target.with_name(target.name + '.srt')
         try:
-            write_srt(path, self.project.captions, self.project.fps)
-            self.statusBar().showMessage(tr('Subtitles saved: {path}', path=path), 12000)
-        except Exception as exc: QMessageBox.warning(self, tr('Cannot export subtitles'), tr_error(exc))
+            write_srt(target, project.captions, project.fps)
+            self.statusBar().showMessage(tr('Subtitles saved: {path}', path=str(target)), 12000)
+        except FileExistsError:
+            QMessageBox.warning(self, tr('Cannot export subtitles'), tr(
+                'This editor does not overwrite exports or source files. Choose a new filename.'))
+        except Exception as exc:
+            QMessageBox.warning(self, tr('Cannot export subtitles'), tr_error(exc))
 
     def choose_asr_file(self, field):
         path, _ = QFileDialog.getOpenFileName(self, tr('Choose existing local file'))
         if path: field.setText(path)
 
+    def _asr_bin_changed(self, *_):
+        self._asr_bin_generation += 1
+
     def transcribe_selected(self):
-        if self.asr_job: return
+        if self.closing or any(getattr(self, name, None) for name in
+                               ('asr_job', 'tts_job', 'assistant_job', 'semantic_job')):
+            return
         try:
             from .asr import ASRConfig, transcribe
-            runtime = Path(self.asr_runtime.text().strip()).expanduser()
-            model = Path(self.asr_model.text().strip()).expanduser()
-            if not runtime.is_file() or not model.is_file():
-                raise ValueError('Choose an existing whisper.cpp runtime and model file first. Nothing is downloaded automatically.')
+            bin_generation = self._asr_bin_generation
             clip = copy.deepcopy(self.selected_clip()) if self.asr_source.currentIndex() == 0 else None
             if self.asr_source.currentIndex() == 0:
                 if clip is None: raise ValueError('Select a timeline clip to transcribe.')
@@ -395,28 +1185,47 @@ class CaptionPanelMixin:
                 media_id = item.data(Qt.ItemDataRole.UserRole)
             media = next(m for m in self.project.media if m.id == media_id)
             if not media.has_audio: raise ValueError('This source has no audio stream to transcribe.')
-            config = ASRConfig(runtime_path=str(runtime), model_path=str(model), language=self.asr_language.text().strip() or 'auto', threads=4)
+            runtime_text, model_text = self.asr_runtime.text().strip(), self.asr_model.text().strip()
+            language = self.asr_language.text().strip() or 'auto'
+            config = None
+            if runtime_text or model_text:
+                if not (runtime_text and model_text):
+                    raise ValueError('Choose both local transcription files, or clear both fields to use the installed model.')
+                runtime, model = Path(runtime_text).expanduser(), Path(model_text).expanduser()
+                if not runtime.is_file() or not model.is_file():
+                    raise ValueError('Choose an existing whisper.cpp runtime and model file first. Nothing is downloaded automatically.')
+                config = ASRConfig(runtime_path=runtime, model_path=model, language=language, threads=4)
             source_duration = self.project.media_frames(media)
             if source_duration < 1:
                 raise ValueError("Source is shorter than one full project frame.")
-            revision = self.revision; fps = self.project.fps; source = media.path
+            project_context = self.editor, self.project, self.revision
+            tab_epoch = self._preview_tab_epoch
+            fps = self.project.fps; source = media.path
             selection_context = (self.selected_clip_ids, self.selection_generation)
             settings_key = (self.asr_runtime.text(), self.asr_model.text(),
                             self.asr_language.text(), self.asr_source.currentIndex())
             def operation(cancel, progress):
                 bounds = ({'source_start': clip.source_in / fps,
                            'source_end': clip.source_out / fps} if clip else {})
-                segments = transcribe(source, config, progress=progress, cancel=cancel, **bounds)
+                resolved = config
+                if resolved is None:
+                    from .asr_builtin import packaged_asr_config
+                    resolved = replace(packaged_asr_config(cancel), language=language)
+                segments = transcribe(source, resolved, progress=progress, cancel=cancel, **bounds)
                 collapsed = []
                 captions = segments_to_captions(segments, fps, time_map=clip.timing if clip else None,
                                                duration=clip.duration if clip else source_duration,
                                                start=clip.start if clip else 0, collapsed=collapsed)
                 return captions, len(collapsed)
             def success(result):
-                if self.revision != revision:
+                if (self.editor is not project_context[0] or self.project is not project_context[1]
+                        or self.revision != project_context[2]
+                        or self._preview_tab_epoch != tab_epoch or not self._preview_tab_is_current()):
                     QMessageBox.warning(self, tr('Transcript is stale'), tr('The project changed during transcription. No captions were added. Run transcription again for the current edit.')); return
                 if clip is not None and (self.active_selection_type != 'clip' or
                         selection_context != (self.selected_clip_ids, self.selection_generation)):
+                    QMessageBox.warning(self, tr('Transcript is stale'), tr('The project changed during transcription. No captions were added. Run transcription again for the current edit.')); return
+                if clip is None and bin_generation != self._asr_bin_generation:
                     QMessageBox.warning(self, tr('Transcript is stale'), tr('The project changed during transcription. No captions were added. Run transcription again for the current edit.')); return
                 current_settings = (self.asr_runtime.text(), self.asr_model.text(),
                                     self.asr_language.text(), self.asr_source.currentIndex())
@@ -425,7 +1234,7 @@ class CaptionPanelMixin:
                 captions, collapsed_count = result
                 try:
                     if captions or not collapsed_count:
-                        self.import_caption_batch(captions)
+                        self.add_recognized_captions(captions)
                     if collapsed_count:
                         QMessageBox.information(self, tr('Recognition timing'), tr('{count} recognition cue(s) were shorter than one output frame after speed mapping and were omitted. Review the generated captions.', count=collapsed_count))
                 except Exception as exc: QMessageBox.warning(self, tr('Cannot add transcript'), tr_error(exc))
@@ -575,6 +1384,7 @@ class CaptionPanelMixin:
         if not QMediaDevices.audioOutputs():
             self.tts_preview_status.setText(tr('Full audition is ready, but no local audio output device is available. Connect a device, then replay.'))
             return
+        self.quick_monitor.stop(keep_picture=True)
         self.player.pause()
         self.tts_preview_player.setSource(QUrl.fromLocalFile(str(self.tts_preview_path)))
         self.tts_preview_player.setPosition(0); self.tts_preview_player.play()
@@ -742,7 +1552,9 @@ class CaptionPanelMixin:
         if frames > caption.duration and not self._verify_pending_speech_file(media): return
         clip = self.edit(lambda: self.editor.add_speech_clip(media, caption.id, track, start=caption.start))
         if clip:
-            self._discard_pending_speech(pending); self.select_clip(clip.id); self.inspector_tabs.setCurrentIndex(2)
+            self._discard_pending_speech(pending); self.select_clip(clip.id)
+            if hasattr(self, 'audio_panel'):
+                self.side_tabs.setCurrentWidget(self.audio_panel)
             if rechecked:
                 self.tts_status.setText(tr('Inserted rechecked full voice after a timeline edit ({duration:.6f}s): {path}', duration=media.duration, path=media.path))
             else:

@@ -58,7 +58,7 @@ def _pair(project, video_id, audio_id):
     video = next((c for c in project.clips if c.id == video_id), None)
     audio = next((c for c in project.clips if c.id == audio_id), None)
     if (video is None or audio is None or video.id == audio.id
-            or video.track not in (0, 1) or audio.track not in (2, 3)):
+            or not project.is_video_track(video.track) or not project.is_audio_track(audio.track)):
         raise ValueError('Reattach requires one explicit video-track clip and one explicit audio-track clip')
     if video.source_audio_enabled:
         raise ValueError('The selected video already emits source audio; reattach would duplicate its contribution')
@@ -86,7 +86,7 @@ def _potential_order(project):
 def _candidate(project, video_id, audio_id):
     """Build only the approved replacement; also used by the narrow primitive."""
     from .audio_components import effective_audio_mix_anchor
-    from .model import AudioMixAnchor
+    from .model import AudioMixAnchor, Editor
     video, audio, _ = _pair(project, video_id, audio_id)
     ids = {video.id, audio.id}
     if any(ids.intersection(link.clip_ids) for link in project.av_links):
@@ -117,6 +117,7 @@ def _candidate(project, video_id, audio_id):
     candidate = deepcopy(project)
     candidate.clips = [deepcopy(replacement) if c.id == video.id else c
                        for c in candidate.clips if c.id != audio.id]
+    Editor._handoff_soundtrack_beats(project, candidate, audio.id, video.id)
     candidate.validate()
     expected_order = [video.id if item == audio.id else item for item in _potential_order(project)]
     if _potential_order(candidate) != expected_order:

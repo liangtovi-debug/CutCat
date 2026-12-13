@@ -10,7 +10,7 @@ import pytest
 
 from lumen.color import apply_grade
 from lumen.grade_transfer import copy_grade, paste_grade
-from lumen.model import Editor, Grade, Project, VERSION
+from lumen.model import Editor, Grade, Project, SPLIT_SCREEN_VERSION, VERSION
 from lumen.project_recovery import RecoveryStore
 from test_contrast_pivot_integration import legacy_payload
 from test_grade_transfer import project_pair
@@ -143,7 +143,7 @@ def test_v26_reader_rejects_schema27_before_parsing_contents(monkeypatch):
 
 
 def test_future_schema_rejected_before_parsing_contents():
-    payload = project().to_dict(); payload['version'] = VERSION + 1
+    payload = project().to_dict(); payload['version'] = SPLIT_SCREEN_VERSION + 1
     payload['clips'] = 'deliberately malformed'
     with pytest.raises(ValueError, match='Unsupported'):
         Project.from_dict(payload)

@@ -126,11 +126,11 @@ def test_macos_root_version_and_hash_are_pinned():
 
 
 def test_macos_checks_transitive_bottles_before_install(monkeypatch):
-    root = formula(tags=("arm64_sonoma",))
-    dep = formula("freetype", tags=("arm64_sequoia",))
+    root = formula(tags=("arm64_sequoia",))
+    dep = formula("freetype", tags=("arm64_tahoe",))
     monkeypatch.setattr(setup.shutil, "which", lambda name: "/opt/homebrew/bin/brew")
     monkeypatch.setattr(setup.platform, "machine", lambda: "arm64")
-    monkeypatch.setattr(setup.platform, "mac_ver", lambda: ("14.8", (), ""))
+    monkeypatch.setattr(setup.platform, "mac_ver", lambda: ("15.0", (), ""))
     commands = []
     def fake_run(command, **kwargs):
         commands.append(command)

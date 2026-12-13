@@ -314,6 +314,11 @@ class SeekDeliveryProbe(QObject):
     def source(self):
         return self.url
 
+    def mediaStatus(self):
+        # Exercise queued seeks before the decoder is ready. The loaded
+        # stopped-decoder handshake is exercised by test_studio_full_tab_seek.
+        return QMediaPlayer.MediaStatus.LoadingMedia
+
     @Slot('qint64')
     def setPosition(self, milliseconds):
         self.events.append(('seek', milliseconds, QThread.currentThread()))

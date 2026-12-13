@@ -22,7 +22,7 @@ import math
 import os
 from pathlib import Path
 import queue
-import subprocess
+from . import media_process as subprocess
 import threading
 import time
 from typing import TYPE_CHECKING, Callable, Hashable

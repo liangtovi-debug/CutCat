@@ -147,9 +147,10 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
         self.mode_choice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         form.addRow(tr('Source edit mode'), self.mode_choice)
         self.track_choice = QComboBox()
-        for label in ('V1 · base picture', 'V2 · upper picture', 'Music 1', 'Music 2'):
-            self.track_choice.addItem(tr(label))
-        self.track_choice.setCurrentIndex(window.track_choice.currentIndex())
+        self.track_ids = tuple(window.project.all_tracks)
+        for track in self.track_ids:
+            self.track_choice.addItem(window.track_choice.itemText(window.track_choice.findData(track)), track)
+        self.track_choice.setCurrentIndex(self.track_choice.findData(window.track_choice.currentData()))
         self.track_choice.setAccessibleName(tr('Source edit destination track'))
         form.addRow(tr('Source edit destination track'), self.track_choice)
         layout.addLayout(form)
@@ -159,8 +160,9 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
         self.participation_title = self._label(tr('Move downstream items for this insert only'))
         participation.addWidget(self.participation_title)
         self.insert_track_checks = []
-        for track, label in enumerate(('V1 · base picture', 'V2 · upper picture', 'Music 1', 'Music 2')):
-            checkbox = QCheckBox(tr(label))
+        for index, track in enumerate(self.track_ids):
+            label = self.track_choice.itemText(index)
+            checkbox = QCheckBox(label)
             checkbox.setMinimumWidth(0)
             checkbox.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             checkbox.setToolTip(tr('Participating tracks move only whole downstream clips. A follower crossing the captured start blocks the entire insert.'))
@@ -266,7 +268,7 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
 
     def _token(self):
         return (self._generation, self._context(), self.session.generation,
-                self.track_choice.currentIndex(), self.captured_start, self.mode_choice.currentData(),
+                self.track_choice.currentData(), self.captured_start, self.mode_choice.currentData(),
                 self.session.token, (self.session.cursor, self.session.in_frame, self.session.out_frame),
                 self._participation(),
                 self._saved_range_token())
@@ -292,7 +294,7 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
         return self.mode_choice.currentData() == 'insert'
 
     def _participation(self):
-        return (tuple(sorted(self._insert_follow_tracks | {self.track_choice.currentIndex()})),
+        return (tuple(sorted(self._insert_follow_tracks | {self.track_choice.currentData()})),
                 self.follow_captions_check.isChecked(), self.follow_stickers_check.isChecked())
 
     def _cross_track_insert(self):
@@ -300,8 +302,8 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
         return len(tracks) > 1 or captions or stickers
 
     def _sync_participation_controls(self):
-        destination = self.track_choice.currentIndex()
-        for track, checkbox in enumerate(self.insert_track_checks):
+        destination = self.track_choice.currentData()
+        for track, checkbox in zip(self.track_ids, self.insert_track_checks):
             checkbox.blockSignals(True)
             checkbox.setChecked(track == destination or track in self._insert_follow_tracks)
             checkbox.blockSignals(False)
@@ -310,7 +312,7 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
 
     def _participation_changed(self, track=None, checked=None):
         if type(track) is int and checked is not None:
-            if track != self.track_choice.currentIndex():
+            if track != self.track_choice.currentData():
                 if checked: self._insert_follow_tracks.add(track)
                 else: self._insert_follow_tracks.discard(track)
         self._sync_participation_controls()
@@ -368,8 +370,8 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
             control.setEnabled(usable and not self._applying)
         for control in (self.mark_in_button, self.mark_out_button, self.clear_button):
             control.setEnabled(usable and not self._applying and self.player is None)
-        for track, control in enumerate(self.insert_track_checks):
-            control.setEnabled(usable and not self._applying and track != self.track_choice.currentIndex())
+        for track, control in zip(self.track_ids, self.insert_track_checks):
+            control.setEnabled(usable and not self._applying and track != self.track_choice.currentData())
         for control in (self.follow_captions_check, self.follow_stickers_check):
             control.setEnabled(usable and not self._applying)
         self.inspect_button.setEnabled(usable and not self._applying)
@@ -620,7 +622,7 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
                 tracks, captions, stickers = self._participation()
                 options = dict(participating_tracks=tracks, follow_captions=captions, follow_stickers=stickers)
             plan = planner(self.session.media_id,
-                self.track_choice.currentIndex(), self.captured_start, source_in, source_out, **options)
+                self.track_choice.currentData(), self.captured_start, source_in, source_out, **options)
         except ValueError as exc:
             self._set_error(exc)
             if self._insert_mode(): self._show_insert_blocker(str(exc))
@@ -672,7 +674,7 @@ class SourceViewerDialog(SavedSourceRangesMixin, QDialog):
             lines.append(str(tr('Keep {clip}: [{start}, {end})', clip=clip_label(remnant.original_clip_id),
                                 start=remnant.start, end=remnant.start + remnant.duration)))
         if insert:
-            categories = [(('clip', track), tr('Clip track {track}', track=track + 1)) for track in range(4)]
+            categories = [(('clip', track), tr('Clip track {track}', track=track + 1)) for track in self.track_ids]
             categories.extend([(('caption', None), tr('Captions')), (('sticker', None), tr('Stickers'))])
             for (category, track), title in categories:
                 items = [item for item in plan.item_impacts if item.category == category and item.track == track]

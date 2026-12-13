@@ -18,7 +18,7 @@ def test_complete_existing_help_and_narrow_current_claims(locale):
     set_locale(locale)
     text = help_text()
     # Preserve the complete inherited warnings, not only a shortened summary.
-    tree = ast.parse((ROOT / 'lumen/ui_help.py').read_text())
+    tree = ast.parse((ROOT / 'lumen/ui_help.py').read_text(encoding='utf-8'))
     keys = [n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call)
             and isinstance(n.func, ast.Name) and n.func.id == 'tr' and n.args
             and isinstance(n.args[0], ast.Constant)]

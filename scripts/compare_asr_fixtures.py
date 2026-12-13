@@ -194,7 +194,7 @@ def _execute(audio, config, timeout_seconds, cancel, transcriber):
     timer.daemon = True
     result = {'status': 'ok', 'elapsed_seconds': 0.0, 'raw_segments': [],
               'raw_output': None, 'error': None}
-    started = time.monotonic()
+    started = time.perf_counter()
     timer.start()
     try:
         segments = transcriber(audio, config, cancel=token)
@@ -209,7 +209,7 @@ def _execute(audio, config, timeout_seconds, cancel, transcriber):
     finally:
         timer.cancel()
         timer.join()
-        result['elapsed_seconds'] = time.monotonic() - started
+        result['elapsed_seconds'] = time.perf_counter() - started
     if expired.is_set() or result['elapsed_seconds'] >= timeout_seconds:
         result['status'] = 'timed_out'
         if result['error'] is None:
@@ -327,6 +327,11 @@ def run_comparison(*, manifest_path, runtime_path, base_model_path, small_model_
                         if not audit[0]['unchanged']:
                             record['status'] = 'input_changed'
                             stop_reason = 'input_changed'
+                        elif record['status'] == 'timed_out' and effective_timeout == remaining:
+                            # The active deadline was the total budget. Do not
+                            # launch another adapter if the measured duration
+                            # rounds below what the timer was asked to wait.
+                            stop_reason = 'total_timeout'
                         if record['raw_output'] is not None:
                             record['normalized_output'] = normalize_text(record['raw_output'])
                         if record['status'] == 'ok':

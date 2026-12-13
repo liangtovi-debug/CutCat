@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+from lumen.color_output import ExportSettings
 pytest.importorskip('PySide6')
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from PySide6.QtCore import Qt, QSettings
@@ -145,7 +146,8 @@ def test_preview_success_then_stale_result(window, app, tmp_path, monkeypatch):
     w.grade_spins['exposure'].setValue(1)
     gate.set()
     pump_until(app, lambda: not w.jobs)
-    assert w.preview_revision != w.revision and not w.play_button.isEnabled()
+    assert w.preview_revision != w.revision
+    assert w._monitor_play_kind() == 'local' and w.play_button.isEnabled()
     assert 'changed while rendering' in w.preview_label.text()
 
 
@@ -197,7 +199,7 @@ def test_invalid_timing_rolls_back_controls(window, tmp_path):
 
 
 def test_export_refuses_existing_file(window, tmp_path, monkeypatch):
-    monkeypatch.setattr('lumen.ui.choose_export_profile', lambda *_: 'h264_8bit')
+    monkeypatch.setattr('lumen.ui.choose_export_settings', lambda *_: ExportSettings('h264_8bit'))
     w = window
     populate(w, tmp_path)
     target = tmp_path / 'export.mp4'
@@ -232,7 +234,7 @@ def test_software_viewer_paints_decoded_frame(app):
     app.processEvents()
     rendered = viewer.grab().toImage()
     assert rendered.pixelColor(160, 120) == QColor('#12ab34')
-    assert rendered.pixelColor(160, 5) == QColor('#0d1117')
+    assert rendered.pixelColor(160, 5) == QColor('#0f0f18')
     viewer.close()
 
 
@@ -371,10 +373,10 @@ def test_caption_srt_dialogs_protect_existing_file(window, tmp_path, monkeypatch
     monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a: (str(source), ''))
     w.import_srt(); assert len(w.project.captions) == 1
     before = source.read_bytes()
-    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a: (str(source), ''))
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a, **kw: (str(source), ''))
     w.export_srt(); assert source.read_bytes() == before and w.test_warnings
     target = tmp_path / 'new.srt'
-    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a: (str(target), ''))
+    monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a, **kw: (str(target), ''))
     w.export_srt(); assert 'Hello' in target.read_text()
 
 
@@ -423,6 +425,9 @@ def test_asr_rejects_stale_result(window, app, tmp_path, monkeypatch):
 def test_asr_no_audio_missing_runtime_and_cancel(window, app, tmp_path, monkeypatch):
     import lumen.asr as asr
     w = window; populate(w, tmp_path)
+    # Blank fields select the installed model. Explicit missing paths exercise the local-file error.
+    w.asr_runtime.setText(str(tmp_path / 'missing-whisper'))
+    w.asr_model.setText(str(tmp_path / 'missing-model.bin'))
     w.transcribe_selected(); assert 'existing' in w.test_warnings[-1] and not w.jobs
     configure_mock_asr(w, tmp_path); w.project.media[0].has_audio = False
     w.transcribe_selected(); assert 'no audio' in w.test_warnings[-1] and not w.jobs

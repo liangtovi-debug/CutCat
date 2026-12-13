@@ -42,3 +42,21 @@ def test_windows_archive_roundtrip(tmp_path):
 def test_archive_rejects_missing_or_unsupported(tmp_path, platform):
     with pytest.raises(ValueError):
         module.archive_native(tmp_path, platform)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS archive modes require POSIX executable bits")
+def test_mac_archive_rejects_sidecar_without_replacing_existing_archive(tmp_path):
+    app = tmp_path / 'LumenEdit-Draft.app'
+    exe = app / 'Contents' / 'MacOS' / 'LumenEdit-Draft'
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b'fixture executable')
+    exe.chmod(0o755)
+    target = module.archive_native(tmp_path, 'darwin')
+    old_archive = target.read_bytes()
+    sidecar = app / 'Contents' / '._ordinary'
+    sidecar.write_bytes(b'real bytes, but still ambiguous for BSD tar')
+    with pytest.raises(ValueError, match=r'\._ordinary'):
+        module.archive_native(tmp_path, 'darwin')
+    assert target.read_bytes() == old_archive
+    assert sidecar.read_bytes() == b'real bytes, but still ambiguous for BSD tar'
+    assert not list(tmp_path.glob('.native-archive-*'))

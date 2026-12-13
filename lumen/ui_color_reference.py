@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from pathlib import Path
 import math
 
-from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, QRectF, QSize, Qt, QUrl, Slot
+from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, QRect, QRectF, QSize, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
-from PySide6.QtWidgets import QHBoxLayout, QSizePolicy
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSizePolicy, QStyle, QStyleOptionComboBox
 
 from .preview_color import PreviewColorError, preview_frame_image
 from .i18n import locale_events, tr
@@ -118,7 +119,7 @@ def frame_provenance(frame, project, revision: int, preview_path: str,
                                    media[clip.media_id].path, clip.track,
                                    clip.source_in + (index - clip.start) * clip.speed)
                     for clip in sorted(project.clips, key=lambda c: (c.track, c.start, c.id))
-                    if clip.track < 2 and clip.start <= index < clip.end
+                    if project.is_video_track(clip.track) and clip.start <= index < clip.end
                     and clip.media_id in media and media[clip.media_id].has_video)
     overlays = tuple(item.id for item in sorted(project.overlays, key=lambda o: o.z_order)
                      if item.enabled and item.start <= index < item.end)
@@ -164,22 +165,437 @@ class PreviewStatusLabel(QLabel):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        single_line = ' · '.join(part.strip() for part in self.text().splitlines() if part.strip())
+        text = self.fontMetrics().elidedText(single_line, Qt.TextElideMode.ElideRight, self.width())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class ReferenceModeCombo(QComboBox):
+    """Keep the tiny, fixed set of translated comparison modes readable."""
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        metrics = option.fontMetrics
+        width = max((max(metrics.horizontalAdvance(label),
+                         metrics.boundingRect(label).width())
+                     for label in (self.itemText(i) for i in range(self.count()))),
+                    default=0)
+        # Measure the styled edit field independently of the current geometry:
+        # the arrow, padding and border do not leave the whole widget for text.
+        option.rect = QRect(0, 0, max(256, width + 128), hint.height())
+        field = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                            QStyle.SubControl.SC_ComboBoxEditField, self)
+        return QSize(width + max(0, option.rect.width() - field.width()) + 4,
+                     hint.height())
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def _refresh_items(self):
+        super()._refresh_items()
+        # The i18n wrapper blocks model signals during an in-place translation.
+        self.updateGeometry()
+
+
+class ResponsiveMonitorBar(QWidget):
+    """Places transport and reference controls on one row when the viewer is wide,
+    and stacks them cleanly onto two rows on narrow viewports so neither group
+    clips or forces the viewer wider than the splitter budget."""
+
+    def __init__(self, primary: QWidget, secondary: QWidget, parent=None):
+        super().__init__(parent)
+        self._primary = primary
+        self._secondary = secondary
+        self._stacked = True
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 1, 0, 1)
+        self._grid.setHorizontalSpacing(4)
+        self._grid.setVerticalSpacing(2)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._apply_layout(stacked=True)
+
+    def _single_row_width(self) -> int:
+        w1 = max(self._primary.minimumSizeHint().width(), self._primary.sizeHint().width())
+        w2 = max(self._secondary.minimumSizeHint().width(), self._secondary.sizeHint().width())
+        margins = self._grid.contentsMargins()
+        return w1 + w2 + self._grid.horizontalSpacing() + margins.left() + margins.right() + 4
+
+    def _apply_layout(self, *, stacked: bool):
+        self._stacked = stacked
+        self._grid.removeWidget(self._primary)
+        self._grid.removeWidget(self._secondary)
+        if stacked:
+            self._grid.addWidget(self._primary, 0, 0)
+            self._grid.addWidget(self._secondary, 1, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._grid.setColumnStretch(0, 1)
+            self._grid.setColumnStretch(1, 0)
+        else:
+            self._grid.addWidget(self._primary, 0, 0)
+            self._grid.addWidget(self._secondary, 0, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._grid.setColumnStretch(0, 1)
+            self._grid.setColumnStretch(1, 0)
+        self._grid.activate()
+        self.updateGeometry()
+
+    def sync_responsive_layout(self):
+        avail = self.width()
+        if avail <= 0:
+            return
+        needed = self._single_row_width()
+        want_stacked = avail < needed if not self._stacked else avail < (needed + 8)
+        if want_stacked != self._stacked:
+            self._apply_layout(stacked=want_stacked)
+
+    def minimumSizeHint(self):
+        p = self._primary.minimumSizeHint()
+        s = self._secondary.minimumSizeHint()
+        margins = self._grid.contentsMargins()
+        w = max(p.width(), s.width()) + margins.left() + margins.right()
+        if self._stacked:
+            h = p.height() + s.height() + self._grid.verticalSpacing() + margins.top() + margins.bottom()
+        else:
+            h = max(p.height(), s.height()) + margins.top() + margins.bottom()
+        return QSize(w, h)
+
+    def sizeHint(self):
+        return self.minimumSizeHint()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sync_responsive_layout()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_responsive_layout()
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.sync_responsive_layout()
+        return result
 
 
 class VideoViewer(QWidget):
     """GUI-thread CPU painting, with a frozen reference separate from current."""
+    frameChanged = Signal(object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.image = QImage()
+        self.proxy_image = QImage()
+        self.proxy_frame = None
+        self.proxy_is_rendered = False
         self.color_error = None
         self.frame_provenance: FrameProvenance | None = None
         self.reference: ReferenceStill | None = None
         self.comparison_mode = 'off'
         self.wipe_position = .5
         self._sink = QVideoSink(self)
+        self._gpu_overlay = None
+        self._color_pick_callback = None
+        self._color_pick_hid_gpu = False
+        self._painted_pick_source = None
+        self._gizmo_enabled = False
+        self._gizmo_transform = None
+        self._gizmo_project_size = (1280, 720)
+        self._gizmo_allow_move_scale = True
+        self._gizmo_read_only = False
+        self._gizmo_on_preview = None
+        self._gizmo_on_commit = None
+        self._gizmo_on_reset = None
+        self._gizmo_drag_mode = None
+        self._gizmo_drag_start_pos = None
+        self._gizmo_drag_start_transform = None
+        self._gizmo_drag_start_geom = None
+        self._gizmo_live_transform = None
+        self._gizmo_snap_guides = ()
+        self._gizmo_hover_handle = None
+        self._gizmo_hid_gpu = False
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
+
+    def _active_gizmo_rect(self) -> QRectF:
+        bounds = QRectF(self.rect())
+        if self.proxy_frame is not None and not self.proxy_image.isNull():
+            return fitted_rect(self.proxy_image.width(), self.proxy_image.height(), bounds)
+        if not self.image.isNull():
+            _, current_bounds = self.comparison_rects()
+            return fitted_rect(self.image.width(), self.image.height(), current_bounds)
+        pw, ph = self._gizmo_project_size
+        return fitted_rect(max(1, pw), max(1, ph), bounds)
+
+    def _gizmo_visible(self) -> bool:
+        comparing = self.reference is not None and self.comparison_mode != 'off'
+        return (self._gizmo_enabled and self._gizmo_transform is not None
+                and not self.is_color_picking() and not comparing)
+
+    def _gizmo_geometry(self):
+        if not self._gizmo_visible():
+            return None
+        from .ui_canvas_gizmo import compute_gizmo_geometry
+        tr_val = self._gizmo_live_transform or self._gizmo_transform
+        target = self._active_gizmo_rect()
+        if target.width() <= 4 or target.height() <= 4:
+            return None
+        return compute_gizmo_geometry(tr_val, target, *self._gizmo_project_size)
+
+    def configure_transform_gizmo(
+        self,
+        *,
+        enabled: bool,
+        transform=None,
+        project_size: tuple[int, int] = (1280, 720),
+        allow_move_scale: bool = True,
+        read_only: bool = False,
+        on_preview=None,
+        on_commit=None,
+        on_reset=None,
+    ):
+        """Enable or update the interactive on-canvas clip transform overlay."""
+        self.cancel_gizmo_drag(notify=False)
+        self._gizmo_enabled = bool(enabled)
+        self._gizmo_transform = transform
+        self._gizmo_project_size = (max(1, int(project_size[0])), max(1, int(project_size[1])))
+        self._gizmo_allow_move_scale = bool(allow_move_scale)
+        self._gizmo_read_only = bool(read_only)
+        self._gizmo_on_preview = on_preview
+        self._gizmo_on_commit = on_commit
+        self._gizmo_on_reset = on_reset
+        self._gizmo_hover_handle = None
+        if self._gizmo_visible():
+            if self._gpu_overlay is not None and self._gpu_overlay.isVisible():
+                self._gpu_overlay.hide()
+                self._gizmo_hid_gpu = True
+        else:
+            if self._gizmo_hid_gpu and self._gpu_overlay is not None and not self.is_color_picking():
+                self._gpu_overlay.show()
+            self._gizmo_hid_gpu = False
+            if not self.is_color_picking():
+                self.unsetCursor()
+        self.update()
+
+    def cancel_gizmo_drag(self, *, notify: bool = True):
+        if self._gizmo_drag_mode is None:
+            return
+        prior = self._gizmo_drag_start_transform
+        on_preview = self._gizmo_on_preview
+        self._gizmo_drag_mode = None
+        self._gizmo_drag_start_pos = None
+        self._gizmo_drag_start_transform = None
+        self._gizmo_drag_start_geom = None
+        self._gizmo_live_transform = None
+        self._gizmo_snap_guides = ()
+        if not self.is_color_picking():
+            self.unsetCursor()
+        if notify and prior is not None and callable(on_preview):
+            on_preview(prior)
+        self.update()
+
+    @staticmethod
+    def _cursor_for_gizmo_handle(handle: str | None, *, dragging: bool = False):
+        if handle == 'move':
+            return Qt.CursorShape.ClosedHandCursor if dragging else Qt.CursorShape.SizeAllCursor
+        if handle in ('scale_tl', 'scale_br'):
+            return Qt.CursorShape.SizeFDiagCursor
+        if handle in ('scale_tr', 'scale_bl'):
+            return Qt.CursorShape.SizeBDiagCursor
+        if handle == 'rotate':
+            return Qt.CursorShape.ClosedHandCursor if dragging else Qt.CursorShape.OpenHandCursor
+        return None
+
+    def _record_painted_pick_source(self, image, bounds, reference_edge=None):
+        if self.is_color_picking():
+            self._painted_pick_source = (QImage(image), bounds, self.size(), reference_edge)
+
+    def is_color_picking(self) -> bool:
+        return self._color_pick_callback is not None
+
+    def start_color_pick(self, callback):
+        """Enter one-shot eyedropper mode to sample an exact RGB hex color from the displayed frame."""
+        self.cancel_color_pick()
+        self._color_pick_callback = callback
+        if self._gpu_overlay is not None and self._gpu_overlay.isVisible():
+            self._gpu_overlay.hide()
+            self._color_pick_hid_gpu = True
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        # Paint the CPU frame after hiding the GPU overlay, before accepting
+        # a click. Subsequent decoded frames only queue an update.
+        self.repaint()
+
+    def cancel_color_pick(self):
+        if self._color_pick_callback is None:
+            return
+        self._color_pick_callback = None
+        self._painted_pick_source = None
+        self.unsetCursor()
+        if self._color_pick_hid_gpu and self._gpu_overlay is not None:
+            self._gpu_overlay.show()
+        self._color_pick_hid_gpu = False
+        self.update()
+
+    def sample_color_at(self, pos) -> str | None:
+        # A queued frame can arrive between painting and an input event.
+        # Sample what was actually painted, not the latest decoded buffer.
+        if self._painted_pick_source is None:
+            return None
+        image, bounds, size, reference_edge = self._painted_pick_source
+        if size != self.size() or image.isNull():
+            return None
+        # The wipe's left side is a reference, not the current clip. Reject
+        # that area without rescaling the current picture's coordinates.
+        if reference_edge is not None and pos.x() <= reference_edge:
+            return None
+        target = fitted_rect(image.width(), image.height(), bounds)
+        if not target.contains(pos.x(), pos.y()) or target.width() <= 0 or target.height() <= 0:
+            return None
+        px = min(image.width() - 1, max(0, int((pos.x() - target.left()) * image.width() / target.width())))
+        py = min(image.height() - 1, max(0, int((pos.y() - target.top()) * image.height() / target.height())))
+        color = image.pixelColor(px, py)
+        return color.name().lower() if color.isValid() else None
+
+    def mousePressEvent(self, event):
+        if self._color_pick_callback is not None:
+            if event.button() == Qt.MouseButton.RightButton:
+                self.cancel_color_pick()
+                event.accept()
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                sampled = self.sample_color_at(event.position())
+                callback = self._color_pick_callback
+                self.cancel_color_pick()
+                if sampled is not None:
+                    callback(sampled)
+                event.accept()
+                return
+        if self._gizmo_visible() and not self._gizmo_read_only:
+            if event.button() == Qt.MouseButton.RightButton and self._gizmo_drag_mode is not None:
+                self.cancel_gizmo_drag(notify=True)
+                event.accept()
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                geom = self._gizmo_geometry()
+                if geom is not None:
+                    from .ui_canvas_gizmo import hit_test_gizmo
+                    handle = hit_test_gizmo(
+                        event.position(), geom,
+                        allow_move_scale=self._gizmo_allow_move_scale,
+                        allow_rotate=True,
+                    )
+                    if handle is not None:
+                        self._gizmo_drag_mode = handle
+                        self._gizmo_drag_start_pos = event.position()
+                        self._gizmo_drag_start_transform = self._gizmo_transform
+                        self._gizmo_drag_start_geom = geom
+                        self._gizmo_live_transform = self._gizmo_transform
+                        self._gizmo_snap_guides = ()
+                        cur = self._cursor_for_gizmo_handle(handle, dragging=True)
+                        if cur is not None:
+                            self.setCursor(cur)
+                        self.setFocus(Qt.FocusReason.MouseFocusReason)
+                        self.update()
+                        event.accept()
+                        return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._gizmo_drag_mode is not None and self._gizmo_drag_start_geom is not None:
+            from .ui_canvas_gizmo import compute_drag_transform
+            mods = event.modifiers()
+            res = compute_drag_transform(
+                self._gizmo_drag_mode,
+                self._gizmo_drag_start_transform,
+                self._gizmo_drag_start_pos,
+                event.position(),
+                self._gizmo_drag_start_geom,
+                snap_enabled=not bool(mods & Qt.KeyboardModifier.AltModifier),
+                step_lock=bool(mods & Qt.KeyboardModifier.ShiftModifier),
+            )
+            self._gizmo_live_transform = res.transform
+            self._gizmo_snap_guides = res.snap_guides
+            if callable(self._gizmo_on_preview):
+                self._gizmo_on_preview(res.transform)
+            self.update()
+            event.accept()
+            return
+        if self._gizmo_visible() and not self._gizmo_read_only:
+            geom = self._gizmo_geometry()
+            if geom is not None:
+                from .ui_canvas_gizmo import hit_test_gizmo
+                handle = hit_test_gizmo(
+                    event.position(), geom,
+                    allow_move_scale=self._gizmo_allow_move_scale,
+                    allow_rotate=True,
+                )
+                if handle != self._gizmo_hover_handle:
+                    self._gizmo_hover_handle = handle
+                    cur = self._cursor_for_gizmo_handle(handle, dragging=False)
+                    if cur is not None:
+                        self.setCursor(cur)
+                    else:
+                        self.unsetCursor()
+                    self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._gizmo_drag_mode is not None and event.button() == Qt.MouseButton.LeftButton:
+            live = self._gizmo_live_transform
+            start = self._gizmo_drag_start_transform
+            on_commit = self._gizmo_on_commit
+            self._gizmo_drag_mode = None
+            self._gizmo_drag_start_pos = None
+            self._gizmo_drag_start_transform = None
+            self._gizmo_drag_start_geom = None
+            self._gizmo_live_transform = None
+            self._gizmo_snap_guides = ()
+            cur = self._cursor_for_gizmo_handle(self._gizmo_hover_handle, dragging=False)
+            if cur is not None:
+                self.setCursor(cur)
+            else:
+                self.unsetCursor()
+            if live is not None and start is not None and live != start:
+                self._gizmo_transform = live
+                if callable(on_commit):
+                    on_commit(live)
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if (self._gizmo_visible() and not self._gizmo_read_only
+                and event.button() == Qt.MouseButton.LeftButton and callable(self._gizmo_on_reset)):
+            geom = self._gizmo_geometry()
+            if geom is not None:
+                from .ui_canvas_gizmo import hit_test_gizmo
+                if hit_test_gizmo(event.position(), geom, allow_move_scale=True, allow_rotate=True) is not None:
+                    self.cancel_gizmo_drag(notify=False)
+                    self._gizmo_on_reset()
+                    event.accept()
+                    return
+        super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        if self._color_pick_callback is not None and event.key() == Qt.Key.Key_Escape:
+            self.cancel_color_pick()
+            event.accept()
+            return
+        if self._gizmo_drag_mode is not None and event.key() == Qt.Key.Key_Escape:
+            self.cancel_gizmo_drag(notify=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._gpu_overlay is not None:
+            self._gpu_overlay.setGeometry(self.rect())
+
+    def sizeHint(self):
+        return QSize(640, 280)
 
     def videoSink(self):
         return self._sink
@@ -196,10 +612,24 @@ class VideoViewer(QWidget):
         self.image = image
         self.color_error = None
         self.frame_provenance = provenance if not image.isNull() else None
+        self.frameChanged.emit(self.image if not self.image.isNull() else self.proxy_image)
         self.update()
 
     def clear_current(self):
         self.set_image(QImage())
+
+    def set_proxy(self, image, frame, *, rendered=False):
+        self.proxy_image, self.proxy_frame = image, frame
+        self.proxy_is_rendered = rendered
+        if frame is not None and not self.proxy_image.isNull():
+            self.frameChanged.emit(self.proxy_image)
+        elif not self.image.isNull():
+            self.frameChanged.emit(self.image)
+        self.update()
+
+    def clear_proxy(self):
+        if self.proxy_frame is not None:
+            self.set_proxy(QImage(), None)
 
     def set_comparison_mode(self, mode):
         if mode not in ('off', 'side_by_side', 'wipe'):
@@ -225,35 +655,76 @@ class VideoViewer(QWidget):
 
     def _draw_image(self, painter, image, bounds):
         if not image.isNull():
-            painter.drawImage(fitted_rect(image.width(), image.height(), bounds), image)
+            target = fitted_rect(image.width(), image.height(), bounds)
+            painter.drawImage(target, image)
+            # Subtle rule-of-thirds composition guide matching CutCat monitor style
+            if target.width() >= 90 and target.height() >= 60:
+                painter.save()
+                painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
+                for step in (1 / 3, 2 / 3):
+                    gx = target.left() + target.width() * step
+                    gy = target.top() + target.height() * step
+                    painter.drawLine(round(gx), round(target.top()), round(gx), round(target.bottom()))
+                    painter.drawLine(round(target.left()), round(gy), round(target.right()), round(gy))
+                painter.restore()
 
     def _label(self, painter, bounds, text, *, right=False):
         if bounds.width() < 20:
             return
-        padding = 6
-        width = min(bounds.width() - 4, painter.fontMetrics().horizontalAdvance(str(text)) + 2 * padding + 4)
+        padding = 7
+        width = min(bounds.width() - 8, painter.fontMetrics().horizontalAdvance(str(text)) + 2 * padding + 4)
         height = painter.fontMetrics().height() + 6
-        x = bounds.right() - width - 2 if right else bounds.left() + 2
-        rect = QRectF(x, bounds.top() + 2, width, height)
-        painter.fillRect(rect, QColor(13, 17, 23, 220))
-        painter.setPen(QColor('#e0e6ed'))
+        x = bounds.right() - width - 4 if right else bounds.left() + 4
+        rect = QRectF(x, bounds.top() + 4, width, height)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(15, 15, 24, 218))
+        painter.setPen(QPen(QColor('#383657'), 1))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor('#e6e3f7'))
         full_text = str(text)
         available = max(0, round(width - 2 * padding))
         label = (full_text if painter.fontMetrics().horizontalAdvance(full_text) <= available
                  else painter.fontMetrics().elidedText(full_text, Qt.TextElideMode.ElideRight, available))
         painter.drawText(rect.adjusted(padding, 0, -padding, 0), Qt.AlignmentFlag.AlignVCenter, label)
+        painter.restore()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor('#0d1117'))
+        if self.proxy_frame is not None:
+            bounds = QRectF(self.rect())
+            self._record_painted_pick_source(self.proxy_image, bounds)
+            if self._gizmo_drag_mode is not None and self._gizmo_live_transform is not None and not self.proxy_image.isNull():
+                from .ui_canvas_gizmo import paint_live_transformed_frame
+                target = fitted_rect(self.proxy_image.width(), self.proxy_image.height(), bounds)
+                paint_live_transformed_frame(
+                    painter, self.proxy_image, target,
+                    self._gizmo_drag_start_transform, self._gizmo_live_transform,
+                    *self._gizmo_project_size,
+                )
+            else:
+                self._draw_image(painter, self.proxy_image, bounds)
+            if self._gizmo_visible():
+                self._paint_gizmo_overlay(painter)
+            label = 'Rendered range · f{frame}' if self.proxy_is_rendered else 'Quick proxy · f{frame}'
+            self._label(painter, bounds, tr(label, frame=self.proxy_frame))
+            if self._color_pick_callback is not None:
+                self._draw_pick_banner(painter, bounds)
+            painter.setPen(QPen(QColor('#282840'), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+            return
         reference_bounds, current_bounds = self.comparison_rects()
         comparing = self.reference is not None and self.comparison_mode != 'off'
+        edge = (current_bounds.left() + current_bounds.width() * self.wipe_position
+                if comparing and self.comparison_mode == 'wipe' else None)
+        self._record_painted_pick_source(self.image, current_bounds, reference_edge=edge)
         if comparing and self.comparison_mode == 'side_by_side':
             self._draw_image(painter, self.reference._paint_image(), reference_bounds)
             self._draw_image(painter, self.image, current_bounds)
-        elif comparing:
+        elif edge is not None:
             self._draw_image(painter, self.image, current_bounds)
-            edge = current_bounds.left() + current_bounds.width() * self.wipe_position
             painter.save()
             painter.setClipRect(QRectF(current_bounds.left(), current_bounds.top(),
                                       current_bounds.width() * self.wipe_position, current_bounds.height()))
@@ -262,10 +733,21 @@ class VideoViewer(QWidget):
             painter.fillRect(current_bounds, QColor('#0d1117'))
             self._draw_image(painter, self.reference._paint_image(), reference_bounds)
             painter.restore()
-            painter.setPen(QPen(QColor('#9cddcc'), 2))
+            painter.setPen(QPen(QColor('#a486ff'), 2))
             painter.drawLine(round(edge), 0, round(edge), self.height())
         else:
-            self._draw_image(painter, self.image, current_bounds)
+            if self._gizmo_drag_mode is not None and self._gizmo_live_transform is not None and not self.image.isNull():
+                from .ui_canvas_gizmo import paint_live_transformed_frame
+                target = fitted_rect(self.image.width(), self.image.height(), current_bounds)
+                paint_live_transformed_frame(
+                    painter, self.image, target,
+                    self._gizmo_drag_start_transform, self._gizmo_live_transform,
+                    *self._gizmo_project_size,
+                )
+            else:
+                self._draw_image(painter, self.image, current_bounds)
+        if self._gizmo_visible():
+            self._paint_gizmo_overlay(painter)
         if comparing:
             p = self.reference.provenance
             self._label(painter, reference_bounds, tr('Reference · f{frame}', frame=p.timeline_frame))
@@ -273,6 +755,41 @@ class VideoViewer(QWidget):
         text = (tr('Current · f{frame}', frame=p.timeline_frame) if p is not None
                 else tr('Preview color unavailable') if self.color_error else tr('Current unavailable'))
         self._label(painter, current_bounds, text, right=comparing and self.comparison_mode == 'wipe')
+        if self._color_pick_callback is not None:
+            self._draw_pick_banner(painter, current_bounds)
+        painter.setPen(QPen(QColor('#282840'), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+    def _paint_gizmo_overlay(self, painter):
+        geom = self._gizmo_geometry()
+        if geom is None:
+            return
+        from .ui_canvas_gizmo import paint_transform_gizmo
+        tr_val = self._gizmo_live_transform or self._gizmo_transform
+        paint_transform_gizmo(
+            painter, geom, tr_val,
+            active_handle=self._gizmo_drag_mode,
+            hover_handle=self._gizmo_hover_handle,
+            snap_guides=self._gizmo_snap_guides,
+            allow_move_scale=self._gizmo_allow_move_scale,
+            read_only=self._gizmo_read_only,
+        )
+
+    def _draw_pick_banner(self, painter, bounds):
+        hint = tr('Eyedropper: click picture to sample · Esc to cancel')
+        padding = 9
+        w = min(bounds.width() - 12, painter.fontMetrics().horizontalAdvance(hint) + 2 * padding + 4)
+        h = painter.fontMetrics().height() + 8
+        rect = QRectF(bounds.left() + 6, bounds.bottom() - h - 6, w, h)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(124, 92, 255, 225))
+        painter.setPen(QPen(QColor('#cbbaff'), 1))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor('#ffffff'))
+        painter.drawText(rect.adjusted(padding, 0, -padding, 0), Qt.AlignmentFlag.AlignVCenter, hint)
+        painter.restore()
 
 
 class PreviewReceiver(QObject):
@@ -305,24 +822,27 @@ class PreviewReceiver(QObject):
     def status(self, status):
         if not self.current() or not hasattr(self.owner, 'scopes'):
             return
-        if status in (QMediaPlayer.MediaStatus.EndOfMedia, QMediaPlayer.MediaStatus.InvalidMedia,
-                      QMediaPlayer.MediaStatus.NoMedia):
+        if status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self.owner.retire_failed_preview(self.owner.player.errorString())
+        elif status in (QMediaPlayer.MediaStatus.EndOfMedia, QMediaPlayer.MediaStatus.NoMedia):
             self.owner._preview_ended = status == QMediaPlayer.MediaStatus.EndOfMedia
-            if status == QMediaPlayer.MediaStatus.InvalidMedia:
-                self.owner._preview_failed = True
             self.owner.video.clear_current()
             self.owner.scopes.clear()
             self.owner.update_reference_controls()
+        elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+            owner = self.owner
+            if (status == QMediaPlayer.MediaStatus.LoadedMedia
+                    and owner._pending_seek_frame is not None and owner._preview_autoplay is None
+                    and owner._preview_tab_is_current()
+                    and owner.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState):
+                # A seek issued while loading may only move the stopped clock.
+                owner.seek_frame(owner._pending_seek_frame)
+            owner._maybe_autoplay_preview()
 
     @Slot(QMediaPlayer.Error, str)
     def error(self, _error, message):
         if self.current():
-            self.owner._preview_failed = True
-            from .i18n import tr_error
-            self.owner.video.clear_current()
-            self.owner.scopes.clear()
-            self.owner.update_reference_controls()
-            self.owner.statusBar().showMessage(tr('Playback: {error}', error=tr_error(message)), 12000)
+            self.owner.retire_failed_preview(message)
 
 
 class ColorReferenceMixin:
@@ -336,6 +856,31 @@ class ColorReferenceMixin:
         self._preview_failed = False
         self._preview_project = None
         self._preview_receiver = None
+
+    def retire_failed_preview(self, message):
+        if not self._preview_path:
+            return
+        key = self.preview_revision, self.loaded_preview_mode
+        cached = self.preview_paths.get(key)
+        if cached is not None and Path(cached).expanduser().absolute() == Path(self._preview_path):
+            self.preview_paths.pop(key)
+        # Revoke the failed generation and queued native seeks before stopping.
+        # Do not delete the file or invalidate other versions of the render.
+        self.invalidate_preview_frame(new_source=True)
+        self._preview_failed = True
+        self._preview_ended = False
+        self._preview_project = None
+        self.preview_revision = -1
+        self._preview_autoplay = None
+        self._preview_autoplay_scheduled = None
+        self.player.stop()
+        self.scopes.clear()
+        hint = tr('Preview unavailable. Rebuild the preview to continue.')
+        self.preview_label.setText(hint)
+        self.play_button.setText(tr('Play'))
+        self.update_playback_controls()
+        from .i18n import tr_error
+        self.statusBar().showMessage(tr('Playback: {error}', error=tr_error(message)) if message else hint, 12000)
 
     def replace_preview_player(self):
         """Do not reuse a decoder across source switches: old frames cannot leak."""
@@ -397,6 +942,15 @@ class ColorReferenceMixin:
                 or self.player.source() != QUrl.fromLocalFile(self._preview_path)):
             return False
         try:
+            # A loaded but stopped Qt decoder can update position without
+            # emitting a frame. Enter Paused through a native queued slot
+            # before seeking the still, never through Play.
+            prime_still = (self._preview_autoplay is None and self._preview_tab_is_current()
+                           and self._preview_decoder_ready()
+                           and self.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState)
+            if prime_still and not QMetaObject.invokeMethod(
+                    self.player, 'pause', Qt.ConnectionType.QueuedConnection):
+                raise RuntimeError('Could not pause the loaded preview')
             queued = QMetaObject.invokeMethod(self.player, 'setPosition',
                                              Qt.ConnectionType.QueuedConnection,
                                              Q_ARG('qint64', int(milliseconds)))
@@ -411,31 +965,35 @@ class ColorReferenceMixin:
             self.statusBar().showMessage(tr('Playback: {error}', error=tr('Could not seek the preview.')), 12000)
         return bool(queued)
 
-    def build_reference_controls(self, layout):
+    def build_reference_controls(self, layout=None):
         panel = QWidget()
         row = QHBoxLayout(panel)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        self.capture_reference_button = QPushButton(tr('Capture still'))
+        row.setSpacing(3)
+        self.capture_reference_button = self._icon_button(tr('Capture still'), 'icon-still.svg', self.capture_reference, width=26)
         self.capture_reference_button.setObjectName('captureReference')
         self.capture_reference_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.capture_reference_button.clicked.connect(self.capture_reference)
-        self.clear_reference_button = QPushButton(tr('Clear'))
+        self.capture_reference_button.setToolTip(tr('Capture still'))
+        self.clear_reference_button = self._icon_button(tr('Clear'), 'icon-delete.svg', self.clear_reference, width=26)
         self.clear_reference_button.setObjectName('clearReference')
         self.clear_reference_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.clear_reference_button.setAccessibleName(tr('Clear reference still'))
-        self.clear_reference_button.clicked.connect(self.clear_reference)
-        self.comparison_mode_choice = QComboBox()
+        self.clear_reference_button.setToolTip(tr('Clear reference still'))
+        self.comparison_mode_choice = ReferenceModeCombo()
         self.comparison_mode_choice.setObjectName('referenceComparison')
+        self.comparison_mode_choice.setProperty('compactMediaControl', True)
+        self.comparison_mode_choice.setProperty('fixedHeaderCombo', True)
         self.comparison_mode_choice.setAccessibleName(tr('Reference comparison'))
+        self.comparison_mode_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.comparison_mode_choice.setMinimumContentsLength(4)
         for text, key in (('Compare off', 'off'), ('Side by side', 'side_by_side'), ('Wipe', 'wipe')):
             self.comparison_mode_choice.addItem(tr(text), key)
-        self.comparison_mode_choice.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
+        self.comparison_mode_choice.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.comparison_mode_choice.currentIndexChanged.connect(self.change_reference_comparison)
         for widget in (self.capture_reference_button, self.clear_reference_button, self.comparison_mode_choice):
             row.addWidget(widget)
-        row.setStretch(2, 1)
-        layout.addWidget(panel)
+        if layout is not None:
+            layout.addWidget(panel)
         self.reference_controls = panel
         self.wipe_slider = QSlider(Qt.Orientation.Horizontal)
         self.wipe_slider.setObjectName('referenceWipe')
@@ -444,16 +1002,18 @@ class ColorReferenceMixin:
         self.wipe_slider.setAccessibleName(tr('Reference wipe position'))
         self.wipe_slider.setToolTip(tr('Reference on the left; current preview on the right.'))
         self.wipe_slider.valueChanged.connect(lambda value: self.video.set_wipe_position(value / 100))
-        self.wipe_slider.setMinimumWidth(48)
-        self.wipe_slider.setMaximumWidth(80)
+        self.wipe_slider.setMinimumWidth(34)
+        self.wipe_slider.setMaximumWidth(64)
         self.wipe_slider.hide()
         row.addWidget(self.wipe_slider)
         self.reference_note = QLabel(tr('Info'))
         self.reference_note.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.reference_note.setAccessibleName(tr('Reference still information'))
+        self.reference_note.setStyleSheet('color: #9692b0; padding: 2px 5px;')
         row.addWidget(self.reference_note)
         locale_events.changed.connect(self.update_reference_controls)
         self.update_reference_controls()
+        return panel
 
     def reference_capture_available(self):
         p = self.video.frame_provenance

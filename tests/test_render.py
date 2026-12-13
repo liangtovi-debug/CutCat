@@ -117,10 +117,16 @@ def test_rational_rate_audio_only(tmp_path, engine):
     assert rms(samples, .01, .07) < .001
     assert rms(samples, .3, .7) > .05
 
-def test_hdr_rejected(tmp_path):
+def test_hdr_rejected(tmp_path, engine):
+    # DaVinci-grade HDR compatibility: PQ (smpte2084) BT.2020 imports and tone-maps to SDR Rec.709 cleanly.
     p = tmp_path / 'hdr.mp4'
-    ff('-f', 'lavfi', '-i', 'color=white:s=64x48:r=30:d=0.2', '-c:v', 'libx264', '-color_trc', 'smpte2084', '-color_primaries', 'bt2020', '-colorspace', 'bt2020nc', p)
-    with pytest.raises(MediaError, match='SDR Rec.709'): probe(p)
+    ff('-f', 'lavfi', '-i', 'color=white:s=64x48:r=30:d=0.2', '-vf',
+       'setparams=color_primaries=bt2020:colorspace=bt2020nc:color_trc=smpte2084:range=tv',
+       '-c:v', 'libx264', '-color_trc', 'smpte2084', '-color_primaries', 'bt2020', '-colorspace', 'bt2020nc', p)
+    m = probe(p)
+    assert m.color_transfer == 'smpte2084' and m.color_primaries == 'bt2020'
+    out = engine.render(project([m], [Clip('h', m.id, 0, 0, 0, 4)]), tmp_path / 'hdr_tonemapped.mp4')
+    assert out.is_file() and out.stat().st_size > 500
 
 def test_lut_path_escaping_and_failure_cleanup(tmp_path, sources, engine):
     lut = tmp_path / "identity's [a],b; space.cube"

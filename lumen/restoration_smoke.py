@@ -9,7 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import time
 
 import numpy as np

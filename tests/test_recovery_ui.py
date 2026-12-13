@@ -72,7 +72,8 @@ def orphan(root, name='Recovered cut', original_path=None):
 
 
 def tree_bytes(root):
-    return {p.relative_to(root): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob('*')
+            if p.is_file() and p.suffix != '.lock'}
 
 
 def test_timer_clean_noop_and_repeated_tick_write_only_changed_content(window, tmp_path, monkeypatch):
@@ -515,3 +516,42 @@ def test_successful_save_clears_old_recovery_error(window, tmp_path, monkeypatch
     assert window.save_project()
     assert not window.recovery_error
     assert 'needs attention' not in window.recovery_button.text()
+
+@pytest.mark.parametrize("original_route", ["save", "save-as"])
+def test_restored_copy_refuses_original_even_when_original_is_closed(
+        window, tmp_path, monkeypatch, original_route):
+    w = window
+    original, separate = tmp_path / "original.lumen", tmp_path / "recovered.lumen"
+    Project(captions=[Caption("baseline", 2, 8, "Last saved edit")]).save(original)
+    before = original.read_bytes()
+    entry, recovered = orphan(tmp_path / "recovery", "Unsaved recovered edit", original)
+    assert w.restore_recovery(entry)
+    assert w.project_path is None and w.dirty
+    snapshots = tree_bytes(tmp_path / "recovery")
+    selected = [original, separate]
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(selected.pop(0)), ""))
+
+    refused = w.save_project(save_as=original_route == "save-as")
+    assert original.read_bytes() == before, "restored project replaced its closed original"
+    assert refused is False
+    assert w.dirty and w.project_path is None and w.recovery_identity == entry.identity
+    assert w.project.captions == recovered.captions
+    assert tree_bytes(tmp_path / "recovery") == snapshots
+    assert len(w.test_warnings) == 1 and "original project" in w.test_warnings[0]
+
+    assert w.save_project() and not w.dirty and w.project_path == separate
+    assert Project.load(separate).captions == recovered.captions
+    assert original.read_bytes() == before and w.recovery_identity != entry.identity
+    assert not available(tmp_path / "recovery")
+
+
+def test_save_copy_protects_recovery_original_path_even_when_missing(window, tmp_path, monkeypatch):
+    w = window
+    missing = tmp_path / "unmounted-original.lumen"
+    entry, _ = orphan(tmp_path / "recovery", "Recovered project", missing)
+    assert w.restore_recovery(entry)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(missing), ""))
+    assert w.save_project_copy() is False
+    assert not missing.exists()
+    assert w.dirty and w.project_path is None and w.recovery_identity == entry.identity
+    assert len(w.test_warnings) == 1 and "original project" in w.test_warnings[0]

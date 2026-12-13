@@ -154,6 +154,8 @@ def update(editor, marker, **changes):
     replacement = replace(marker, **changes)
     fields = asdict(replacement)
     marker_id = fields.pop('id')
+    # The manual annotation setter does not accept derived beat ownership.
+    assert fields.pop('soundtrack_clip_id') is None
     return editor.update_timeline_marker(marker_id, **fields)
 
 

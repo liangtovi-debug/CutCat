@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
+import pytest
 
 def pytest_addoption(parser):
     group = parser.getgroup('bounded execution evidence')
@@ -31,6 +33,8 @@ class Receipt:
         self.started = []
         self.finished = []
         self.reports = []
+        self.subtests = []
+        self.subtest_counts = Counter()
         self.collection_reports = []
         self.event('session_start')
 
@@ -61,6 +65,14 @@ class Receipt:
             result['wasxfail'] = str(report.wasxfail)
         if report.failed or report.skipped:
             result['detail'] = str(report.longrepr)
+        # Pytest 9 emits a separate SubtestReport for each unittest subTest
+        # or subtests.test context, followed by the ordinary parent call report.
+        if isinstance(report, getattr(pytest, 'SubtestReport', ())):
+            self.subtest_counts[report.nodeid] += 1
+            result['index'] = self.subtest_counts[report.nodeid]
+            self.subtests.append(result)
+            self.event('subtest', **result)
+            return
         self.reports.append(result)
         self.event('report', **result)
 
@@ -71,7 +83,8 @@ class Receipt:
     def pytest_sessionfinish(self, session, exitstatus):
         result = {'schema': 1, 'exitstatus': int(exitstatus), 'collected': self.collected,
                   'started': self.started, 'finished': self.finished,
-                  'reports': self.reports, 'collection_reports': self.collection_reports}
+                  'reports': self.reports, 'subtests': self.subtests,
+                  'collection_reports': self.collection_reports}
         self.event('session_finish', exitstatus=int(exitstatus))
         temporary = self.path.with_suffix('.pending')
         with temporary.open('w', encoding='utf-8') as stream:

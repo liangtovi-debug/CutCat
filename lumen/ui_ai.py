@@ -4,67 +4,406 @@ from dataclasses import asdict
 import difflib
 import json
 from pathlib import Path
-from PySide6.QtCore import Qt, QStandardPaths
-from PySide6.QtWidgets import (QComboBox,QFileDialog,QFormLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QVBoxLayout,QWidget)
-from .i18n import tr, tr_error
-from .i18n_widgets import QComboBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QListWidgetItem, QPlainTextEdit
+from PySide6.QtCore import QMetaObject, QObject, QStandardPaths, Qt, Signal, Slot
+from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFileDialog,QFormLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QSizePolicy,QVBoxLayout,QWidget)
+from .ai_config_store import (
+    default_ai_config_path, load_api_session, load_mcp_preferences,
+    quick_record_intact, save_api_session, save_mcp_preferences,
+)
+from .cutcat_agent import CutCatAgent
+from .i18n import locale_events, tr, tr_error
+from .i18n_widgets import QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QListWidgetItem, QPlainTextEdit
 from .local_ai import ModelRegistry,inspect_model_files,verify_registered
+from .mcp_server import CutCatMCPHandler, LocalMCPHttpServer, MCP_TOOLS
+from .ui_asset_gallery import AssetGallery
+from .ui_card_icons import tool_card_icon
 from .ui_component_setup import open_component_setup
 from .ui_controlled_assistant import ControlledAssistantMixin, _review_error
 
+
+class _MainThreadInvoker(QObject):
+    """Marshals background localhost MCP HTTP requests safely onto Qt's GUI thread without GIL deadlocks."""
+    _dispatch = Signal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._closed = False
+        self._dispatch.connect(self._execute, Qt.ConnectionType.QueuedConnection)
+
+    def close(self):
+        self._closed = True
+
+    @Slot(object)
+    def _execute(self, box):
+        fn, done, result_holder = box
+        if self._closed:
+            result_holder['error'] = RuntimeError('CutCat window is closing.')
+            done.set()
+            return
+        try:
+            result_holder['value'] = fn()
+        except Exception as exc:
+            result_holder['error'] = exc
+        finally:
+            done.set()
+
+    def invoke(self, fn):
+        import threading
+        from PySide6.QtCore import QThread
+        if self._closed:
+            raise RuntimeError('CutCat window is closing.')
+        app = QApplication.instance()
+        if app is None or QThread.currentThread() is self.thread():
+            return fn()
+        done = threading.Event()
+        holder: dict = {}
+        self._dispatch.emit((fn, done, holder))
+        if not done.wait(timeout=20.0):
+            raise TimeoutError('CutCat main UI thread did not respond to MCP request in time.')
+        if 'error' in holder:
+            raise holder['error']
+        return holder.get('value')
+
 class LocalAIPanelMixin(ControlledAssistantMixin):
+    def _populate_ai_quick_tools(self, *_):
+        if not hasattr(self, 'ai_quick_tools'):
+            return
+        specs = (
+            ('ai_cut', tr('AI Cut'), tr('Open AI Cut prompt dialog to assemble a draft using Quick, Local model, or API mode.')),
+            ('ai_models', tr('Model paths'), tr('Show or hide local Qwen (proofreading) and MiniLM (semantic search) model path setup.')),
+            ('ai_setup', tr('Setup'), tr('Local AI component setup: verify installed local runtimes and models (offline, no downloads).')),
+            ('ai_api', tr('Model API'), tr('Configure custom OpenAI-compatible model API endpoint and key (only used when explicitly chosen).')),
+        )
+        self.ai_quick_tools.clear()
+        for key, label, tip in specs:
+            item = QListWidgetItem(tool_card_icon(key), label)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setToolTip(tip)
+            self.ai_quick_tools.addItem(item)
+        self.ai_quick_tools.reflow()
+
+    def _trigger_ai_quick_tool(self, key: str):
+        if key == 'ai_cut':
+            self.open_sentence_movie()
+        elif key == 'ai_models' and hasattr(self, 'ai_models_toggle'):
+            self.ai_models_toggle.setChecked(not self.ai_models_toggle.isChecked())
+        elif key == 'ai_setup':
+            open_component_setup(self)
+        elif key == 'ai_api':
+            self.show_api_settings()
+
+    def _resolve_ai_config_path(self) -> Path:
+        ws = getattr(self, 'workspace_settings', None)
+        if ws is not None:
+            try:
+                fname = ws.fileName()
+                if fname and Path(fname).suffix.lower() in ('.ini', '.conf'):
+                    return Path(fname).parent / 'cutcat-ai-config.json'
+            except Exception:
+                pass
+        return default_ai_config_path()
+
     def build_ai_panel(self):
         from .api_settings import ApiSettingsSession
-        self.api_settings_session = ApiSettingsSession()
+        self._ai_config_path = self._resolve_ai_config_path()
+        self.api_settings_session = load_api_session(self._ai_config_path)
         self.assistant_job=None;self.semantic_job=None;self.modelverify_job=None
         self.ai_records={};self.ai_pending=None;self.search_index=None
         self.ai_review_request=None;self.ai_review_proposal=None;self.ai_review_editor=None;self.ai_generation=0;self._ai_loading=False
-        self.model_registry=ModelRegistry(Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation))/'local-models.json')
+        self.model_registry=ModelRegistry(self._ai_config_path.parent / 'local-models.json')
+        self._mcp_invoker = _MainThreadInvoker(self)
+        self.mcp_handler = CutCatMCPHandler(
+            lambda: self.editor,
+            on_changed=self.changed,
+            window=self,
+            main_thread_invoker=self._mcp_invoker.invoke,
+        )
+        self.cutcat_agent = CutCatAgent(self.mcp_handler)
+        mcp_enabled, mcp_port = load_mcp_preferences(self._ai_config_path)
+        self.mcp_http_server = LocalMCPHttpServer(self.mcp_handler, port=mcp_port)
         scroll=QScrollArea();scroll.setWidgetResizable(True);panel=QWidget();layout=QVBoxLayout(panel);scroll.setWidget(panel)
+        layout.setSpacing(7)
+
+        # Hidden legacy action buttons retained for programmatic/test callers; surfaced visually via ai_quick_tools.
         self.api_settings_button = self._button(tr('Custom model API'), self.show_api_settings)
+        self.api_settings_button.hide()
+        self.component_setup_button = self._button(tr("Local AI component setup"), lambda: open_component_setup(self))
+        self.component_setup_button.hide()
         layout.addWidget(self.api_settings_button)
-        layout.addWidget(self.build_controlled_assistant())
-        note=QLabel(tr('Optional local models · no downloads or cloud fallback\nOne AI task at a time. Review every suggestion; a small model can make mistakes.'));note.setWordWrap(True);layout.addWidget(note)
-        self.ai_model_status=QLabel(tr('Select existing model/runtime files, then verify local import.'));self.ai_model_status.setWordWrap(True);layout.addWidget(self.ai_model_status)
-        self.component_setup_button=self._button(tr("Local AI component setup"),lambda:open_component_setup(self))
         layout.addWidget(self.component_setup_button)
+
+        # Top 4-card CapCut quick launcher with hover tooltips explaining every workflow.
+        self.ai_quick_tools = AssetGallery('aiQuickTools', action=True, min_cell_w=66, max_rows=1, max_cols=4)
+        self.ai_quick_tools.setAccessibleName(tr('Local AI quick tools'))
+        self._populate_ai_quick_tools()
+        self.ai_quick_tools.actionTriggered.connect(self._trigger_ai_quick_tool)
+        locale_events.changed.connect(self._populate_ai_quick_tools)
+        layout.addWidget(self.ai_quick_tools)
+
+        # ── Built-in CutCat Editing Agent Chat (unified with AI Cut) ─────────
+        agent_box = QGroupBox(tr('CutCat Built-in Agent'))
+        agent_box.setToolTip(tr('Chat directly with CutCat built-in Agent to edit clips, color, masks, beauty, FX tracks, portrait 9:16 layout, subtitles and compounds. Shares the exact same Agent engine as AI Cut.'))
+        agent_v = QVBoxLayout(agent_box); agent_v.setSpacing(5)
+        self.agent_status_label = QLabel('')
+        self.agent_status_label.setObjectName('sectionHint')
+        self.agent_status_label.setWordWrap(True)
+        agent_v.addWidget(self.agent_status_label)
+        self.agent_chat_log = QPlainTextEdit()
+        self.agent_chat_log.setObjectName('agentChatLog')
+        self.agent_chat_log.setReadOnly(True)
+        self.agent_chat_log.setMinimumHeight(96)
+        self.agent_chat_log.setMaximumHeight(150)
+        self.agent_chat_log.setPlaceholderText(tr('Tell CutCat Agent what to edit, e.g.:\n• "Switch to 9:16 portrait, apply Teal & Orange look, add Dream Glow FX track"\n• "Enable Natural Clear beauty + Optical Flow interpolation"'))
+        agent_v.addWidget(self.agent_chat_log)
+        self.agent_prompt_input = QLineEdit()
+        self.agent_prompt_input.setObjectName('agentPromptInput')
+        self.agent_prompt_input.setPlaceholderText(tr('Describe your editing request and press Enter…'))
+        self.agent_prompt_input.returnPressed.connect(self.send_agent_chat_prompt)
+        agent_v.addWidget(self.agent_prompt_input)
+        ag_btns = QHBoxLayout(); ag_btns.setContentsMargins(0, 0, 0, 0); ag_btns.setSpacing(4)
+        self.agent_send_button = self._button(tr('Run Agent'), self.send_agent_chat_prompt, True)
+        self.agent_clear_button = self._button(tr('Clear chat'), self.clear_agent_chat)
+        self.agent_undo_button = self._button(tr('Undo'), self.undo)
+        for btn in (self.agent_send_button, self.agent_clear_button, self.agent_undo_button):
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        ag_btns.addWidget(self.agent_send_button, 2)
+        ag_btns.addWidget(self.agent_clear_button, 1)
+        ag_btns.addWidget(self.agent_undo_button, 1)
+        agent_v.addLayout(ag_btns)
+        layout.addWidget(agent_box)
+
+        # ── Local MCP Interface Card ─────────────────────────────────────────
+        mcp_box = QGroupBox(tr('MCP Interface'))
+        mcp_box.setToolTip(tr('Expose CutCat’s 18 video-editing tools over standard Model Context Protocol (JSON-RPC 2.0 on localhost 127.0.0.1) for external AI agents.'))
+        mcp_v = QVBoxLayout(mcp_box); mcp_v.setSpacing(5)
+        self.mcp_server_toggle = QCheckBox(tr('Enable local MCP server (127.0.0.1)'))
+        self.mcp_server_toggle.setMinimumWidth(0)
+        self.mcp_server_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.mcp_server_toggle.toggled.connect(self._toggle_mcp_server)
+        mcp_v.addWidget(self.mcp_server_toggle)
+        self.mcp_status_label = QLabel('')
+        self.mcp_status_label.setObjectName('sectionHint')
+        self.mcp_status_label.setWordWrap(True)
+        mcp_v.addWidget(self.mcp_status_label)
+        self.mcp_copy_config_button = self._button(tr('Copy MCP JSON'), self.copy_mcp_config_json)
+        self.mcp_copy_config_button.setObjectName('soundCatChip')
+        self.mcp_copy_config_button.setMinimumWidth(0)
+        self.mcp_copy_config_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        mcp_v.addWidget(self.mcp_copy_config_button)
+        layout.addWidget(mcp_box)
+
+        overview_tip = tr('Optional local models · no downloads or cloud fallback\nOne AI task at a time. Review every suggestion; a small model can make mistakes.')
+        self.ai_model_status = QLabel(tr('Configuration auto-saves locally — no need to reconfigure on restart.'))
+        self.ai_model_status.setObjectName('clipIdentityCard')
+        self.ai_model_status.setWordWrap(True)
+        self.ai_model_status.setToolTip(overview_tip)
+        layout.addWidget(self.ai_model_status)
+
+        # Collapsible local model path configuration (clean by default; hover shows exact file roles).
+        self.ai_models_toggle = QCheckBox(tr('Local model files · Qwen & MiniLM'))
+        self.ai_models_toggle.setMinimumWidth(0)
+        self.ai_models_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.ai_models_toggle.setToolTip(tr('Select and verify local model files.\n• Qwen proofreader: local runtime + .gguf model\n• MiniLM semantic search: model.onnx + tokenizer.json\nAuto-saved once verified; runs 100% offline.'))
+        layout.addWidget(self.ai_models_toggle)
+        self.ai_models_container = QWidget()
+        models_box = QVBoxLayout(self.ai_models_container)
+        models_box.setContentsMargins(0, 0, 0, 0)
+        models_box.setSpacing(6)
         self.ai_fields={}
-        for kind,title,roles in [('subtitle-assistant',tr('Subtitle assistant · Qwen'),('runtime','model')),('semantic-search',tr('Semantic search · MiniLM'),('model','tokenizer'))]:
-            group=QGroupBox(title);form=QFormLayout(group);fields={}
+        for kind, title, roles, tip in (
+            ('subtitle-assistant', tr('Subtitle assistant · Qwen'), ('runtime', 'model'),
+             tr('Local Qwen subtitle proofreader: choose llama runtime executable and GGUF model, then click Verify local files.')),
+            ('semantic-search', tr('Semantic search · MiniLM'), ('model', 'tokenizer'),
+             tr('Local MiniLM semantic search: choose ONNX model and tokenizer.json, then click Verify local files.')),
+        ):
+            group=QGroupBox(title); group.setToolTip(tip); form=QFormLayout(group); fields={}
             for role in roles:
                 field=QLineEdit();field.setPlaceholderText(tr('Existing local {role} file', role=tr(role.title())));fields[role]=field
+                field.setToolTip(tip)
                 row=QHBoxLayout();row.addWidget(field);row.addWidget(self._button(tr('Choose…'),lambda checked=False,f=field:self.choose_ai_file(f)));form.addRow(tr(role.title()),row)
                 field.textChanged.connect(lambda value,k=kind:self.ai_paths_changed(k))
             self.ai_fields[kind]=fields
-            form.addRow(self._button(tr('Verify local files'),lambda checked=False,k=kind:self.import_ai_model(k)))
-            layout.addWidget(group)
-        self.ai_caption_choice=QComboBox();self.ai_caption_choice.currentIndexChanged.connect(self.clear_ai_suggestion);layout.addWidget(QLabel(tr('Saved subtitle to proofread')));layout.addWidget(self.ai_caption_choice)
-        self.ai_suggest_button=self._button(tr('Suggest correction'),self.suggest_subtitle,True);layout.addWidget(self.ai_suggest_button)
-        layout.addWidget(QLabel(tr('Original · IDs and times stay unchanged')))
-        self.ai_original=QPlainTextEdit();self.ai_original.setReadOnly(True);self.ai_original.setMaximumHeight(65);layout.addWidget(self.ai_original)
-        layout.addWidget(QLabel(tr('Proposed text · review and edit before applying')))
-        self.ai_proposed=QPlainTextEdit();self.ai_proposed.setMaximumHeight(85);self.ai_proposed.textChanged.connect(self.refresh_ai_diff);layout.addWidget(self.ai_proposed)
-        self.ai_diff=QPlainTextEdit();self.ai_diff.setReadOnly(True);self.ai_diff.setMaximumHeight(95);layout.addWidget(self.ai_diff)
-        self.ai_warning=QLabel(tr('No suggestion has been applied.'));self.ai_warning.setWordWrap(True);layout.addWidget(self.ai_warning)
-        self.ai_revision_button=self._button(tr('Preview revised text'),self.preview_ai_revision);layout.addWidget(self.ai_revision_button)
-        self.ai_apply_button=self._button(tr('Apply reviewed text only'),self.apply_ai_suggestion);layout.addWidget(self.ai_apply_button)
-        layout.addWidget(self._button(tr('Reject / cancel subtitle suggestion'),self.cancel_controlled_edits))
-        search=QGroupBox(tr('Semantic subtitle search'));form=QFormLayout(search)
-        self.ai_index_button=self._button(tr('Build / refresh subtitle index'),self.build_semantic_index);form.addRow(self.ai_index_button)
-        self.ai_query=QLineEdit();self.ai_query.setPlaceholderText(tr('Find a topic, even with different words'));form.addRow(self.ai_query)
-        self.ai_search_button=self._button(tr('Search saved subtitles'),self.search_subtitles);form.addRow(self.ai_search_button)
-        self.ai_search_status=QLabel(tr('No index yet. Results always point to real saved subtitles.'));self.ai_search_status.setWordWrap(True);form.addRow(self.ai_search_status)
-        self.ai_results=QListWidget();self.ai_results.setWordWrap(True);self.ai_results.setMinimumHeight(130);self.ai_results.itemDoubleClicked.connect(self.jump_to_search_result);form.addRow(self.ai_results)
-        form.addRow(self._button(tr('Jump to selected result'),lambda:self.jump_to_search_result(self.ai_results.currentItem())));layout.addWidget(search);layout.addStretch()
+            verify_btn = self._button(tr('Verify local files'),lambda checked=False,k=kind:self.import_ai_model(k))
+            verify_btn.setToolTip(tip)
+            form.addRow(verify_btn)
+            models_box.addWidget(group)
+        self.ai_models_container.hide()
+        self.ai_models_toggle.toggled.connect(self.ai_models_container.setVisible)
+        layout.addWidget(self.ai_models_container)
+
+        # Semantic subtitle search (immediately visible for fast lookup; hover shows usage steps).
+        search_tip = tr('Semantic subtitle search (MiniLM).\n1. Verify MiniLM model files\n2. Build/refresh subtitle index\n3. Search by meaning and double-click any match to jump to its frame.')
+        search=QGroupBox(tr('Semantic subtitle search')); search.setToolTip(search_tip)
+        sform=QFormLayout(search); sform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.ai_query=QLineEdit(); self.ai_query.setPlaceholderText(tr('Find a topic, even with different words')); self.ai_query.setToolTip(search_tip)
+        sform.addRow(self.ai_query)
+        s_btns = QHBoxLayout(); s_btns.setSpacing(4)
+        self.ai_index_button=self._button(tr('Build / refresh subtitle index'),self.build_semantic_index)
+        self.ai_index_button.setToolTip(tr('Index saved subtitles locally with MiniLM so you can search by meaning.'))
+        self.ai_search_button=self._button(tr('Search saved subtitles'),self.search_subtitles,True)
+        self.ai_search_button.setToolTip(search_tip)
+        for btn in (self.ai_index_button, self.ai_search_button):
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        s_btns.addWidget(self.ai_index_button, 1); s_btns.addWidget(self.ai_search_button, 1)
+        sform.addRow(s_btns)
+        self.ai_search_status=QLabel(tr('No index yet. Results always point to real saved subtitles.'))
+        self.ai_search_status.setWordWrap(True); self.ai_search_status.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
+        self.ai_search_status.setToolTip(search_tip)
+        sform.addRow(self.ai_search_status)
+        self.ai_results=QListWidget();self.ai_results.setWordWrap(True);self.ai_results.setMinimumHeight(96);self.ai_results.setMaximumHeight(160)
+        self.ai_results.setToolTip(tr('Double-click a result to seek directly to that subtitle on the timeline.'))
+        self.ai_results.itemDoubleClicked.connect(self.jump_to_search_result);sform.addRow(self.ai_results)
+        jump_btn = self._button(tr('Jump to selected result'),lambda:self.jump_to_search_result(self.ai_results.currentItem()))
+        jump_btn.setToolTip(tr('Move playhead to the selected search result.'))
+        sform.addRow(jump_btn)
+        layout.addWidget(search)
+
+        # Local Qwen subtitle proofreader (clean grouped card; verbose guidance in tooltips).
+        proof_tip = tr('Local subtitle proofreading (Qwen).\n1. Verify Qwen model files\n2. Pick a saved subtitle and click Suggest correction\n3. Review the diff and apply text only (IDs and timing never change; 1 Undo restores).')
+        proof = QGroupBox(tr('Subtitle proofreading · Qwen')); proof.setToolTip(proof_tip)
+        pform = QFormLayout(proof); pform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.ai_caption_choice=QComboBox();self.ai_caption_choice.currentIndexChanged.connect(self.clear_ai_suggestion)
+        self.ai_caption_choice.setToolTip(tr('Saved subtitle to proofread') + '\n' + proof_tip)
+        pform.addRow(tr('Subtitle'), self.ai_caption_choice)
+        self.ai_suggest_button=self._button(tr('Suggest correction'),self.suggest_subtitle,True)
+        self.ai_suggest_button.setToolTip(proof_tip)
+        pform.addRow(self.ai_suggest_button)
+        self.ai_original=QPlainTextEdit();self.ai_original.setReadOnly(True);self.ai_original.setMaximumHeight(54)
+        self.ai_original.setPlaceholderText(tr('Original · IDs and times stay unchanged'))
+        self.ai_original.setToolTip(tr('Original · IDs and times stay unchanged'))
+        pform.addRow(tr('Original'), self.ai_original)
+        self.ai_proposed=QPlainTextEdit();self.ai_proposed.setMaximumHeight(68);self.ai_proposed.textChanged.connect(self.refresh_ai_diff)
+        self.ai_proposed.setPlaceholderText(tr('Proposed text · review and edit before applying'))
+        self.ai_proposed.setToolTip(tr('Proposed text · review and edit before applying'))
+        pform.addRow(tr('Proposed'), self.ai_proposed)
+        self.ai_diff=QPlainTextEdit();self.ai_diff.setReadOnly(True);self.ai_diff.setMaximumHeight(72)
+        self.ai_diff.setToolTip(tr('Line-by-line diff between original subtitle and reviewed proposal.'))
+        pform.addRow(tr('Diff'), self.ai_diff)
+        self.ai_warning=QLabel(tr('No suggestion has been applied.'))
+        self.ai_warning.setWordWrap(True); self.ai_warning.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
+        self.ai_warning.setToolTip(proof_tip)
+        pform.addRow(self.ai_warning)
+        p_btns = QHBoxLayout(); p_btns.setSpacing(4)
+        self.ai_revision_button=self._button(tr('Preview revised text'),self.preview_ai_revision)
+        self.ai_apply_button=self._button(tr('Apply reviewed text only'),self.apply_ai_suggestion)
+        for btn in (self.ai_revision_button, self.ai_apply_button):
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.ai_revision_button.setToolTip(tr('Stage your edited text as a reviewable proposal before applying.'))
+        self.ai_apply_button.setToolTip(tr('Replace only subtitle text; ID, timing and language stay unchanged (single Undo).'))
+        p_btns.addWidget(self.ai_revision_button, 1); p_btns.addWidget(self.ai_apply_button, 1)
+        pform.addRow(p_btns)
+        reject_btn = self._button(tr('Reject / cancel subtitle suggestion'),self.cancel_controlled_edits)
+        reject_btn.setToolTip(tr('Discard the current unapplied subtitle suggestion without touching the project.'))
+        pform.addRow(reject_btn)
+        layout.addWidget(proof)
+
+        # Step 4: Controlled deterministic offline edits (compact group; full details on hover).
+        layout.addWidget(self.build_controlled_assistant())
+        layout.addStretch()
         try:
             records=self.model_registry.records()
+            restored = 0
             for record in records:
                 if record.kind in self.ai_fields:
                     for f in record.files:
-                        if f.role in self.ai_fields[record.kind]:self.ai_fields[record.kind][f.role].setText(f.path)
-            if records:self.ai_model_status.setText(tr('Saved local paths loaded. Verify files again before inference.'))
+                        if f.role in self.ai_fields[record.kind]:
+                            field = self.ai_fields[record.kind][f.role]
+                            field.blockSignals(True); field.setText(f.path); field.blockSignals(False)
+                    if quick_record_intact(record):
+                        self.ai_records[record.kind] = record
+                        restored += 1
+            if restored:
+                self.ai_model_status.setText(tr('Auto-restored {count} verified local model(s) — ready to use without reconfiguring.', count=restored))
+            elif records:
+                self.ai_model_status.setText(tr('Saved local paths loaded. Verify files again before inference.'))
         except Exception as exc:self.ai_model_status.setText(tr('Local registry needs attention: {error}', error=tr_error(exc)))
+        self._refresh_agent_and_mcp_status()
+        # Only primary window (not secondary draft/compound tabs) auto-starts the localhost MCP server.
+        if mcp_enabled and not getattr(self, '_protected_draft_projects', ()):
+            self.mcp_server_toggle.setChecked(True)
         return scroll
+
+    def _refresh_agent_and_mcp_status(self):
+        if hasattr(self, 'agent_status_label'):
+            sess = getattr(self, 'api_settings_session', None)
+            if sess is not None and sess.base_url and sess.model:
+                self.agent_status_label.setText(tr(
+                    'Ready · {tools} MCP tools · Auto-saved API: {model}',
+                    tools=len(MCP_TOOLS), model=sess.model,
+                ))
+            else:
+                self.agent_status_label.setText(tr(
+                    'Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)',
+                    tools=len(MCP_TOOLS),
+                ))
+        if hasattr(self, 'mcp_status_label'):
+            srv = getattr(self, 'mcp_http_server', None)
+            if srv is not None and srv.running:
+                self.mcp_status_label.setText(tr('Running: {url}', url=srv.endpoint_url))
+            else:
+                self.mcp_status_label.setText(tr('Stopped · {tools} tools available', tools=len(MCP_TOOLS)))
+
+    def _toggle_mcp_server(self, checked: bool):
+        srv = getattr(self, 'mcp_http_server', None)
+        if srv is None:
+            return
+        if checked:
+            try:
+                port = srv.start()
+                try:
+                    save_mcp_preferences(True, port, self._ai_config_path)
+                except OSError:
+                    pass
+            except OSError as exc:
+                self.mcp_server_toggle.blockSignals(True)
+                self.mcp_server_toggle.setChecked(False)
+                self.mcp_server_toggle.blockSignals(False)
+                self.statusBar().showMessage(tr('Could not start MCP server: {error}', error=str(exc)), 6000)
+        else:
+            srv.stop()
+            try:
+                save_mcp_preferences(False, srv.port, self._ai_config_path)
+            except OSError:
+                pass
+        self._refresh_agent_and_mcp_status()
+
+    def copy_mcp_config_json(self):
+        srv = getattr(self, 'mcp_http_server', None)
+        if srv is None:
+            return
+        QApplication.clipboard().setText(srv.client_config_json())
+        self.statusBar().showMessage(tr('Copied CutCat MCP server config JSON to clipboard.'), 5000)
+
+    def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool = False):
+        text = (prompt_override if prompt_override is not None else self.agent_prompt_input.text()).strip()
+        if not text:
+            return None
+        if prompt_override is None:
+            self.agent_prompt_input.clear()
+        prefer_api = bool(
+            hasattr(self, 'movie_engine_choice')
+            and self.movie_engine_choice.currentData() == 'api'
+            and self.api_settings_session.base_url
+            and self.api_settings_session.model
+        )
+        result = self.cutcat_agent.run_prompt(
+            text,
+            api_session=self.api_settings_session,
+            prefer_api=prefer_api,
+            open_new_tab=open_new_tab,
+        )
+        if hasattr(self, 'agent_chat_log'):
+            self.agent_chat_log.appendPlainText(f'▶ {text}')
+            self.agent_chat_log.appendPlainText(result.reply + '\n')
+        self.statusBar().showMessage(result.reply.splitlines()[0], 6000)
+        return result
+
+    def clear_agent_chat(self):
+        if hasattr(self, 'agent_chat_log'):
+            self.agent_chat_log.clear()
 
     def show_api_settings(self):
         from .ui_api_settings import open_api_settings
@@ -72,9 +411,15 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         session = open_api_settings(self, previous)
         if session is not previous:
             self.api_settings_session = session
+            try:
+                save_api_session(session, self._ai_config_path)
+            except OSError:
+                pass
+            self._refresh_agent_and_mcp_status()
             # Configuration never selects a live provider. It does revoke
             # earlier review context, and is deliberately not part of Project.
             self.clear_ai_suggestion()
+            self.statusBar().showMessage(tr('AI API configuration auto-saved — will restore automatically on next launch.'), 6000)
 
     def choose_ai_file(self,field):
         path,_=QFileDialog.getOpenFileName(self,tr('Choose an existing local model/runtime file'),'',tr('All files (*)'))

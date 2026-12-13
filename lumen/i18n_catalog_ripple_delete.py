@@ -26,6 +26,7 @@ ZH_CN = {
     RIPPLE_DELETE_HELP: '波纹删除：原有“仅本轨”操作保持其他轨道、字幕和贴纸不变。“选择参与项”预览一个已提交的所选片段区间，并且只删除该片段。其所在轨道必须参与；可选轨道、字幕和贴纸仅在开始于删除区间终点或之后时移动。任何与区间相交的参与保留项（包括完全位于区间内的项目）都会阻止整次编辑。未勾选项目保持不变，可能失去同步。必须保持完整局部音频编译结果相同；多参与项必须采用同一个整数采样位移。此预览模式拒绝涉及转场和片段组的操作；需要更改的已锁定轨道也会阻止操作。不包含持久同步锁、关联音画、自动带动语音、任意区间提取或空隙移除。一次撤销还原所有更改；总时长根据保留项目重新计算。',
 }
 ERROR_ZH_CN = {
+    'Unknown ripple participating track': '未知的波纹删除参与轨道',
     'Ripple delete participating tracks must be a nonempty tuple': '波纹删除参与轨道必须为非空元组',
     'Ripple delete participating tracks must be unique and include the selected track': '波纹删除参与轨道不得重复，且必须包含所选片段所在轨道',
     'Ripple delete participation would change relative audio synchronization at this sample-grid phase; choose another edit interval or project frame': '在此采样网格相位，波纹删除参与项会改变音频相对同步；请选择其他编辑区间或项目帧',

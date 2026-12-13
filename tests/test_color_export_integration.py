@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QFileDialog
 
+from lumen.color_output import ExportSettings
 from test_ui import app, window, populate
 
 
@@ -12,7 +13,7 @@ from test_ui import app, window, populate
 def test_export_routes_profile_suffix_and_immutable_snapshot(window, tmp_path, monkeypatch, profile, suffix):
     w = window; populate(w, tmp_path)
     expected_grade = w.project.clips[0].grade.exposure
-    monkeypatch.setattr('lumen.ui.choose_export_profile', lambda *_: profile)
+    monkeypatch.setattr('lumen.ui.choose_export_settings', lambda *_: ExportSettings(profile))
     dialogs=[]
     def filename(*args):
         dialogs.append(args)
@@ -42,7 +43,7 @@ def test_export_routes_profile_suffix_and_immutable_snapshot(window, tmp_path, m
 def test_cancel_profile_never_opens_filename_or_starts_job(window,tmp_path,monkeypatch):
     w=window;populate(w,tmp_path)
     revision=w.revision
-    monkeypatch.setattr('lumen.ui.choose_export_profile',lambda *_:None)
+    monkeypatch.setattr('lumen.ui.choose_export_settings',lambda *_:None)
     monkeypatch.setattr(QFileDialog,'getSaveFileName',lambda *_:pytest.fail('Cancelled profile cannot choose filename'))
     monkeypatch.setattr(w,'start_job',lambda *_:pytest.fail('Cancelled profile cannot start export'))
     w.export_dialog()
@@ -51,7 +52,7 @@ def test_cancel_profile_never_opens_filename_or_starts_job(window,tmp_path,monke
 
 def test_cancel_filename_never_starts_job(window,tmp_path,monkeypatch):
     w=window;populate(w,tmp_path)
-    monkeypatch.setattr('lumen.ui.choose_export_profile',lambda *_:'prores_422_hq_10bit')
+    monkeypatch.setattr('lumen.ui.choose_export_settings',lambda *_:ExportSettings('prores_422_hq_10bit'))
     monkeypatch.setattr(QFileDialog,'getSaveFileName',lambda *_:('',''))
     monkeypatch.setattr(w,'start_job',lambda *_:pytest.fail('Cancelled filename cannot start export'))
     w.export_dialog()

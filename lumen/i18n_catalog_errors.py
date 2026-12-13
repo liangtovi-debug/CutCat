@@ -5,6 +5,45 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Could not save frame PNG.': '无法保存这帧的 PNG 图像。',
+    'Choose both local transcription files, or clear both fields to use the installed model.': '请同时选择本地转录程序和模型文件，或清空两项以使用已安装的模型。',
+    'Could not pause the loaded preview': '无法暂停已加载的预览。',
+    'Audio tracks must be a non-empty list of unique nonnegative integers': '音频轨道编号必须为非空、互不重复的非负整数列表。',
+    'Canvas width and height must be even integers between 2 and 7680': '画布宽高必须是 2 至 7680 之间的偶数。',
+    'Default tracks V1, V2, Music 1, and Music 2 cannot be removed': '无法删除默认轨道 V1、V2、音乐 1 和音乐 2。',
+    'Drop the media onto a compatible video or audio track.': '请将素材拖到与其类型匹配的视频或音频轨道。',
+    'No active non-silent segments found to keep': '没有找到可保留的非静音区段。',
+    'No overlapping active dialogue or voice clips found to duck under': '未找到重叠且启用的对白或人声，无法自动压低背景音量。',
+    'No split points strictly inside the selected clip': '所选片段内部没有可用的分割点。',
+    'Choose beat splitting, an AMV motion style, or an FX preset.': '请至少选择一项：按节拍切分、漫剪动效或特效预设。',
+    'Select at least one video clip for Beat-Sync AMV.': '请为节拍卡点漫剪选择至少一个视频片段。',
+    'Beat-Sync AMV supports video clips only.': '节拍卡点漫剪仅支持视频片段。',
+    'No beat markers fall inside the target video clips.': '目标视频片段内没有节拍标记。',
+    'PiP layout supports video clips only.': '画中画布局仅支持视频片段。',
+    'Chroma key color must be a #rrggbb hex string.': '抠像颜色必须使用 #rrggbb 格式的十六进制色值。',
+    'Selected clip is no longer on the timeline.': '所选片段已不在时间线上。',
+    'Enable a chroma key effect with similarity above 0 to inspect its alpha matte.': '请先启用抠像效果并将抠像容差设为大于 0 的值，再查看 Alpha 遮罩。',
+    'Playhead must be inside the selected clip': '请将播放头移到所选片段内。',
+    'Playhead must be strictly inside the clip for ripple trim': '波纹修剪要求播放头位于片段内部，不能停在片段边界。',
+    'Remove clips from this track before deleting it': '请先移走轨道上的片段，再删除轨道。',
+    'Removing silence on separated source audio clips is not supported yet': '暂不支持移除已分离的源音频片段中的静音。',
+    'Select distinct media to drop onto the timeline.': '请勿重复选择要拖入时间线的素材。',
+    'Some selected media are no longer in this project.': '部分所选素材已不在当前项目中。',
+    'Soundtrack beat must belong to an audio clip at its frame': '踩点所在帧必须位于对应的音频片段内。',
+    'Soundtrack beats require an exact source audio handoff': '添加踩点需要可精确对齐的源音频。',
+    'The dropped clip would overlap an existing clip. Drop it in a larger gap or on another track.': '放下后会与现有片段重叠。请拖到更大的空隙或其他轨道。',
+    'Unknown track': '该轨道不存在。',
+    'Unsupported property in batch clip update': '批量修改片段时包含不支持的属性。',
+    'Version 45 projects require embedded-audio beats': '版本 45 的项目要求踩点来自内嵌音频。',
+    'Video and audio tracks must be disjoint': '视频轨道与音频轨道不能使用相同的编号。',
+    'Video tracks must be a non-empty list of unique nonnegative integers': '视频轨道编号必须为非空、互不重复的非负整数列表。',
+    'Cannot inspect media: empty ffprobe output.': '无法检查媒体：ffprobe 未返回信息。',
+    'No working GPU H.264 encoder was detected on this machine. Choose H.264 8-bit (CPU).': '此电脑未检测到可用的 H.264 硬件编码器。请选择 H.264 8 位（CPU）。',
+    'Could not measure integrated LUFS for this clip.': '无法测量此片段的综合响度。请检查源音频是否可用。',
+    'Clip is too short for integrated loudness. Use at least 400 ms of audio or adjust gain manually.': '片段太短，无法测量综合响度。请使用至少 400 毫秒的音频，或手动调整增益。',
+    'No measurable integrated loudness. Audio may be silent or below the measurement threshold.': '未测得综合响度。音频可能是静音，或低于测量门限。',
+    'Quick music preview cannot bypass active picture restoration.': '音乐快速预览无法保留已启用的画质修复。',
+    'The quick music proxy requires explicitly tagged limited-range Rec.709 video. Use Build full timeline preview for this project/range.': '音乐快速预览需要明确标记为有限范围的 Rec.709 视频。请使用完整时间线预览。',
     'Nested editor transactions are not supported': '不支持嵌套的编辑器事务',
     'Clip IDs must be a collection of unique strings': '片段 ID 必须是不重复的字符串集合',
     'Clip groups must be a list of at most 10000 entries': '片段编组必须为最多含 10000 项的列表',
@@ -73,6 +112,9 @@ An input media file cannot be replaced.|不能覆盖输入媒体文件。
 A LUT input file cannot be replaced.|不能覆盖输入 LUT 文件。
 A sticker input file cannot be replaced.|不能覆盖输入贴纸文件。
 Output folder does not exist.|输出文件夹不存在。
+This drive does not support safe video export. Choose an APFS drive or another location.|此磁盘不支持安全导出视频。请选择 APFS 格式的磁盘或其他位置。
+This drive does not support safe audio export. Choose an APFS drive or another location.|此磁盘不支持安全导出音频。请选择 APFS 格式的磁盘或其他位置。
+The current FFmpeg does not support MP3 export. Choose WAV or use an FFmpeg build with MP3 support.|当前 FFmpeg 不支持导出 MP3。请选择 WAV，或改用支持 MP3 导出的 FFmpeg 版本。
 Render cancelled.|渲染已取消。
 Install FFmpeg and ffprobe and add them to PATH.|请安装 FFmpeg 和 ffprobe，并将其加入 PATH。
 Frame is outside the timeline.|该帧超出时间轴范围。
@@ -480,6 +522,8 @@ ZH_CN.update({
     'Select a timeline clip to transcribe.': '请选择要转写的时间轴片段。',
     'Select a source in the media bin.': '请在媒体库中选择源媒体。',
     'Cannot replace source media or a LUT with a project file.': '不能用项目文件覆盖源媒体或 LUT。',
+    'Project changed while relinking. Choose the source again.': '重新链接时项目发生了变更，请重新选择素材。',
+    'The replacement audio starts at a different time. Choose the original source to keep its detected beats aligned.': '替换文件的音频起点不同。请选择原始素材，以免已检测的拍点错位。',
     'Replacement media must have matching video/audio stream types.': '替换媒体的视频和音频流类型必须匹配。',
 })
 # Worker-protocol and process fallback messages also surface at the UI boundary.
@@ -877,3 +921,64 @@ ZH_CN.update(_LINKED_AUDIO_ROLL_ERRORS)
 
 from .i18n_catalog_range_preview import ERROR_ZH_CN as _RANGE_PREVIEW_ERRORS
 ZH_CN.update(_RANGE_PREVIEW_ERRORS)
+
+# Curve speed ramping errors (speed_ramp.py and model.py).
+ZH_CN.update({
+    'Speed ramp curve requires at least two control points': '曲线变速至少需要两个控制点',
+    'Invalid speed ramp control point': '曲线变速控制点无效',
+    'Speed ramp control point must be finite': '曲线变速控制点数值必须为有限数',
+    'Unknown speed ramp preset': '未知的曲线变速预设',
+    'Speed ramp segment count must be between 3 and 12': '曲线变速分段数必须在 3 到 12 之间',
+    'Clip is too short for a speed ramp (minimum 6 source frames)': '片段太短，无法应用曲线变速（至少需要 6 帧源素材）',
+    'Speed ramp is not supported on separated source audio clips': '暂不支持对已分离源音频的片段应用曲线变速',
+    'Ripple shift cannot move a clip before timeline start': '波纹顺移不能将片段移动到时间线起点之前',
+    'Unsupported caption animation': '不支持的字幕动画类型',
+    'Unsupported batch grade scope': '不支持的批量调色同步范围',
+    'No other unlocked picture clips need this grade': '没有其他需要同步此调色的未锁定视频片段',
+    'frame_interpolation must be none, blend, or optical_flow': '智能补帧模式必须为 none、blend 或 optical_flow',
+    'ProRes 10-bit SDR export does not support portrait beauty filters yet. Disable beauty or choose H.264 8-bit.': 'ProRes 10-bit SDR 导出暂不支持人像美颜滤镜。请先关闭美颜或选择 H.264 8-bit 导出。',
+    # Mask, Spatial Keying, Blend Modes, FX Track Clips & Compound Clips
+    'Invalid composite blend mode': '不支持的画面混合模式',
+    'Invalid clip mask': '画面蒙版设置无效',
+    'Unsupported mask shape': '不支持的蒙版形状',
+    'Invalid spatial key settings': '空间抠像设置无效',
+    'Unsupported spatial key mode': '不支持的空间抠像模式',
+    'Spatial key color must be a #RRGGBB hex string': '空间抠像颜色必须为 #RRGGBB 十六进制格式',
+    'Unknown effect track clip': '未找到指定的特效轨道片段',
+    'Trim edge must be left or right': '裁剪边缘必须为左边缘或右边缘',
+    'Unsupported effect clip property': '不支持的特效片段属性',
+    'Select at least one clip to create a compound clip': '请至少选中一个片段以创建复合片段',
+    'Compound media references unknown compound definition': '复合片段素材引用了未知的复合定义',
+    'Effect track clips must be a list': '特效轨道片段必须为列表',
+    'Invalid effect track clip': '无效的特效轨道片段',
+    'Compounds must be a list': '复合片段定义必须为列表',
+    'Effect track index must be an integer in 0..7': '特效轨道编号必须为 0 到 7 之间的整数',
+    'All FX tracks are occupied at this time range': '该时间范围内的所有特效轨道均已占用',
+    'Effect track clip requires at least one effect': '特效轨道片段至少需要包含一个特效',
+    'Effect clip left trim out of range': '特效片段左边缘裁剪超出允许范围',
+    'Effect clip right trim out of range': '特效片段右边缘裁剪超出允许范围',
+    'Playhead must be inside the effect clip to split': '播放头必须位于特效片段内部才能分割',
+    'Circular compound clip nesting is not allowed': '不允许循环嵌套复合片段',
+    'Compound clip must span at least 1 frame': '复合片段时长至少为 1 帧',
+    'Compound clip nesting depth limit reached': '已达到复合片段最大嵌套层级上限',
+    'No free track span available for the compound clip': '当前轨道范围没有可用空位放置复合片段',
+    'Selected clip is not a compound clip': '当前选中的片段不是复合片段',
+    'Compound definition is missing': '复合片段内部定义缺失',
+    'Unknown compound clip definition': '未知的复合片段定义',
+    'Compound clip nesting depth limit reached.': '已达到复合片段最大嵌套层级上限。',
+    'Compound clip definition is missing.': '复合片段内部定义缺失。',
+    'Compound clip render timed out.': '复合片段渲染超时。',
+    'ProRes 10-bit SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.': 'ProRes 10-bit SDR 导出暂不支持蒙版、空间抠像或混合模式。请选择 H.264 8-bit 导出。',
+    'Apple Log 2 metadata detected. Convert Apple Log 2 to SDR Rec.709 before importing.': '检测到 Apple Log 2 元数据。导入前请先将 Apple Log 2 转换为 SDR Rec.709。',
+    'Experimental Apple Log 1 does not accept HDR side metadata.': '实验性 Apple Log 1 不接受含 HDR 附属元数据的素材。',
+    'CutCat main UI thread did not respond to MCP request in time.': '剪辑猫主界面线程未能及时响应 MCP 请求。',
+    'Project name cannot be empty.': '工程名称不能为空。',
+    'Video stream has invalid dimensions.': '视频流分辨率元数据无效。',
+    'ProRes 10-bit SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.': 'ProRes 10-bit SDR 导出暂不支持单片段补帧。请选择 H.264 8-bit 导出。',
+    'CutCat window is closing.': '剪辑猫窗口正在关闭。',
+    'Cancel or finish the current job before running MCP edits.': '请先取消或等待当前任务完成后再执行 MCP 剪辑操作。',
+    'split_clip requires at_frame or at_seconds.': 'split_clip 需要提供 at_frame 或 at_seconds 参数。',
+    'clip_ids must be a non-empty list of clip IDs.': 'clip_ids 必须为非空的片段 ID 列表。',
+    'group_clips requires at least 2 clip IDs.': 'group_clips 至少需要提供 2 个片段 ID。',
+    'Redirects are disabled to protect API credentials.': '为保护 API 密钥安全，已禁止网络重定向。',
+})

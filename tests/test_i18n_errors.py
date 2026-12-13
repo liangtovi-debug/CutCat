@@ -93,3 +93,15 @@ def test_short_invalid_prefix_does_not_capture_unknown_diagnostics():
     assert str(tr_error('Invalid external-driver response: user file.mov')) == (
         '技术错误详情：\nInvalid external-driver response: user file.mov')
     assert str(tr_error('Invalid media path')) == '媒体路径无效'
+
+
+def test_missing_track_from_editor_is_localized_without_mutating_project():
+    from lumen.model import Editor
+
+    editor = Editor()
+    with pytest.raises(ValueError, match='^Unknown track$') as caught:
+        editor.remove_empty_track(999)
+    assert tr_error(caught.value) == "该轨道不存在。"
+    assert editor.revision == 0
+    set_locale('en')
+    assert tr_error(caught.value) == 'Unknown track'

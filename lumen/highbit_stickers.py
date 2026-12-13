@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import struct
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import time
 

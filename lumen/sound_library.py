@@ -6,7 +6,7 @@ never inferred from an import. No URL, playlist, or network decoder is exposed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import errno
 import hashlib
 import io
@@ -17,7 +17,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time
@@ -73,6 +73,7 @@ class SoundEntry:
     license_url: str = ''
     source_file: str = ''
     byte_count: int = 0
+    waveform: tuple[int, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def duration(self) -> float:
@@ -197,7 +198,7 @@ def _finite_number(value):
         return False
 
 
-def _wav_info(data: bytes):
+def _wav_info(data: bytes, *, waveform=None):
     try:
         with wave.open(io.BytesIO(data), 'rb') as handle:
             rate, count, channels = handle.getframerate(), handle.getnframes(), handle.getnchannels()
@@ -209,7 +210,14 @@ def _wav_info(data: bytes):
         if len(raw) != count * channels * 2:
             raise SoundLibraryError('Sound WAV is truncated or has an invalid sample count.')
         samples = np.frombuffer(raw, dtype='<i2').astype(np.int32)
-        peak = float(np.max(np.abs(samples))) / 32768
+        magnitude = np.abs(samples)
+        peak = float(magnitude.max()) / 32768
+        if waveform is not None:
+            # Reuse verified PCM during catalog loading. Never open files while painting.
+            bins = min(count, 32)
+            offsets = np.arange(bins) * count // bins * channels
+            levels = np.maximum.reduceat(magnitude, offsets)
+            waveform.extend(int(v) for v in levels)
         if not math.isfinite(peak) or peak > 0.501:
             raise SoundLibraryError('Sound WAV exceeds its safe peak limit.')
         return rate, count, max(-120.0, 20 * math.log10(peak)) if peak else -120.0
@@ -217,7 +225,7 @@ def _wav_info(data: bytes):
         raise SoundLibraryError('Sound must be a valid PCM16 WAV file.') from exc
 
 
-def verify_sound(entry: SoundEntry) -> None:
+def verify_sound(entry: SoundEntry, *, waveform=None) -> None:
     """Recheck complete file identity, samples, rate, and peak before using it."""
     expected = _digest(entry.sha256)
     data = _read(_path(entry.path))
@@ -225,7 +233,7 @@ def verify_sound(entry: SoundEntry) -> None:
         raise SoundLibraryError('Sound changed since import; select or import it again.')
     if type(entry.byte_count) is not int or entry.byte_count < 0 or (entry.byte_count and len(data) != entry.byte_count):
         raise SoundLibraryError('Sound size metadata does not match its WAV file.')
-    rate, count, peak = _wav_info(data)
+    rate, count, peak = _wav_info(data, waveform=waveform)
     if (type(entry.sample_rate) is not int or type(entry.sample_count) is not int
             or (rate, count) != (entry.sample_rate, entry.sample_count)):
         raise SoundLibraryError('Sound metadata does not match its WAV samples.')
@@ -316,8 +324,9 @@ def _entry(data, root, local=False, external=False):
                        data['license'], data['origin'], source, float(data['peak_dbfs']),
                        **{name: data.get(name, '') for name in SOURCE_FIELDS},
                        byte_count=data.get('byte_count', 0))
-    verify_sound(entry)
-    return entry
+    peaks = []
+    verify_sound(entry, waveform=peaks)
+    return replace(entry, waveform=tuple(peaks))
 
 
 def builtin_sounds() -> list[SoundEntry]:

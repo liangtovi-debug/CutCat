@@ -20,16 +20,36 @@ class GradeTransferPanelMixin:
         row.addWidget(self.copy_grade_button)
         row.addWidget(self.paste_grade_button)
         layout.addLayout(row)
-        self.grade_transfer_note = QLabel(tr(
+        sync_row = QHBoxLayout()
+        sync_row.setSpacing(4)
+        self.apply_grade_track_button = QPushButton(tr('Sync → Track'))
+        self.apply_grade_track_button.setMinimumWidth(0)
+        self.apply_grade_track_button.setStyleSheet('padding: 4px 6px;')
+        self.apply_grade_track_button.setToolTip(tr('Apply this clip’s creative grade and LUT to all unlocked video clips on the same track (single Undo; preserves each clip’s input encoding).'))
+        self.apply_grade_track_button.clicked.connect(lambda: self.apply_grade_batch('track'))
+        self.apply_grade_all_button = QPushButton(tr('Sync → All'))
+        self.apply_grade_all_button.setMinimumWidth(0)
+        self.apply_grade_all_button.setStyleSheet('padding: 4px 6px;')
+        self.apply_grade_all_button.setToolTip(tr('Apply this clip’s creative grade and LUT to all unlocked video clips across every video track (single Undo; preserves each clip’s input encoding).'))
+        self.apply_grade_all_button.clicked.connect(lambda: self.apply_grade_batch('all_video'))
+        sync_row.addWidget(self.apply_grade_track_button)
+        sync_row.addWidget(self.apply_grade_all_button)
+        layout.addLayout(sync_row)
+        gt_tip = tr(
             'Copies all creative controls, correction enable/bypass, curves and LUT strength. '
-            'Source input normalization, restoration, stabilization, transforms, effects and audio are not copied.'))
+            'Source input normalization, restoration, stabilization, transforms, effects and audio are not copied.')
+        self.grade_transfer_controls.setToolTip(gt_tip)
+        self.grade_transfer_note = QLabel(gt_tip)
         self.grade_transfer_note.setWordWrap(True)
+        self.grade_transfer_note.hide()
         self.grade_animation_note = QLabel(tr('Window keys keep their clip-local timeline frames when pasted; no duration or speed scaling. Keys outside the target clip remain saved, with endpoint holds.'))
         self.grade_animation_note.setWordWrap(True)
+        self.grade_animation_note.setStyleSheet('color: #9b97b6; font-size: 8pt;')
         layout.addWidget(self.grade_transfer_note)
         layout.addWidget(self.grade_animation_note)
         self.grade_transfer_status = QLabel()
         self.grade_transfer_status.setWordWrap(True)
+        self.grade_transfer_status.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
         layout.addWidget(self.grade_transfer_status)
         self.copy_grade_button.setToolTip(tr(
             'Keep the committed grade privately in this window, including across project changes. '
@@ -58,6 +78,9 @@ class GradeTransferPanelMixin:
             animated = False
         self.grade_animation_note.setVisible(animated or bool(clip and clip.grade.qualifier.window_keyframes))
         self.copy_grade_button.setEnabled(clip is not None)
+        if hasattr(self, 'apply_grade_track_button'):
+            self.apply_grade_track_button.setEnabled(clip is not None)
+            self.apply_grade_all_button.setEnabled(clip is not None)
         changed = False
         if clip and copied:
             try:
@@ -100,4 +123,21 @@ class GradeTransferPanelMixin:
             return
         if grade != clip.grade:
             self.edit(lambda: self.editor.update_clip(clip.id, grade=grade))
+        self.refresh_grade_transfer_controls()
+
+    def apply_grade_batch(self, scope: str = 'track'):
+        clip = self._grade_transfer_clip()
+        if clip is None:
+            self.statusBar().showMessage(tr('Select a video clip first to sync its grade.'), 5000)
+            return
+        try:
+            count = self.edit(lambda: self.editor.apply_grade_to_clips(clip.id, scope=scope))
+        except Exception as exc:
+            self.statusBar().showMessage(tr_error(exc), 6000)
+            return
+        if count:
+            if scope == 'track':
+                self.statusBar().showMessage(tr('Synced grade to {count} clip(s) on this track (Ctrl+Z to undo).', count=count), 6000)
+            else:
+                self.statusBar().showMessage(tr('Synced grade to {count} video clip(s) across timeline (Ctrl+Z to undo).', count=count), 6000)
         self.refresh_grade_transfer_controls()

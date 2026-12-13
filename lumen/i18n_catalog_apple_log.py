@@ -11,6 +11,8 @@ ZH_CN = {
     'Requires BT.2020 primaries and unknown transfer tags. Only full-range RGB16, or verified 10-bit YUV with BT.2020 non-constant matrix and explicit range.': '要求 BT.2020 原色标签和未知传递函数标签。仅限全范围 RGB16，或已验证的 10 位 YUV（BT.2020 非恒定亮度矩阵及明确范围标签）。',
     'Unsupported input encoding': '不支持此输入编码',
     'Unsupported media input encoding': '不支持此媒体输入编码',
+    'Apple Log 1 metadata detected. Use Import Apple Log 1 (experimental) in the media bin.': '检测到 Apple Log 1 标记。请在素材区点击「Apple Log 1」按钮导入（实验性）。',
+    'Apple Log 2 metadata detected. Convert the video to SDR Rec.709 before importing.': '检测到 Apple Log 2 标记。请先将视频转换为 SDR Rec.709，再导入。',
     'Apple Log input requires video': 'Apple Log 输入必须包含视频',
     'Legacy projects cannot contain Apple Log input encoding': '旧版项目不能包含 Apple Log 输入编码',
     'Input encoding must be rec709, srgb, linear_rec709 or apple_log_bt2020': '输入编码必须为 rec709、srgb、linear_rec709 或 apple_log_bt2020',
@@ -24,6 +26,7 @@ ZH_CN.update({
     'Import this source explicitly as Apple Log 1 / BT.2020 before assigning experimental Log normalization.': '请先使用 Apple Log 1 / BT.2020 专用导入，再指定实验性 Log 标准化。',
     'This source was explicitly imported as Apple Log 1 / BT.2020; keep its Apple Log input interpretation.': '此素材已明确按 Apple Log 1 / BT.2020 导入；请保留其 Apple Log 输入解释。',
     'Experimental Apple Log 1 / BT.2020 → CutCat SDR shoulder v1 → Rec.709. Synthetic decoder validation only; not Apple Log 2, Apple LUT or Resolve matching.': '实验性 Apple Log 1 / BT.2020 → 剪辑猫 SDR 高光肩部映射 v1 → Rec.709。仅以合成素材验证解码；不支持 Apple Log 2，不声称匹配 Apple LUT 或 Resolve。',
+    'Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.': '素材标记为 Apple Log 2，不能按实验性 Apple Log 1 读取。',
     'Experimental Apple Log input does not support active stabilization.': '实验性 Apple Log 输入不支持启用防抖。',
 })
 
@@ -31,5 +34,7 @@ ZH_CN.update({
 ZH_CN.update({'Cannot inspect media: ' + source: '无法检查媒体：' + translation
               for source, translation in list(ZH_CN.items())
               if source.startswith(('Experimental Apple Log', 'Apple Log input', 'Unsupported media input'))})
+ZH_CN['Cannot interpret source color metadata: Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.'] = (
+    '无法解读源色彩元数据：素材标记为 Apple Log 2，不能按实验性 Apple Log 1 读取。')
 EN = {source: source for source in ZH_CN}
 ERROR_MESSAGES = ZH_CN

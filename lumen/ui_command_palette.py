@@ -1,0 +1,208 @@
+"""Bilingual Pro Command Palette for instant access to all CutCat workflows."""
+from __future__ import annotations
+
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (
+    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QStyle, QStyledItemDelegate, QVBoxLayout,
+)
+
+from .i18n import tr
+
+_CATEGORY_ROLE = Qt.ItemDataRole.UserRole + 1
+
+_CATEGORY_PALETTE = {
+    'AI': ('#2c224d', '#8b6df0', '#dfd6ff'),
+    '剪辑': ('#252338', '#5e568a', '#d7d2f2'),
+    '调色': ('#2d213d', '#9b63c7', '#eed9ff'),
+    '音频': ('#192d38', '#3898b8', '#c8eefc'),
+    '导出': ('#1e2f2b', '#3fa382', '#c8f5e5'),
+    '轨道': ('#262436', '#67618c', '#d7d4eb'),
+    '设置': ('#242430', '#5b5973', '#d0cee0'),
+}
+
+
+def _category_for(keywords: str) -> str:
+    kw = keywords.lower()
+    if any(k in kw for k in ('ai ', 'beat', 'scene', 'silence', 'lufs', 'duck')):
+        return 'AI'
+    if any(k in kw for k in ('color', 'lut')):
+        return '调色'
+    if any(k in kw for k in ('export', 'fcpxml', 'png')):
+        return '导出'
+    if any(k in kw for k in ('track', 'fit zoom', 'unused')):
+        return '轨道'
+    if any(k in kw for k in ('api ',)):
+        return '设置'
+    return '剪辑'
+
+
+class _PaletteItemDelegate(QStyledItemDelegate):
+    """Paints crisp obsidian-lavender command rows with right-aligned category badges."""
+
+    def sizeHint(self, option, index):
+        base = super().sizeHint(option, index)
+        return QSize(base.width(), max(34, base.height() + 10))
+
+    def paint(self, painter: QPainter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = option.rect.adjusted(2, 2, -2, -2)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        if selected:
+            painter.setBrush(QColor('#5e43b8'))
+            painter.setPen(QPen(QColor('#9a7bff'), 1))
+            painter.drawRoundedRect(rect, 7, 7)
+        elif hovered:
+            painter.setBrush(QColor('#232234'))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect, 7, 7)
+
+        category = str(index.data(_CATEGORY_ROLE) or '')
+        badge_w = 0
+        if category:
+            badge_font = QFont(option.font)
+            badge_font.setPointSizeF(max(8.0, badge_font.pointSizeF() - 1.5))
+            badge_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(badge_font)
+            fm = painter.fontMetrics()
+            badge_w = fm.horizontalAdvance(category) + 16
+            badge_h = min(20, rect.height() - 8)
+            badge_rect = QRect(
+                rect.right() - badge_w - 10,
+                rect.center().y() - badge_h // 2,
+                badge_w,
+                badge_h,
+            )
+            bg, border, fg = _CATEGORY_PALETTE.get(category, ('#252436', '#565278', '#dcd8f0'))
+            if selected:
+                bg, border, fg = '#785ad9', '#b9a3ff', '#ffffff'
+            painter.setBrush(QColor(bg))
+            painter.setPen(QPen(QColor(border), 1))
+            painter.drawRoundedRect(badge_rect, 5, 5)
+            painter.setPen(QColor(fg))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, category)
+
+        label_font = QFont(option.font)
+        label_font.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Normal)
+        painter.setFont(label_font)
+        painter.setPen(QColor('#ffffff' if selected else '#e6e4f4'))
+        text_rect = rect.adjusted(12, 0, -(badge_w + 22), 0)
+        text = painter.fontMetrics().elidedText(
+            str(index.data(Qt.ItemDataRole.DisplayRole) or ''),
+            Qt.TextElideMode.ElideRight,
+            max(40, text_rect.width()),
+        )
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        painter.restore()
+
+
+def collect_palette_actions(window) -> list[tuple[str, str, object]]:
+    """Return list of (display_label, search_keywords, callback) for CutCat pro tools."""
+    return [
+        (tr('One-sentence AI movie…'), 'ai sentence prompt movie draft 一句话剪片 成片 草稿', window.open_sentence_movie),
+        (tr('One-click AI movie draft…'), 'ai movie draft quick beat cut 一键成片 草稿', window.make_one_click_movie),
+        (tr('Custom model API…'), 'api key model openai anthropic gemini 自定义模型 接口', window.show_api_settings),
+        (tr('Detect music beats…'), 'beat tempo bpm 踩点 节拍 音乐', window.detect_beats_for_selected_clip),
+        (tr('Beat-Sync AMV Studio…'), 'amv beat sync punch whip bezier 漫剪 卡点 动效 推镜 甩镜', window.open_beat_amv_studio),
+        (tr('PiP & Split-Screen Studio…'), 'pip split screen corner layout 画中画 分屏 排版', window.open_pip_layout),
+        (tr('Toggle on-canvas transform box'), 'transform gizmo box drag scale rotate canvas 画布 变换框 拖拽 缩放 旋转', window.toggle_canvas_gizmo),
+        (tr('Speed Ramp Curve…'), 'speed ramp curve bullet time hero moment slow fast 曲线变速 英雄时刻 子弹时间 变速', window.open_speed_ramp_dialog),
+        (tr('Copy clip attributes'), 'copy attributes grade effects motion 复制 属性 调色 特效', window.copy_selected_clip_attributes),
+        (tr('Paste clip attributes…'), 'paste attributes selective batch 粘贴 属性 批量 复用', window.open_paste_attributes_dialog),
+        (tr('Split at timeline markers'), 'split beat marker 分割 踩点 标记', window.split_selected_at_markers),
+        (tr('Detect scene cuts (auto-split)…'), 'scene cut shot detect 镜头 切点 拆条', window.detect_scene_cuts_selected_clip),
+        (tr('Remove silent pauses…'), 'silence dead air cut 静音 气口 去除', window.remove_silence_selected_clip),
+        (tr('Normalize audio (−14 LUFS)…'), 'lufs loudness normalize 响度 标准化 音量', window.normalize_selected_clip_loudness),
+        (tr('Auto-duck music under voice (−8 dB)'), 'duck music voice 闪避 人声 压低', window.auto_duck_selected_music),
+        (tr('Auto Balance'), 'color auto balance white 自动调色 白平衡', window.auto_balance_selected_clip),
+        (tr('Shot Match'), 'color shot match reference 色彩匹配 参考帧', window.shot_match_to_reference),
+        (tr('Sync grade to track'), 'color grade batch track adjustment 批量调色 同步 整轨 调节图层', lambda: window.apply_grade_batch('track')),
+        (tr('Sync grade to all video clips'), 'color grade batch all timeline adjustment 全局调色 同步 全片 调节图层', lambda: window.apply_grade_batch('all_video')),
+        (tr('Export grade as .cube LUT…'), 'export lut cube 3d 导出 调色', window.export_grade_cube_lut),
+        (tr('Insert 2s freeze frame at playhead…'), 'freeze frame hold 定格 静止', window.insert_freeze_frame_at_playhead),
+        (tr('Reverse clip (video + audio)…'), 'reverse backward 倒放 反转', window.reverse_selected_clip),
+        (tr('Export current frame (PNG)…'), 'png still thumbnail 封面 静帧', window.export_current_frame_png),
+        (tr('Export mixed audio (WAV / MP3)…'), 'export audio wav mp3 混音 音频', window.export_mixed_audio_ui),
+        (tr('Export timeline (FCPXML / EDL)…'), 'fcpxml edl davinci premiere fcp 工程 互通', window.export_timeline_interchange_ui),
+        (tr('Add video track'), 'add video track +v 新增 视频轨 无限轨', window.add_video_track_ui),
+        (tr('Add audio track'), 'add audio track +a 新增 音频轨 无限轨', window.add_audio_track_ui),
+        (tr('Remove empty extra tracks'), 'remove empty track 清理 空轨', window.remove_empty_extra_tracks_ui),
+        (tr('Split all unlocked tracks at playhead'), 'split all tracks razor 全轨 一刀切', window.split_all_unlocked_at_playhead),
+        (tr('Ripple trim start to playhead (Q)'), 'ripple trim start q 波纹 裁剪 片头', window.ripple_trim_start_selected),
+        (tr('Ripple trim end to playhead (W)'), 'ripple trim end w 波纹 裁剪 片尾', window.ripple_trim_end_selected),
+        (tr('Duplicate clip (ripple)'), 'duplicate clone 克隆 复制 片段', window.duplicate_selected_clip),
+        (tr('Auto-split long captions'), 'caption subtitle split 长字幕 拆条', window.auto_split_long_captions_ui),
+        (tr('Fit timeline to window'), 'fit zoom timeline 自适应 缩放 时间轴', window.fit_timeline_to_window),
+        (tr('Remove all unused project media'), 'clean whole project unused media 清理 未使用 素材', window.clean_unused_media_ui),
+    ]
+
+
+class CommandPaletteDialog(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self._actions = collect_palette_actions(window)
+        self.setWindowTitle(tr('Command Palette'))
+        self.resize(520, 420)
+        self.setStyleSheet(
+            'QDialog { background: #161622; border: 1.5px solid #6b52c9; border-radius: 12px; }'
+            'QLineEdit { background: #11111a; color: #f5f3ff; border: 1.5px solid #8a6bff; border-radius: 8px; padding: 9px 12px; font-size: 11pt; }'
+            'QListWidget { background: #13131d; color: #e6e4f4; border: 1px solid #2a2940; border-radius: 8px; padding: 4px; outline: 0; }'
+            'QLabel#paletteKbd { background: #232136; color: #b8aedb; border: 1px solid #3c385c; border-radius: 5px; padding: 3px 8px; font-family: Consolas, monospace; font-size: 9pt; }'
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 12)
+        layout.setSpacing(10)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(tr('Type a command (e.g. 踩点, 倒放, LUT, EDL, 去气口, beat)…'))
+        top_row.addWidget(self.search, 1)
+        kbd = QLabel(' / '.join(window.shortcuts.bindings['app.command_palette']))
+        kbd.setVisible(bool(kbd.text()))
+        kbd.setObjectName('paletteKbd')
+        top_row.addWidget(kbd)
+        layout.addLayout(top_row)
+
+        self.results = QListWidget()
+        self.results.setMouseTracking(True)
+        self.results.setItemDelegate(_PaletteItemDelegate(self.results))
+        layout.addWidget(self.results, 1)
+
+        hint = QLabel(tr('Enter to run · Esc to close'))
+        hint.setStyleSheet('color: #8f8ca8; font-size: 9pt; padding-left: 2px;')
+        layout.addWidget(hint)
+
+        self.search.textChanged.connect(self.filter_actions)
+        self.search.returnPressed.connect(self.run_selected)
+        self.results.itemActivated.connect(lambda *_: self.run_selected())
+        self.filter_actions('')
+        self.search.setFocus()
+
+    def filter_actions(self, query: str):
+        q = query.strip().lower()
+        self.results.clear()
+        for label, keywords, callback in self._actions:
+            cat = _category_for(keywords)
+            hay = f'{label} {keywords} {cat}'.lower()
+            if not q or all(tok in hay for tok in q.split()):
+                item = QListWidgetItem(str(label))
+                item.setData(Qt.ItemDataRole.UserRole, callback)
+                item.setData(_CATEGORY_ROLE, cat)
+                self.results.addItem(item)
+        if self.results.count() > 0:
+            self.results.setCurrentRow(0)
+
+    def run_selected(self):
+        item = self.results.currentItem()
+        if item is None:
+            return
+        callback = item.data(Qt.ItemDataRole.UserRole)
+        self.accept()
+        if callable(callback):
+            callback()

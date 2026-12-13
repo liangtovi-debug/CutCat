@@ -101,7 +101,7 @@ class ClipClipboardMixin:
     def _clip_clipboard_focus_blocked(self):
         app = QApplication.instance()
         return (self._clip_group_focus_blocked()
-                or (self.isVisible() and app.activeWindow() is not self))
+                or (self.isVisible() and app.activeWindow() is not self.window()))
 
     def copy_selected_clips(self):
         self.refresh_clip_clipboard()

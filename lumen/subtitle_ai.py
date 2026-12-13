@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 import re
 import signal
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time

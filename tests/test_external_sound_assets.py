@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from lumen import sound_library as sounds
-from lumen.model import VERSION, Editor, Media, Project, SoundProvenance
+from lumen.model import VERSION, SPLIT_SCREEN_VERSION, Editor, Media, Project, SoundProvenance
 from lumen.sound_sources import SOURCE_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1] / 'lumen/assets/sounds'
@@ -31,7 +31,7 @@ def test_exact_shipped_collection_and_no_implicit_original_claim():
     entries = sounds.builtin_sounds()
     external = [e for e in entries if e.origin == 'external-cc0']
     originals = [e for e in entries if e.origin == 'procedural']
-    assert len(entries) == 77 and len(external) == 53 and len(originals) == 24
+    assert len(entries) == 93 and len(external) == 53 and len(originals) == 40
     assert Counter(e.category for e in external) == dict(ui=9, transitions=8, notifications=5,
                                                        impacts=14, foley=12, atmosphere=5)
     assert len({e.sha256 for e in entries}) == len(entries)
@@ -129,9 +129,11 @@ def test_legacy13_reads_but_external_metadata_cannot_be_downgraded(tmp_path):
     data['version'] = 14; strip_contrast_pivot_field(data); data['media'][0]['sound_provenance'] = []
     with pytest.raises(ValueError, match='provenance'):
         Project.from_dict(data)
-    data['version'] = VERSION + 1
-    with pytest.raises(ValueError, match='version'):
-        Project.from_dict(data)
+    # The base writer uses VERSION, but the reader also supports feature schemas above it.
+    future = Project(media=[external_media(external)]).to_dict()
+    future['version'] = SPLIT_SCREEN_VERSION + 1
+    with pytest.raises(ValueError, match='^Unsupported project format or version$'):
+        Project.from_dict(future)
 
 
 def test_external_identity_and_sources_survive_independent_project_save(tmp_path):

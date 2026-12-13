@@ -151,7 +151,11 @@ def test_relink_checks_all_source_references_before_probe_and_commit(window, mon
     assert bool(calls) == lock_at_probe
     assert w.project.media[0] == original
     assert w.project.track_edit_locks[1]
-    assert w.test_warnings[-1] == SOURCE_LOCK_REASON
+    if lock_at_probe:
+        assert not w.test_warnings
+        assert w.statusBar().currentMessage() == 'Project changed while relinking. Choose the source again.'
+    else:
+        assert w.test_warnings[-1] == SOURCE_LOCK_REASON
 
 
 def test_every_lock_error_has_chinese_boundary_translation():
@@ -197,12 +201,15 @@ def test_locked_inspector_tabs_scroll_and_read_only_controls(window, app):
     w.toggle_track_edit_lock(0, True)
     before = deepcopy(w.project.to_dict())
     bar = w.inspector_tabs.tabBar()
-    for index in (0, 1, 2, 0):
+    for index in (0, 1, 0):
         w.inspector.verticalScrollBar().setValue(0); app.processEvents()
         QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(index).center())
         app.processEvents()
         assert w.inspector_tabs.currentIndex() == index
         assert w.inspector.isEnabled() and bar.isEnabled()
+    w.side_tabs.setCurrentWidget(w.audio_panel); app.processEvents()
+    assert w.audio_panel.isEnabled()
+    w.side_tabs.setCurrentWidget(w.inspector); app.processEvents()
     scroll = w.inspector.verticalScrollBar()
     assert scroll.maximum() > 0 and scroll.isEnabled()
     scroll.setFocus(); QTest.keyClick(scroll, Qt.Key.Key_End)

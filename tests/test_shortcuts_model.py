@@ -118,19 +118,19 @@ def test_invalid_command_schema_rejected(mutation):
 
 def test_persist_profiles_reset_and_restart(controller):
     c = controller
-    c.set_bindings('edit.split', ['Ctrl+Shift+K'])
-    assert c.bindings['edit.split'] == ('Ctrl+Shift+K',)
+    c.set_bindings('edit.split', ['Ctrl+Shift+J'])
+    assert c.bindings['edit.split'] == ('Ctrl+Shift+J',)
     c.switch_profile('macos')
-    c.set_bindings('edit.split', ['Cmd+Shift+K'])
+    c.set_bindings('edit.split', ['Cmd+Shift+J'])
     saved = QSettings(c.settings.fileName(), QSettings.Format.IniFormat)
     another = ShortcutController(QWidget(), saved, 'windows')
     try:
         assert another.profile == 'macos'
-        assert another.profiles['windows']['edit.split'] == ('Ctrl+Shift+K',)
-        assert another.bindings['edit.split'] == ('Cmd+Shift+K',)
+        assert another.profiles['windows']['edit.split'] == ('Ctrl+Shift+J',)
+        assert another.bindings['edit.split'] == ('Cmd+Shift+J',)
         another.reset_profile()
         assert another.bindings == default_bindings('macos')
-        assert another.profiles['windows']['edit.split'] == ('Ctrl+Shift+K',)
+        assert another.profiles['windows']['edit.split'] == ('Ctrl+Shift+J',)
         another.set_bindings('edit.split', [])
         assert another.bindings['edit.split'] == ()
     finally:
@@ -183,14 +183,20 @@ def test_failed_persistence_keeps_active_session_atomic(controller):
     class FailingSettings:
         value_saved = None
         def value(self, key, default=None): return self.value_saved
-        def setValue(self, key, value): self.value_saved = value
+        attempted = None
+        def setValue(self, key, value):
+            self.attempted = key, json.loads(value)
+            self.value_saved = value
         def remove(self, key): self.value_saved = None
         def sync(self): pass
         def status(self): return QSettings.Status.AccessError
     c = controller
     c.settings = FailingSettings()
     old = copy.deepcopy(c.profiles)
-    with pytest.raises(OSError): c.set_bindings('edit.split', ['Ctrl+Shift+K'])
+    with pytest.raises(OSError): c.set_bindings('edit.split', ['Ctrl+Shift+J'])
+    key, payload = c.settings.attempted
+    assert key == SETTINGS_KEY
+    assert payload["profiles"][c.profile]["edit.split"] == ["Ctrl+Shift+J"]
     assert c.profiles == old and c.settings.value_saved is None
 
 

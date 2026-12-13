@@ -17,13 +17,16 @@ class TimelineItemImpact:
     disposition: str
 
 
-def participation(track, tracks, captions, stickers, *, operation, field_prefix, target_label):
+def participation(track, tracks, captions, stickers, *, operation, field_prefix, target_label,
+                  known_tracks=None):
     from .model import _boolean, _integer
     tracks = (track,) if tracks is None else tracks
     if type(tracks) is not tuple or not tracks:
         raise ValueError(f'{operation} participating tracks must be a nonempty tuple')
     for value in tracks:
-        _integer(value, f'{field_prefix} participating track', 0, 3)
+        _integer(value, f'{field_prefix} participating track', 0, 3 if known_tracks is None else None)
+        if known_tracks is not None and value not in known_tracks:
+            raise ValueError(f'Unknown {field_prefix} participating track')
     if len(set(tracks)) != len(tracks) or track not in tracks:
         raise ValueError(f'{operation} participating tracks must be unique and include {target_label}')
     _boolean(captions, f'{field_prefix} follow captions')

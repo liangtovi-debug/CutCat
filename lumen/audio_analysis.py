@@ -22,7 +22,7 @@ import queue
 import re
 import shutil
 import signal
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time

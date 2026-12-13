@@ -20,6 +20,37 @@ def test_bom_multiline_and_exact_quantization():
     assert items[0].language == 'und'
 
 
+@pytest.mark.parametrize('eol', ['\n', '\r\n', '\r'], ids=['lf', 'crlf', 'cr'])
+def test_extra_blank_separators_keep_frames_and_text(eol):
+    raw = '\ufeff' + eol.join([
+        ' \t', '', '1', '00:00:00,000 --> 00:00:00,500',
+        '  First \u884c  ', '  Second  line\t', ' ', '', '\t ',
+        '2', '00:00:00,500 --> 00:00:01,000', '  \u7ed3\u5c3e  ', '  \t',
+    ])
+    captions = parse_srt(raw, 25)
+    assert [(c.start, c.end, c.text) for c in captions] == [
+        (0, 13, '  First \u884c  \n  Second  line\t'), (13, 25, '  \u7ed3\u5c3e  ')]
+
+
+def test_extra_separators_still_reject_stray_text_and_bad_cue():
+    first = '1\n00:00:00,000 --> 00:00:00,500\nFirst'
+    sep = '\n \n\n\t\n'
+    with pytest.raises(ValueError, match='Malformed SRT cue 2'):
+        parse_srt(first + sep + 'stray text', 25)
+    with pytest.raises(ValueError, match='Malformed SRT time in cue 2'):
+        parse_srt(first + sep + '2\nbad time\nSecond', 25)
+    with pytest.raises(ValueError, match='overlap in source timings'):
+        parse_srt(first + sep + '2\n00:00:00,499 --> 00:00:01,000\nSecond', 25)
+
+
+def test_only_real_blocks_count_toward_import_limit(monkeypatch):
+    monkeypatch.setattr('lumen.subtitles.MAX_CAPTIONS', 2)
+    raw = '1\n00:00:00,000 --> 00:00:00,040\nA\n \n\n\t\n2\n00:00:00,040 --> 00:00:00,080\nB'
+    assert len(parse_srt('\n \t\n' + raw + '\n\n\t', 25)) == 2
+    with pytest.raises(ValueError, match='more than'):
+        parse_srt(raw + '\n\n\n3\n00:00:00,080 --> 00:00:00,120\nC', 25)
+
+
 def test_shared_boundary_and_real_overlap():
     text = '1\n00:00:00,000 --> 00:00:00,500\nA\n\n2\n00:00:00,500 --> 00:00:01,000\nB'
     items = parse_srt(text, 25)

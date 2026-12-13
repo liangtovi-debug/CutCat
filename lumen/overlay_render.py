@@ -14,7 +14,8 @@ import hashlib
 import hmac
 import math
 from pathlib import Path
-import subprocess
+import re
+from . import media_process as subprocess
 import tempfile
 import threading
 import time
@@ -160,36 +161,346 @@ def compose_frame(project, timeline_frame: int, assets, image_cache=None) -> QIm
     return canvas.convertToFormat(QImage.Format.Format_RGBA8888)
 
 
-def effect_filters(effects) -> list[str]:
+ALPHA_EFFECT_KINDS = ('chroma_key_green', 'chroma_key_blue')
+_CUSTOM_CHROMA_RE = re.compile(r'^chroma_key:#([0-9a-f]{6})$')
+
+
+def parse_chroma_key_color(kind: str) -> str | None:
+    """Return normalized '#rrggbb' for green/blue/custom chroma-key kinds, else None."""
+    if kind == 'chroma_key_green':
+        return '#00ff00'
+    if kind == 'chroma_key_blue':
+        return '#0000ff'
+    if isinstance(kind, str):
+        match = _CUSTOM_CHROMA_RE.fullmatch(kind)
+        if match:
+            return '#' + match.group(1)
+    return None
+
+
+def format_custom_chroma_kind(hex_color: str) -> str:
+    """Format a '#rrggbb' color into a validated custom chroma-key kind string."""
+    if not isinstance(hex_color, str):
+        raise ValueError('Chroma key color must be a #rrggbb hex string.')
+    cleaned = hex_color.strip().lower()
+    if not re.fullmatch(r'#[0-9a-f]{6}', cleaned):
+        raise ValueError('Chroma key color must be a #rrggbb hex string.')
+    return f'chroma_key:{cleaned}'
+
+
+def _chroma_despill_type(hex_color: str) -> str | None:
+    """Pick green/blue spill suppression when the key color is dominantly green or blue."""
+    r = int(hex_color[1:3], 16)
+    g = int(hex_color[3:5], 16)
+    b = int(hex_color[5:7], 16)
+    if g >= b and g > r + 16:
+        return 'green'
+    if b > g and b > r + 16:
+        return 'blue'
+    return None
+
+
+def has_active_alpha_effect(effects) -> bool:
+    """Return True when any enabled chroma-key effect produces straight RGBA alpha."""
+    return any(effect.enabled and parse_chroma_key_color(effect.kind) is not None and effect.amount > 0
+               for effect in effects)
+
+
+RGB8_EFFECT_KINDS = frozenset({
+    'rgb_split', 'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic',
+    'fisheye_lens', 'ghost_trail', 'mirror_split',
+    'portrait_glow', 'portrait_silhouette', 'face_brighten', 'face_clarity',
+})
+
+
+def has_active_rgb8_effect(effects) -> bool:
+    """Return True when an enabled 8-bit effect requires planar RGB8."""
+    return any(effect.enabled and effect.kind in RGB8_EFFECT_KINDS and effect.amount > 0
+               for effect in effects)
+
+
+def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
     """Build ordered real FFmpeg effects from a fixed, numeric-only vocabulary.
 
     Zero amount and disabled effects are exact graph bypasses. Blur amount is
     Gaussian sigma in project pixels; vignette amount maps to 0..pi/2 radians.
+    Chroma-key effects (green, blue, or custom chroma_key:#rrggbb) output
+    straight RGBA alpha with automatic spill suppression; studio unit effects
+    operate deterministically on 0..1 amounts with shape parameters 0.25..2.0.
     """
-    result = []
-    shaped = False
+    studio_unit_kinds = (
+        'vignette', 'portrait_soften', 'rgb_split', 'film_grain', 'directional_blur',
+        'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic', 'fisheye_lens',
+        'ghost_trail', 'mirror_split', 'portrait_glow', 'portrait_silhouette',
+        'face_brighten', 'face_clarity',
+    )
+    alpha_active = False
     for effect in effects:
-        limit = {'blur': 30, 'vignette': 1}.get(effect.kind)
+        is_chroma = parse_chroma_key_color(effect.kind) is not None
+        limit = 30 if effect.kind == 'blur' else (
+            1 if (effect.kind in studio_unit_kinds or is_chroma) else None
+        )
         amount = effect.amount
         if limit is None or isinstance(amount, bool) or not isinstance(amount, (int, float)) or not 0 <= amount <= limit or not math.isfinite(amount):
             raise OverlayRenderError('Invalid clip effect kind or amount.')
         try:
-            radius, feather = validated_vignette_shape(effect)
+            validated_vignette_shape(effect)
         except ValueError as exc:
             raise OverlayRenderError(str(exc)) from exc
+        if effect.enabled and amount > 0 and is_chroma:
+            alpha_active = True
+
+    result = []
+    shaped = False
+    has_alpha_so_far = False
+    chroma_stage = 0
+    for effect in effects:
+        amount = effect.amount
+        radius, feather = validated_vignette_shape(effect)
         if not effect.enabled or amount == 0:
             continue
+        chroma_hex = parse_chroma_key_color(effect.kind)
         if effect.kind == 'blur':
-            result.append(f'gblur=sigma={format(float(amount), ".12g")}:steps=3')
-        elif radius != 1 or feather != 1:
-            shaped = True
-            # Preview/H.264 intentionally uses the same new RGB falloff as
-            # native RGB16, but at its explicit eight-bit effect boundary.
-            result.extend(['format=gbrp', shaped_vignette_filter(amount, radius, feather),
-                           'format=gbrp'])
-        else:
-            angle = amount * math.pi / 2
-            result.append(f'vignette=angle={format(angle, ".12g")}:mode=forward:eval=init:dither=0')
+            if has_alpha_so_far:
+                result.extend(['format=gbrap', f'gblur=sigma={format(float(amount), ".12g")}:steps=3'])
+            else:
+                result.append(f'gblur=sigma={format(float(amount), ".12g")}:steps=3')
+        elif effect.kind == 'vignette':
+            if has_alpha_so_far:
+                result.extend(['format=gbrap', shaped_vignette_filter(amount, radius, feather) + ":a='alpha(X,Y)'",
+                               'format=gbrap'])
+            elif radius != 1 or feather != 1:
+                shaped = True
+                # Preview/H.264 intentionally uses the same new RGB falloff as
+                # native RGB16, but at its explicit eight-bit effect boundary.
+                result.extend(['format=gbrp', shaped_vignette_filter(amount, radius, feather),
+                               'format=gbrp'])
+            else:
+                angle = amount * math.pi / 2
+                result.append(f'vignette=angle={format(angle, ".12g")}:mode=forward:eval=init:dither=0')
+        elif chroma_hex is not None:
+            key_color = '0x' + chroma_hex[1:]
+            despill_type = _chroma_despill_type(chroma_hex)
+            similarity = max(0.01, float(amount) * 0.60)
+            blend = ((radius - 0.25) / 1.75) * 0.28
+            spill_mix = (feather - 0.25) / 1.75
+            key_filter = f'colorkey=color={key_color}:similarity={similarity:.12g}:blend={blend:.12g}'
+            if has_alpha_so_far:
+                chroma_stage += 1
+                prior_pad = f'{pad_prefix}prior_key_{chroma_stage}'
+                input_pad = f'{pad_prefix}key_input_{chroma_stage}'
+                new_pad = f'{pad_prefix}new_key_{chroma_stage}'
+                # colorkey replaces alpha. Keep the keyed RGB and multiply its
+                # matte by the incoming matte (plane 3 of planar GBRA).
+                key_filter = (
+                    f'split[{prior_pad}][{input_pad}];[{input_pad}]{key_filter}[{new_pad}];'
+                    f'[{new_pad}][{prior_pad}]blend=c3_mode=multiply,format=gbrap'
+                )
+            result.extend(['format=rgba', key_filter])
+            if despill_type is not None and spill_mix > 0:
+                result.append(f'despill=type={despill_type}:mix={format(spill_mix, ".12g")}')
+            has_alpha_so_far = True
+        elif effect.kind == 'portrait_soften':
+            sigma_s = 1.0 + float(amount) * 7.0
+            sigma_r = min(0.30, (0.03 + float(amount) * 0.11) * radius)
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            result.append(f'bilateral=sigmaS={format(sigma_s, ".12g")}:sigmaR={format(sigma_r, ".12g")}:planes=7')
+            if feather > 0.25:
+                cas_strength = min(0.75, (feather - 0.25) * 0.35)
+                result.append(f'cas=strength={format(cas_strength, ".12g")}:planes=7')
+        elif effect.kind == 'rgb_split':
+            px = max(1, min(48, int(round(float(amount) * 32.0))))
+            rv = int(round(px * (radius - 1.0) * 0.65))
+            gh = int(round(px * (feather - 1.0) * 0.45))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'rgbashift=rh={px}:bh={-px}:rv={rv}:bv={-rv}:gh={gh}:edge=smear')
+        elif effect.kind == 'film_grain':
+            luma_s = max(1, min(60, int(round(float(amount) * 42.0))))
+            chroma_ratio = max(0.0, (radius - 0.25) / 1.75)
+            chroma_s = min(60, int(round(luma_s * chroma_ratio)))
+            flags = 't+u+a' if feather >= 1.0 else 't+u'
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+                result.append(f'noise=c0s={luma_s}:c1s={luma_s}:c2s={luma_s}:c3s=0:allf={flags}:all_seed=1977')
+            else:
+                result.append(f'noise=c0s={luma_s}:c1s={chroma_s}:c2s={chroma_s}:c3s=0:allf={flags}:all_seed=1977')
+        elif effect.kind == 'directional_blur':
+            blur_len = max(1.0, min(72.0, float(amount) * 40.0 * (0.5 + 0.65 * (feather - 0.25))))
+            angle_deg = ((radius - 1.0) * 180.0) % 360.0
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            result.append(f'dblur=angle={format(angle_deg, ".12g")}:radius={format(blur_len, ".12g")}:planes=7')
+        elif effect.kind in ('dream_glow', 'portrait_glow'):
+            chroma_stage += 1
+            safe_id = re.sub(r'[^a-zA-Z0-9]', '', str(effect.id))[:8] or 'fx'
+            tag = f'{pad_prefix}{chroma_stage}_{safe_id}'
+            sigma = max(2.0, min(48.0, (6.0 + float(amount) * 18.0) * radius))
+            op = max(0.05, min(0.88, float(amount) * (0.72 if effect.kind == 'dream_glow' else 0.68)))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+                blend_expr = (
+                    f'blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:c3_mode=normal:'
+                    f'c0_opacity={op:.4f}:c1_opacity={op:.4f}:c2_opacity={op:.4f}'
+                )
+            else:
+                shaped = True
+                result.append('format=gbrp')
+                blend_expr = f'blend=all_mode=screen:all_opacity={op:.4f}'
+            if effect.kind == 'portrait_glow':
+                warm = max(0.0, min(0.24, 0.06 * feather * float(amount)))
+                warm_g = warm * 0.45
+                branch = f'gblur=sigma={sigma:.4f}:steps=3,colorbalance=rm={warm:.4f}:gm={warm_g:.4f}:bm={-warm * 0.65:.4f}'
+            else:
+                boost = max(0.0, min(0.18, (feather - 0.25) * 0.08 * float(amount)))
+                branch = f'gblur=sigma={sigma:.4f}:steps=3,eq=brightness={boost:.4f}'
+            result.append(f'split[ga_{tag}][gb_{tag}];[gb_{tag}]{branch}[gl_{tag}];[ga_{tag}][gl_{tag}]{blend_expr}')
+        elif effect.kind == 'vhs_retro':
+            px = max(1, min(18, int(round(float(amount) * 9.0 * radius))))
+            luma_g = max(2, min(44, int(round(float(amount) * 26.0))))
+            chroma_g = max(3, min(52, int(round(luma_g * 1.3))))
+            scan_alpha = max(0.04, min(0.45, float(amount) * 0.28 * (feather / 1.0)))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+                result.append(f'rgbashift=rh={px}:bh={-px}:edge=smear')
+                result.append(f'noise=c0s={luma_g}:c1s={luma_g}:c2s={luma_g}:c3s=0:allf=t+u:all_seed=1984')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+                result.append(f'rgbashift=rh={px}:bh={-px}:edge=smear')
+                result.append(f'noise=c0s={luma_g}:c1s={chroma_g}:c2s={chroma_g}:c3s=0:allf=t+u:all_seed=1984')
+                result.append(f'drawgrid=w=0:h=4:t=1:c=black@{scan_alpha:.4f}')
+        elif effect.kind == 'neon_edge':
+            chroma_stage += 1
+            safe_id = re.sub(r'[^a-zA-Z0-9]', '', str(effect.id))[:8] or 'fx'
+            tag = f'{pad_prefix}{chroma_stage}_{safe_id}'
+            lo = max(0.02, min(0.30, 0.14 / max(0.35, radius)))
+            hi = max(lo + 0.04, min(0.65, lo * 2.4))
+            op = max(0.10, min(1.0, float(amount) * (0.65 + 0.35 * (feather / 2.0))))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+                blend_expr = (
+                    f'blend=c0_mode=screen:c1_mode=screen:c2_mode=screen:c3_mode=normal:'
+                    f'c0_opacity={op:.4f}:c1_opacity={op:.4f}:c2_opacity={op:.4f}'
+                )
+            else:
+                shaped = True
+                result.append('format=gbrp')
+                blend_expr = f'blend=all_mode=screen:all_opacity={op:.4f}'
+            result.append(
+                f'split[na_{tag}][nb_{tag}];[nb_{tag}]edgedetect=low={lo:.4f}:high={hi:.4f}:mode=colormix[ne_{tag}];'
+                f'[na_{tag}][ne_{tag}]{blend_expr}'
+            )
+        elif effect.kind == 'pixel_mosaic':
+            blk_w = max(2, min(64, int(round(2 + float(amount) * 44.0 * (0.5 + 0.5 * radius)))))
+            blk_h = max(2, min(64, int(round(2 + float(amount) * 44.0 * (0.5 + 0.5 * feather)))))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'pixelize=w={blk_w}:h={blk_h}:m=avg')
+        elif effect.kind == 'fisheye_lens':
+            sign = 1.0 if radius >= 1.0 else -1.0
+            k1 = max(-0.95, min(0.95, sign * float(amount) * 0.55 * (0.5 + 0.5 * abs(radius - 1.0) + 0.5)))
+            k2 = max(-0.65, min(0.65, sign * float(amount) * 0.25 * (feather / 1.0)))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'lenscorrection=cx=0.5:cy=0.5:k1={k1:.4f}:k2={k2:.4f}:i=bilinear')
+        elif effect.kind == 'ghost_trail':
+            decay = max(0.35, min(0.96, 0.45 + float(amount) * 0.49))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            if feather < 0.85:
+                frames = max(2, min(10, int(round(2 + float(amount) * 6.0 * radius))))
+                result.append(f'tmix=frames={frames}')
+            else:
+                result.append(f'lagfun=decay={decay:.4f}:planes=7')
+        elif effect.kind == 'mirror_split':
+            chroma_stage += 1
+            safe_id = re.sub(r'[^a-zA-Z0-9]', '', str(effect.id))[:8] or 'fx'
+            tag = f'{pad_prefix}{chroma_stage}_{safe_id}'
+            op = max(0.05, min(1.0, float(amount)))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+                blend_expr = (
+                    f'blend=c0_mode=normal:c1_mode=normal:c2_mode=normal:c3_mode=normal:'
+                    f'c0_opacity={op:.4f}:c1_opacity={op:.4f}:c2_opacity={op:.4f}:c3_opacity={op:.4f}'
+                )
+            else:
+                shaped = True
+                result.append('format=gbrp')
+                blend_expr = f'blend=all_mode=normal:all_opacity={op:.4f}'
+            if radius >= 1.0:
+                mirror_graph = (
+                    f'split[mo_{tag}][mw_{tag}];[mw_{tag}]split[ml_{tag}][mr_{tag}];'
+                    f'[ml_{tag}]crop=floor(iw/2):ih:0:0[ma_{tag}];'
+                    f'[mr_{tag}]crop=iw-floor(iw/2):ih:0:0,hflip[mb_{tag}];'
+                    f'[ma_{tag}][mb_{tag}]hstack=inputs=2[mm_{tag}];'
+                    f'[mo_{tag}][mm_{tag}]{blend_expr}'
+                )
+            else:
+                mirror_graph = (
+                    f'split[mo_{tag}][mw_{tag}];[mw_{tag}]split[mt_{tag}][mb2_{tag}];'
+                    f'[mt_{tag}]crop=iw:floor(ih/2):0:0[ma_{tag}];'
+                    f'[mb2_{tag}]crop=iw:ih-floor(ih/2):0:0,vflip[mb_{tag}];'
+                    f'[ma_{tag}][mb_{tag}]vstack=inputs=2[mm_{tag}];'
+                    f'[mo_{tag}][mm_{tag}]{blend_expr}'
+                )
+            result.append(mirror_graph)
+        elif effect.kind == 'portrait_silhouette':
+            contrast = 1.0 + float(amount) * 1.15 * radius
+            bright = -float(amount) * 0.22 * (feather / 1.0)
+            sat = max(0.0, 1.0 - float(amount) * 0.72)
+            angle = max(0.15, min(math.pi / 2, float(amount) * 0.95))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+                result.append(f'eq=contrast={contrast:.4f}:brightness={bright:.4f}:saturation={sat:.4f}')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+                result.append(f'eq=contrast={contrast:.4f}:brightness={bright:.4f}:saturation={sat:.4f}')
+                result.append(f'vignette=angle={angle:.4f}:mode=forward:eval=init:dither=0')
+        elif effect.kind == 'face_brighten':
+            sigma_s = 1.0 + float(amount) * 3.5
+            sigma_r = min(0.20, 0.025 + float(amount) * 0.06)
+            bright = float(amount) * 0.09 * radius
+            gam = 1.0 + float(amount) * 0.16 * radius
+            rosy = max(0.0, min(0.18, float(amount) * 0.09 * feather))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'bilateral=sigmaS={sigma_s:.4f}:sigmaR={sigma_r:.4f}:planes=7')
+            result.append(f'eq=brightness={bright:.4f}:gamma={gam:.4f}:saturation={1.0 + float(amount) * 0.08:.4f}')
+            if rosy > 0.002:
+                result.append(f'colorbalance=rm={rosy:.4f}:bm={-rosy * 0.5:.4f}')
+        elif effect.kind == 'face_clarity':
+            cas_s = max(0.05, min(0.95, float(amount) * 0.78 * radius))
+            unsharp_a = max(0.0, min(1.8, float(amount) * 0.95 * (feather / 1.0)))
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'cas=strength={cas_s:.4f}:planes=7')
+            if unsharp_a > 0.02:
+                result.append(f'unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={unsharp_a:.4f}')
+    if alpha_active:
+        if result[-1] != 'format=rgba':
+            result.append('format=rgba')
+        return result
     if shaped:
         # A mixed legacy/new chain must not negotiate an implicit RGB/YUV
         # conversion between effects. vf_vignette supports packed RGB8, not
@@ -205,6 +516,60 @@ def effect_filters(effects) -> list[str]:
             ordered.append('format=gbrp')
         result = ordered
     return result
+
+
+def render_chroma_matte_frame(project, clip_id: str, timeline_frame: int, *,
+                              override_effect=None, timeout: float = 15.0) -> tuple[QImage, dict[str, float]]:
+    """Render a real single-frame FFmpeg straight-alpha matte for the selected clip.
+
+    Returns ``(grayscale_qimage, stats)`` where white (255) = opaque subject,
+    black (0) = keyed-out transparent background, and gray (1..254) = feathered edge.
+    ``override_effect`` may supply a staged ClipEffect replacing the same-id entry
+    without mutating the project.
+    """
+    import numpy as np
+    from .frame_grade_preview import capture_grade_preview_snapshot
+
+    clip = next((c for c in project.clips if c.id == clip_id), None)
+    if clip is None:
+        raise OverlayRenderError('Selected clip is no longer on the timeline.')
+    clamped_frame = max(clip.start, min(clip.end - 1, int(timeline_frame)))
+    effects = [
+        override_effect if (override_effect is not None and e.id == override_effect.id) else e
+        for e in clip.effects
+    ]
+    filters = effect_filters(effects)
+    if not has_active_alpha_effect(effects):
+        raise OverlayRenderError('Enable a chroma key effect with similarity above 0 to inspect its alpha matte.')
+
+    snapshot = capture_grade_preview_snapshot(project, clip.id, clamped_frame, None, timeout)
+    height, width = snapshot.frame.shape[:2]
+    encoded = np.rint(np.clip(snapshot.frame, 0, 1) * np.float32(65535)).astype('<u2')
+    raw_in = encoded[..., [1, 2, 0]].transpose(2, 0, 1).tobytes()
+
+    vf = ','.join(['format=gbrp', *filters, 'format=rgba', 'alphaextract', 'format=gray'])
+    cmd = [
+        ffmpeg_binary(), '-hide_banner', '-v', 'error', '-nostdin',
+        '-f', 'rawvideo', '-pix_fmt', 'gbrp16le', '-s', f'{width}x{height}', '-r', '1',
+        '-i', 'pipe:0', '-vf', vf, '-frames:v', '1',
+        '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1',
+    ]
+    proc = subprocess.run(cmd, input=raw_in, capture_output=True, timeout=timeout)
+    if proc.returncode != 0 or len(proc.stdout) != width * height:
+        detail = proc.stderr.decode('utf-8', errors='replace').strip()
+        raise OverlayRenderError(f'Alpha matte render failed: {detail or proc.returncode}')
+
+    alpha = np.frombuffer(proc.stdout, dtype=np.uint8).reshape(height, width)
+    total = float(alpha.size) or 1.0
+    stats = {
+        'foreground_pct': float(np.count_nonzero(alpha >= 240)) * 100.0 / total,
+        'background_pct': float(np.count_nonzero(alpha <= 15)) * 100.0 / total,
+        'feather_pct': float(np.count_nonzero((alpha > 15) & (alpha < 240))) * 100.0 / total,
+        'frame': int(clamped_frame),
+    }
+    rgb = np.repeat(alpha[:, :, None], 3, axis=2)
+    qimg = QImage(rgb.data, width, height, width * 3, QImage.Format.Format_RGB888).copy()
+    return qimg, stats
 
 
 def render_overlay_segment(project, assets, target, timeout, cancel=None, progress=None, *, frame_window=None):

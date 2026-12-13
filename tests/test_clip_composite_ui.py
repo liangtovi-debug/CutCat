@@ -25,7 +25,8 @@ def test_staged_apply_reset_single_history_and_preview_invalidation(window):
     QTest.mouseClick(w.apply_composite_button, Qt.MouseButton.LeftButton)
     assert w.selected_clip().composite == ClipComposite(True, .375)
     assert w.revision == revision + 1 and len(w.editor._undo) == 1
-    assert w.preview_revision != w.revision and not w.play_button.isEnabled()
+    assert w.preview_revision != w.revision
+    assert w._monitor_play_kind() == 'local' and w.play_button.isEnabled()
     assert not w.apply_composite_button.isEnabled()
     after = deepcopy(w.project)
     w.apply_composite(); assert w.revision == revision + 1

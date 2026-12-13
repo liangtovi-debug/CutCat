@@ -1,5 +1,6 @@
 """Real offscreen screen bounds and input events, not native desktop proof."""
 import argparse
+from contextlib import chdir
 import json
 import os
 from pathlib import Path
@@ -7,10 +8,12 @@ import sys
 
 
 def run(output, scale, width, height):
+    output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     config = output / 'screen.json'
     config.write_text(json.dumps({'screens': [{'name': 'Help test', 'width': round(width * scale), 'height': round(height * scale)}]}))
-    os.environ['QT_QPA_PLATFORM'] = f'offscreen:configfile={config.resolve()}'
+    # Qt splits platform options at colons, including a Windows drive letter.
+    os.environ['QT_QPA_PLATFORM'] = 'offscreen:configfile=screen.json'
     os.environ['QT_SCALE_FACTOR'] = str(scale)
     os.environ['XDG_CACHE_HOME'] = str(output / 'cache')
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,7 +23,10 @@ def run(output, scale, width, height):
     from PySide6.QtWidgets import QApplication
     from lumen.i18n import set_locale
     from lumen.ui_help import HelpDialog, help_text
-    app = QApplication([])
+    with chdir(output):
+        app = QApplication([])
+    from scripts.qt_layout_font import prepare_layout_font
+    prepare_layout_font(app)
     records = []
     for locale in ('en', 'zh-CN'):
         set_locale(locale)

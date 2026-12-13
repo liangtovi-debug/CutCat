@@ -36,9 +36,9 @@ def choose_high_bit(dialog):
 def test_default_is_legacy_h264_but_selection_requires_accept(app, project, monkeypatch):
     calls = []
     original = export_ui.validate_export_profile
-    def validate(project, profile):
-        calls.append(profile)
-        return original(project, profile)
+    def validate(project, profile, *, output_size):
+        calls.append((profile, output_size))
+        return original(project, profile, output_size=output_size)
     monkeypatch.setattr(export_ui, 'validate_export_profile', validate)
     dialog = ExportProfileDialog(project)
     assert dialog.profile_choice.currentData() == 'h264_8bit'
@@ -49,7 +49,7 @@ def test_default_is_legacy_h264_but_selection_requires_accept(app, project, monk
     dialog.accept()
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert dialog.selected_profile == 'h264_8bit'
-    assert calls == ['h264_8bit'] and accepted == [True]
+    assert calls == [('h264_8bit', None)] and accepted == [True]
 
 
 def test_profiles_describe_actual_delivery_and_proxy(app, project):
@@ -228,10 +228,14 @@ def test_live_language_switch_preserves_selection_and_translates_error(app, proj
 
 
 def test_error_is_plain_text_and_unknown_diagnostics_preserved(app, project, monkeypatch):
-    def fail(*_):
+    def fail(project, profile, *, output_size):
+        assert profile == 'h264_8bit' and output_size == (720, 1280)
         raise ValueError('<b>private-source.mp4</b> cannot be exported')
     monkeypatch.setattr(export_ui, 'validate_export_profile', fail)
-    dialog = ExportProfileDialog(project)
+    dialog = ExportProfileDialog(project, include_resolution=True)
+    dialog.output_size_choice.setCurrentIndex(dialog.output_size_choice.findData('custom'))
+    dialog.custom_width.setText('720')
+    dialog.custom_height.setText('1280')
     dialog.accept()
     assert dialog.validation_notice.textFormat() == Qt.TextFormat.PlainText
     assert '<b>private-source.mp4</b>' in dialog.validation_notice.text()

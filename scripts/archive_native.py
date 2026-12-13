@@ -5,11 +5,19 @@ Run after the packaged runtime smoke test. No network or publishing operations.
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import sys
 import tarfile
+import tempfile
 import zipfile
+
+
+def check_mac_member(entry: tarfile.TarInfo) -> tarfile.TarInfo:
+    # BSD tar can interpret even an ordinary file with this prefix as metadata.
+    if any(part.startswith('._') for part in PurePosixPath(entry.name).parts):
+        raise ValueError(f'Mac archive cannot contain an AppleDouble-style member: {entry.name}')
+    return entry
 
 
 def archive_native(dist: Path, platform: str) -> Path:
@@ -20,12 +28,17 @@ def archive_native(dist: Path, platform: str) -> Path:
         if not executable.is_file() or not executable.stat().st_mode & 0o111:
             raise ValueError("macOS application executable is missing or not executable")
         target = dist / "LumenEdit-Draft-macOS.tar.gz"
-        with tarfile.open(target, "w:gz", dereference=False) as archive:
-            archive.add(source, arcname=source.name)
-        with tarfile.open(target) as archive:
-            entry = archive.getmember("LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft")
-            if not entry.mode & 0o111:
-                raise ValueError("Archive lost application executable permissions")
+        with tempfile.TemporaryDirectory(prefix='.native-archive-', dir=dist) as staging:
+            staged = Path(staging) / target.name
+            with tarfile.open(staged, "w:gz", dereference=False) as archive:
+                archive.add(source, arcname=source.name, filter=check_mac_member)
+            with tarfile.open(staged) as archive:
+                for entry in archive:
+                    check_mac_member(entry)
+                entry = archive.getmember("LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft")
+                if not entry.mode & 0o111:
+                    raise ValueError("Archive lost application executable permissions")
+            staged.replace(target)
     elif platform == "win32":
         source = dist / "LumenEdit-Draft"
         if not (source / "LumenEdit-Draft.exe").is_file():

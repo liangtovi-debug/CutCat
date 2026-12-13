@@ -35,7 +35,8 @@ def test_exact_sample_fields_hidden_handles_one_edit_undo_and_no_decoder(window,
     assert open_audio_gain(w) is d and not w.jobs
     add(d, 1, -12)
     assert w.selected_clip().audio_gain_keyframes == [Key(1, -12)]
-    assert len(w.editor._undo) == 1 and w.dirty and 'Build preview' in w.preview_label.text()
+    assert len(w.editor._undo) == 1 and w.dirty and w._monitor_play_kind() == 'local'
+    assert 'Build and play for the full timeline' in w.preview_label.text()
     assert '0.020833 ms' in d.milliseconds.text()
     add(d, 2**33 + 17, 3.125, 'hold')
     add(d, -111, -4)

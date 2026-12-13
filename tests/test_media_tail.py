@@ -28,6 +28,29 @@ def frames(path, rate=None):
               '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1')
 
 
+@pytest.mark.parametrize('clock', [{'duration_ts': '2669'}, {'duration': '2.669'},
+                                    {'tags': {'DURATION': '00:00:02.669000000'}}])
+def test_clean_exit_partial_decoder_output_does_not_prove_end_of_video(clock):
+    stream = dict(index=0, time_base='1/1000', start_pts=0, avg_frame_rate='30000/1001', **clock)
+    def run(args, *, stdout, **kwargs):
+        assert args[args.index('-threads') + 1] == '1'
+        frames = [dict(best_effort_timestamp=pts, duration=33) for pts in (400, 434)]
+        stdout.write(json.dumps({'frames': frames}).encode())
+        return SimpleNamespace(returncode=0, stderr=b'')
+    assert inspection._decoded_video_end('synthetic', stream, 0, 2.669, run_process=run) is None
+
+
+def test_short_picture_stream_keeps_decoded_end_when_audio_extends_container():
+    stream = dict(index=0, time_base='1/1000', start_pts=0, avg_frame_rate='25/1',
+                  tags={'DURATION': '00:00:00.080000000'})
+    def run(args, *, stdout, **kwargs):
+        assert '-read_intervals' not in args  # Probe the short picture from its start.
+        frames = [dict(best_effort_timestamp=pts, duration=40) for pts in (0, 40)]
+        stdout.write(json.dumps({'frames': frames}).encode())
+        return SimpleNamespace(returncode=0, stderr=b'')
+    assert inspection._decoded_video_end('synthetic', stream, 0, 30, run_process=run) == Fraction(2, 25)
+
+
 @pytest.mark.skipif(not ffmpeg_available(), reason='External FFmpeg required')
 @pytest.mark.parametrize('source_rate,project_rate', [
     ('30000/1001', '30000/1001'), ('24000/1001', '24000/1001'),

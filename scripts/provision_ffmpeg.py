@@ -35,16 +35,14 @@ WINDOWS_SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047
 # Published at https://www.gyan.dev/ffmpeg/builds/packages/
 # ffmpeg-9.0.2-essentials_build.zip.sha256; checked 2026-10-15.
 BREW_FORMULA = "ffmpeg@7"
-BREW_VERSION = "7.1.5"
-BREW_REVISION = 3
+BREW_VERSION = "7.1.6"
+BREW_REVISION = 0
 BREW_BOTTLES = {
-    "arm64_sonoma": "173d2c9d8793a78a0e19a6135fd8e3ca2cc13f7c9d915506a7f30373df6d86ae",
-    "arm64_sequoia": "406fff85c8de693aebb92cbcce3830d538dc912e63a65dd39e9c023f49823dc1",
-    "arm64_tahoe": "d749053ce58efb23f6aecf53cc923523561c3a32a1fb2e5ccd690b4b7fb8f240",
-    "arm64_golden_gate": "e8ce99d17ed208844f5315c6aaa44c3b32917fb2669a86af74d03bc72d49748c",
-    "sonoma": "4c4b49b30121f9cfe00ea53f3a503da382095f540077b5cd4e8d43190789124e",
+    "arm64_golden_gate": "0a265ad5f7b5401437e2b815a5b8e9a67c6d0d4b123b15bb39d71256671ea378",
+    "arm64_tahoe": "88ff4773065b2cd48429b8eb3cb3b1fd53a45b7e493fd60345c0d223e8466874",
+    "arm64_sequoia": "07e55eca027ca0d945c421c441b9416b2458328ae5fffc09200a849c6a77010d"
 }
-# https://formulae.brew.sh/api/formula/ffmpeg@7.json, checked 2026-10-15.
+# https://formulae.brew.sh/api/formula/ffmpeg@7.json, checked 2026-12-02.
 MACOS_RELEASES = {11: "big_sur", 12: "monterey", 13: "ventura", 14: "sonoma",
                   15: "sequoia", 26: "tahoe", 27: "golden_gate"}
 REQUIRED_FILTERS = frozenset({"drawtext", "zscale", "gblur", "vignette", "rubberband", "vidstabdetect", "vidstabtransform"})

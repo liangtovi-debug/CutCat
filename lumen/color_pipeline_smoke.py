@@ -12,7 +12,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import time
 
 import numpy as np
@@ -194,12 +194,8 @@ def _apple_log_checks(engine, root):
                             (height, width, 3)).copy()
     source = root / 'original-experimental-apple-log-rgb16.mkv'
     digest = _rgb16_source(source, np.repeat(image[None], count, axis=0), apple_log=True)
-    try:
-        probe(source)
-    except MediaError:
-        pass
-    else:
-        raise RuntimeError('Frozen color acceptance: Apple Log was silently autodetected')
+    ordinary = probe(source)
+    _require(ordinary.input_encoding == 'rec709', 'Apple Log was silently autodetected')
     media = probe(source, input_encoding='apple_log_bt2020')
     project = Project(width=width, height=height, fps_num=24, media=[media], clips=[
         Clip('explicit-log', media.id, 0, 0, 0, count, grade=Grade(input_encoding='apple_log_bt2020'))])

@@ -86,9 +86,16 @@ def test_caption_guarded_and_default_paths_keep_identical_filter_bytes(tmp_path,
     guarded = captions.caption_filters(p, guarded_dir, check=lambda: calls.append(1))
     # Separate empty caches force both paths to parse, prepare and save their
     # own selected font; reuse could hide a guarded-font preparation failure.
-    normalized = [value.replace(str(guarded_dir), str(default_dir)) for value in guarded]
+    # FFmpeg paths include quoting and escaping (including Windows drive
+    # colons); map complete arguments, not native directory substrings.
+    files = {path.name: path.read_bytes() for path in default_dir.iterdir()}
+    assert files == {path.name: path.read_bytes() for path in guarded_dir.iterdir()}
+    normalized = guarded
+    for name in files:
+        other = captions._filter_path(guarded_dir / name)
+        expected = captions._filter_path(default_dir / name)
+        normalized = [value.replace(other, expected) for value in normalized]
     assert calls and default == normalized
-    assert [path.name for path in default_dir.iterdir()] == [path.name for path in guarded_dir.iterdir()]
     assert captions.font_identity(p.caption_style) == captions.font_identity(p.caption_style, check=lambda: None)
 
 

@@ -18,8 +18,9 @@ def log_stream(**changes):
 @pytest.mark.parametrize('range_tag', ['pc', 'tv'])
 def test_explicit_yuv_profile_without_default_relaxation(pixel_format, range_tag):
     stream = log_stream(pix_fmt=pixel_format, color_range=range_tag)
-    with pytest.raises(ValueError):
-        source_color_from_stream(stream)
+    # Ordinary import accepts BT.2020 as universal wide-gamut SDR (never auto-guesses Apple Log).
+    ordinary = source_color_from_stream(stream)
+    assert ordinary.input_encoding == 'rec709' and ordinary.primaries_zscale == '2020'
     source = source_color_from_stream(stream, APPLE_LOG_ENCODING)
     assert source.matrix == '2020_ncl'
     assert source.range == ('full' if range_tag == 'pc' else 'limited')

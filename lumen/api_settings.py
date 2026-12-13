@@ -1,4 +1,4 @@
-"""Memory-only API configuration. No transport, persistence, or model execution.
+"""Memory-only API configuration. No persistence or model execution.
 
 A valid configuration describes intent, not a working connection. Never attach
 this object to a Project or serialize it. The app's offline provider is separate.
@@ -26,6 +26,8 @@ class ApiSettingsSession:
     base_url: str = ''
     model: str = ''
     api_key: str = field(default='', repr=False)
+
+    protocol: str = 'auto'
 
     def __repr__(self) -> str:
         return '<ApiSettingsSession connection=unverified secret=redacted>'
@@ -92,17 +94,30 @@ def normalize_base_url(value: str) -> str:
     return urlunsplit(('https', authority, path, '', ''))
 
 
+def provider_origin(value: str) -> str | None:
+    """Canonical HTTPS authority; a path edit does not move a credential."""
+    try:
+        parsed = urlsplit(value)
+        return normalize_base_url(urlunsplit((parsed.scheme, parsed.netloc, '', '', '')))
+    except (ValueError, UnicodeError):
+        return None
+
+
 def validate_provider(provider_name: str, base_url: str, api_key: str) -> tuple[str, str, str]:
     name = _text(provider_name, 'provider_name', 120)
     url = normalize_base_url(base_url)
     # The key is optional for configuration preparation. Preserve exact bytes,
     # rather than silently changing a credential with .strip().
     key = _text(api_key, 'api_key', 8192, spaces=False, trim=False)
+    if key and key in url:
+        _invalid('base_url', 'base_url_secret')
     return name, url, key
 
 
 def validated_session(provider_name: str, base_url: str, model: str,
-                      api_key: str = '') -> ApiSettingsSession:
+                      api_key: str = '', protocol: str = 'auto') -> ApiSettingsSession:
     name, url, key = validate_provider(provider_name, base_url, api_key)
     model = _text(model, 'model', 256, required=True, spaces=False)
-    return ApiSettingsSession(name, url, model, key)
+    if protocol not in ('auto', 'openai', 'anthropic', 'gemini'):
+        _invalid('base_url', 'base_url_invalid')
+    return ApiSettingsSession(name, url, model, key, protocol)

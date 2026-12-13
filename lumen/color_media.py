@@ -3,7 +3,7 @@
 Only this codec boundary quantizes/clamps. Arithmetic inside apply_grade stays float.
 """
 from __future__ import annotations
-import subprocess
+from . import media_process as subprocess
 import json
 import re
 import hashlib
@@ -14,16 +14,22 @@ import threading
 import time
 import numpy as np
 from . import color
-from .media import ffmpeg_binary, ffprobe_binary
-from .color_source import source_color_from_stream
+from .media import (
+    APPLE_CUSTOM_GAMMA_TAG, apple_log_stream_with_range, ffmpeg_binary, ffprobe_binary,
+)
+from .color_source import APPLE_LOG_ENCODING, source_color_from_stream
 
 
 def read_source_color(source, timeout, error_type, input_encoding="rec709", *, run_process=None):
     """Re-read and validate actual source metadata, including cached renders."""
+    entries = 'stream=pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data'
+    if input_encoding == APPLE_LOG_ENCODING:
+        # Include only the relevant MOV tag; ordinary SDR probes are unchanged.
+        entries += f':stream=codec_name,codec_tag_string:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
     try:
         result = (run_process or subprocess.run)([
             ffprobe_binary(), '-v', 'error', '-select_streams', 'V:0',
-            '-show_entries', 'stream=pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data',
+            '-show_entries', entries,
             '-of', 'json', '-protocol_whitelist', 'file,pipe', str(source)],
             capture_output=True, text=True, timeout=min(timeout, 30))
     except subprocess.TimeoutExpired as exc:
@@ -34,19 +40,52 @@ def read_source_color(source, timeout, error_type, input_encoding="rec709", *, r
         data = json.loads(result.stdout)
         if not isinstance(data, dict) or not isinstance(data.get('streams'), list) or len(data['streams']) != 1:
             raise ValueError('Expected one video stream')
-        return (source_color_from_stream(data['streams'][0], input_encoding=input_encoding)
-                if input_encoding == 'apple_log_bt2020' else source_color_from_stream(data['streams'][0]))
+        if input_encoding == APPLE_LOG_ENCODING:
+            stream = data['streams'][0]
+            if not isinstance(stream, dict):
+                raise ValueError('Malformed video color metadata')
+            stream = apple_log_stream_with_range(source, stream, data.get('format'), 'V:0',
+                                                 timeout=timeout, run_process=run_process)
+            return source_color_from_stream(stream, input_encoding=input_encoding)
+        return source_color_from_stream(data['streams'][0])
     except (ValueError, TypeError, KeyError, IndexError) as exc:
         raise error_type(f'Cannot interpret source color metadata: {exc}') from exc
 
 
 def source_rgb_filters(source, timeout, error_type, source_color=None):
-    """Use declared YUV matrix/range; transfer normalization is owned float math."""
+    """Normalize SDR, HDR (HLG/PQ) and Wide-Gamut (BT.2020/P3) inputs to Rec.709 RGB16."""
     info = source_color or read_source_color(source, timeout, error_type)
+    if info.needs_tonemap:
+        # DaVinci-style HDR (HLG / PQ / Dolby Vision) -> Linear -> Hable tone-map -> Rec.709 RGB16
+        p = info.primaries_zscale
+        return [
+            f'zscale=t=linear:npl=100:pin={p}:tin={info.transfer_zscale}:min={info.matrix}:rin={info.range}:p={p}:m=gbr:r=full',
+            'format=gbrpf32le',
+            'tonemap=tonemap=hable:desat=0.0',
+            f'zscale=pin={p}:tin=linear:min=gbr:rin=full:p=709:t=709:m=gbr:r=full',
+            'format=rgb48le',
+        ]
+    if info.primaries_zscale != '709' or info.transfer_zscale != '709':
+        # Wide-gamut SDR (BT.2020 / Display P3 / DCI-P3 / BT.601 primaries) -> Rec.709 RGB16
+        return [
+            f'zscale=pin={info.primaries_zscale}:tin={info.transfer_zscale}:min={info.matrix}:rin={info.range}:p=709:t=709:m=gbr:r=full',
+            'format=gbrp16le',
+            'format=rgb48le',
+        ]
     if info.is_rgb:
+        if info.range == 'limited':
+            return ['zscale=matrixin=gbr:matrix=gbr:rangein=limited:range=full', 'format=rgb48le']
         return ['format=rgb48le']
     return [f'zscale=matrixin={info.matrix}:matrix=gbr:rangein={info.range}:range=full',
             'format=gbrp16le', 'format=rgb48le']
+
+
+def fitted_picture_filters(width, height):
+    """Fit the decoder's display-oriented source to the canvas before padding."""
+    return ['scale=w=iw*sar:h=ih:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
+            'format=rgb48le', 'setsar=1',
+            f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
+            'format=rgb48le']
 
 
 def decoder_identity(cancel, error_type, cancelled_type):
@@ -153,7 +192,8 @@ def normalized_restoration(settings, active_size, width, height, cancel, cancell
 def grade_segment(source, target, grade, width, height, trim_filters, rate,
                   timeout, cancel, error_type, cancelled_type, sample_indices=None,
                   decode_size=None, pre_grade_transform=None, normalized_transform=None,
-                  preserve_decoded_frames=False, output_frame_offset=0):
+                  preserve_decoded_frames=False, output_frame_offset=0, bounded_preview=False,
+                  input_seek_seconds=None, input_duration_seconds=None):
     """Preserve compiler frame selection, grading one RGB48 frame at a time."""
     processes = []
     finished = threading.Event()
@@ -192,8 +232,18 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
     with tempfile.TemporaryFile() as decode_log, tempfile.TemporaryFile() as encode_log:
         watcher = None
         try:
+            # Bounded playback still decodes from source origin to preserve the
+            # original frame grid. Cap decoder parallelism without touching the
+            # grade, FFV1 bridge, export, or strict transition decode path.
+            decode_threads = '4' if (bounded_preview or input_seek_seconds) else '1'
+            seek_args = []
+            if input_seek_seconds is not None and input_seek_seconds > 0:
+                seek_args += ['-ss', format(float(input_seek_seconds), '.12g')]
+            if input_duration_seconds is not None and input_duration_seconds > 0:
+                seek_args += ['-t', format(float(input_duration_seconds), '.12g')]
             decoder = subprocess.Popen([
-                ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'file,pipe', '-i', str(source),
+                ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', decode_threads,
+                '-protocol_whitelist', 'file,pipe', *seek_args, '-i', str(source),
                 '-map', '0:V:0', '-an', '-vf', ','.join(trim_filters + ['format=rgb48le']),
                 '-threads', '1', *(['-fps_mode', 'passthrough'] if preserve_decoded_frames else []),
                 '-f', 'rawvideo', '-pix_fmt', 'rgb48le', 'pipe:1'],

@@ -12,7 +12,7 @@ import json
 import os
 import shutil
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time

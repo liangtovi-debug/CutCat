@@ -73,7 +73,8 @@ def test_apply_is_one_explicit_edit_invalidates_preview_and_undoes(window):
     w.apply_restoration_button.click()
     assert w.selected_clip().restoration == RestorationSettings(True, .25, .4, .15)
     assert w.revision == revision + 1 and w.preview_revision != w.revision
-    assert len(w.editor._undo) == 1 and not w.play_button.isEnabled()
+    assert len(w.editor._undo) == 1
+    assert w.play_button.isEnabled() and w._monitor_play_kind() == 'local'
     assert not w.apply_restoration_button.isEnabled()
     after = deepcopy(w.project)
     w.apply_restoration(); assert w.revision == revision + 1
@@ -292,5 +293,56 @@ def test_preview_comparison_bypasses_restoration_only_in_snapshot(
     assert c.stabilization == original.stabilization and c.effects == original.effects
     assert w.project == before and w.revision == revision and w.editor._undo == undo
     set_locale('zh-CN')
-    assert '关闭修复与调色' in w.preview_mode_choice.itemText(1)
+    assert w.preview_mode_choice.itemText(1) == '校正前'
+    assert '跳过画质修复、所有片段的调色和 LUT' in w.preview_mode_choice.toolTip()
     assert '画面稳定' in w.preview_mode_choice.toolTip()
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh-CN'])
+@pytest.mark.parametrize('width', [1000, 1440])
+def test_simple_can_jump_to_restoration_without_resetting_its_draft(window, app, locale, width):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    w = window
+    w.set_ui_language(locale, persist=False)
+    w.set_workspace_mode('simple', persist=False)
+    stage(w)
+    recipe = deepcopy(w._restoration_draft)
+    before, revision = deepcopy(w.project), w.revision
+    w.inspector_tabs.setCurrentIndex(1)
+    w.resize(width, 768)
+    w.show()
+    button = w.restoration_shortcut
+    assert button.isEnabled()
+    assert button.text() == ('Quality restoration' if locale == 'en' else '画质修复')
+
+    def hittable():
+        p = button.mapTo(w.inspector.viewport(), button.rect().center())
+        return (button.isVisible() and w.inspector.viewport().rect().contains(p)
+                and w.childAt(button.mapTo(w, button.rect().center())) is button)
+
+    for _ in range(40):
+        app.processEvents()
+        if hittable():
+            break
+        QTest.qWait(5)
+    assert hittable(), (w.width(), w.main_split.sizes(), w.inspector.geometry(),
+                        button.mapTo(w, button.rect().center()))
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    for _ in range(20):
+        app.processEvents()
+    assert w.inspector_tabs.currentIndex() == 0
+    control = w.restoration_enabled
+    assert w.inspector.viewport().rect().contains(
+        control.mapTo(w.inspector.viewport(), control.rect().center()))
+    assert w._restoration_draft == recipe
+    assert w.project == before and w.revision == revision and not w.editor.can_undo
+    assert not w.jobs
+
+    w.set_workspace_mode('professional', persist=False)
+    assert not button.isVisible()
+    w.set_workspace_mode('simple', persist=False)
+    assert button.isVisible() and w._restoration_draft == recipe
+    w.select_clip('')
+    assert not button.isVisible()

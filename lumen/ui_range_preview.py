@@ -13,7 +13,7 @@ from fractions import Fraction
 import threading
 import time
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout
 
@@ -91,7 +91,7 @@ def _range_token(project, start, end):
     if len(active) > 32 or len(overlays) > 4096 or len(captions) > 4096:
         return ('excessive_range_records', len(active), len(overlays), len(captions))
     media_ids = {clip.media_id for clip in active}
-    scalar_blur = any(clip.track < 2 and (clip.motion_keyframes or not clip.composite.is_legacy())
+    scalar_blur = any(project.is_video_track(clip.track) and (clip.motion_keyframes or not clip.composite.is_legacy())
         and any(e.enabled and e.kind == 'blur' and e.amount > 0 for e in clip.effects)
         for clip in project.clips)
     return (project.width, project.height, project.fps_num, project.fps_den,
@@ -105,9 +105,9 @@ def _range_token(project, start, end):
 
 
 class RangePreviewDialog(QDialog):
-    def __init__(self, window, *, selected=False):
+    def __init__(self, window, *, selected=False, quick=False):
         super().__init__(window)
-        self.selected = selected
+        self.selected, self.quick = selected, quick
         self._autoplay_generation = None
         self.window = window
         self.snapshot = None
@@ -127,15 +127,15 @@ class RangePreviewDialog(QDialog):
         self.player = None
         self.sink = None
         self.state = 'idle'
-        self.setWindowTitle(tr('Build and loop selection') if selected else tr('Preview around playhead'))
+        self.setWindowTitle(tr('Quick cut preview' if quick else 'Build and loop selection' if selected else 'Preview around playhead'))
         self.setModal(False)
         self.resize(760, 620)
         outer = QVBoxLayout(self)
-        self.stage = self._label(tr('Rendered range · Rec.709 SDR · 48 kHz stereo mix'))
+        self.stage = self._label(tr('Quick cut proxy · not the final timeline render' if quick else 'Rendered range · Rec.709 SDR · 48 kHz stereo mix'))
         outer.addWidget(self.stage)
         self.canvas = GradePreviewCanvas(self)
         self.canvas.setMinimumSize(0, 64)
-        self.canvas.setAccessibleName(tr('Rendered range preview · display only'))
+        self.canvas.setAccessibleName(tr('Quick cut preview' if quick else 'Rendered range preview · display only'))
         outer.addWidget(self.canvas, 4)
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
@@ -160,7 +160,7 @@ class RangePreviewDialog(QDialog):
         settings.addWidget(label, 1)
         settings.addWidget(self.radius)
         layout.addLayout(settings)
-        if selected:
+        if selected or quick:
             label.hide()
             self.radius.hide()
         self.selection_label = self._label('')
@@ -169,7 +169,7 @@ class RangePreviewDialog(QDialog):
         self.loop_checkbox = QCheckBox(tr('Loop range'))
         self.loop_checkbox.setToolTip(tr('Each loop rechecks dependencies before restarting. A short gap may occur.'))
         layout.addWidget(self.loop_checkbox)
-        self.limitations = self._label(tr('Up to 10 seconds, rendered at the original SDR canvas. Not realtime editing, HDR, or native-output validation. Unsupported combinations require the full timeline preview.'))
+        self.limitations = self._label(tr('Plays up to 8 seconds across plain cuts. Stops at gaps; effects, captions and mixes need a rendered preview.' if quick else 'Up to 10 seconds, rendered at the original SDR canvas. Not realtime editing, HDR, or native-output validation. Unsupported combinations require the full timeline preview.'))
         layout.addWidget(self.limitations)
         self.freshness = self._label(tr('Source checks run in the background. This session preview does not replace full playback, scopes, reference stills or Undo history.'))
         layout.addWidget(self.freshness)
@@ -207,8 +207,10 @@ class RangePreviewDialog(QDialog):
         self.timer.timeout.connect(self.check_current)
         self._bind_main_player()
         self.window.sound_audition.changed.connect(self._other_audition_changed)
+        self._tts_playback_connection = None
         if hasattr(self.window, 'tts_preview_player'):
-            self.window.tts_preview_player.playbackStateChanged.connect(self._main_playback_changed)
+            self._tts_playback_connection = self.window.tts_preview_player.playbackStateChanged.connect(
+                self._main_playback_changed)
         self._observed_context = self._context()
         self.timer.start()
         if getattr(window, '_range_preview_cleanup_failure', None):
@@ -232,6 +234,9 @@ class RangePreviewDialog(QDialog):
 
     def _bounds(self):
         project = self.window.project
+        if self.quick:
+            from .source_playback import quick_bounds
+            return quick_bounds(project, self.window.timeline.playhead)
         if self.selected:
             from .ui_preview_selection import selection
             start, end = selection(self.window)
@@ -296,7 +301,8 @@ class RangePreviewDialog(QDialog):
             if error:
                 self.selection_label.setText(selection_text(self.window) + '\n' + error)
         busy = bool(self._other_jobs())
-        self.build_button.setEnabled(active and not busy and self.window.project.duration_frames > 0
+        self.build_button.setEnabled(active and not busy and (not self.quick or self._bounds() != (0, 0))
+                                    and self.window.project.duration_frames > 0
                                     and not getattr(self.window, '_range_preview_cleanup_failure', None))
         self.play_button.setEnabled(active and not busy and self.current())
         text = tr('Pause') if self._play_intent else tr('Play')
@@ -333,6 +339,12 @@ class RangePreviewDialog(QDialog):
         self.metadata.setText(tr('No verified range preview.'))
         self.position_label.setText(tr('Range position · not playing'))
 
+    def request_quick_play(self):
+        if self.current():
+            self.toggle_play()
+        elif self.context != self._context() or (self.job is None and self._pending is None):
+            self.build_range(autoplay=True)
+
     def build_range(self, *_, autoplay=False):
         if self._closed_flag or self.window.closing or not self.isVisible() or self._other_jobs():
             return
@@ -347,6 +359,7 @@ class RangePreviewDialog(QDialog):
         if cleanup_error:
             self.status.setText(cleanup_error)
             return
+        self.window.quick_monitor.stop()
         self.window.player.pause()
         self.window.sound_audition.stop()
         if hasattr(self.window, 'close_tts_preview'):
@@ -414,11 +427,17 @@ class RangePreviewDialog(QDialog):
                             else tr('Checking range dependencies in the background…'))
         project = self.window.project
         owner = self._owned
+        quick = self.quick
         def operation(cancel, progress):
             try:
                 detached = copy.deepcopy(project)
                 if cancel.is_set():
                     return None, None
+                if quick:
+                    from .source_playback import capture_source_playback, verify_source_playback
+                    if kind == 'render':
+                        return owner.add(capture_source_playback(detached, context[8], context[9], cancel=cancel)), None
+                    return verify_source_playback(candidate, detached, cancel=cancel), None
                 if kind == 'render':
                     value = owner.add(capture_range_preview(detached, context[8], context[9], cancel=cancel, timeout=120))
                     return value, None
@@ -472,9 +491,12 @@ class RangePreviewDialog(QDialog):
             self.snapshot = candidate
             self.state = 'ready'
             self._next_verify = time.monotonic() + 1
-            self.metadata.setText(tr('Timeline frames [{start}, {end}) · rendered range only', start=context[8], end=context[9]))
+            if not self.quick:
+                self.metadata.setText(tr('Timeline frames [{start}, {end}) · rendered range only', start=context[8], end=context[9]))
+            else:
+                self.metadata.setText(tr('Quick cut proxy · not the final timeline render'))
             self.position_label.setText(tr('Range position · timeline frame {frame}', frame=context[8]))
-            self.status.setText(tr('Verified range ready. Press Play to hear the final mix.'))
+            self.status.setText(tr('Ready to play the cut preview.' if self.quick else 'Verified range ready. Press Play to hear the final mix.'))
             if self._autoplay_generation == generation:
                 self._autoplay_generation = None
                 QTimer.singleShot(0, lambda: self._play_built_selection(generation))
@@ -571,9 +593,11 @@ class RangePreviewDialog(QDialog):
                     play_generation = self._play_generation
                     QTimer.singleShot(0, lambda: self._ended()
                         if current() and play_generation == self._play_generation else None)
-            def error(*_):
+            def error(code=None, *_):
                 if current():
-                    self._playback_error(player.errorString())
+                    rebuild = code is not None and code in (QMediaPlayer.Error.ResourceError,
+                                                            QMediaPlayer.Error.FormatError)
+                    self._playback_error(player.errorString(), rebuild=rebuild)
             sink.videoFrameChanged.connect(pixels)
             player.mediaStatusChanged.connect(status)
             player.errorOccurred.connect(error)
@@ -595,7 +619,7 @@ class RangePreviewDialog(QDialog):
         player.play()
         if not activation_current():
             return
-        self.status.setText(tr('Playing rendered range · SDR · final audio mix'))
+        self.status.setText(tr('Playing the cut preview' if self.quick else 'Playing rendered range · SDR · final audio mix'))
         self._update_buttons()
 
     def _position_changed(self, milliseconds):
@@ -622,7 +646,16 @@ class RangePreviewDialog(QDialog):
         self._pending = ('verify', self._generation, self.context, self.snapshot, ('loop', self._play_generation))
         self._start_pending()
 
-    def _playback_error(self, message):
+    def _playback_error(self, message, *, rebuild=False):
+        if rebuild:
+            # Matching identities do not prove that the preview can be
+            # opened. Retire the snapshot and any in-flight recheck.
+            self.invalidate()
+            self.state = 'unsupported'
+            self.status.setText(tr('Range playback unavailable · {error} Build the range again.',
+                                   error=tr_error(message)))
+            self._update_buttons()
+            return
         self._stop_player()
         self.state = 'ready' if self.snapshot is not None else 'unsupported'
         self.status.setText(tr('Range playback unavailable · {error}', error=tr_error(message)))
@@ -706,10 +739,13 @@ class RangePreviewDialog(QDialog):
             self.job.cancel.set()
         try:
             self.window.sound_audition.changed.disconnect(self._other_audition_changed)
-            if hasattr(self.window, 'tts_preview_player'):
-                self.window.tts_preview_player.playbackStateChanged.disconnect(self._main_playback_changed)
         except (RuntimeError, TypeError):
             pass
+        # Remove exactly the connection made by this dialog without asking
+        # the Python binding to resolve a bound callback during native teardown.
+        connection, self._tts_playback_connection = self._tts_playback_connection, None
+        if connection is not None:
+            QObject.disconnect(connection)
         self._clear()
         self._update_buttons()
         if self.job is None:
@@ -718,17 +754,18 @@ class RangePreviewDialog(QDialog):
             self._start_pending()
 
 
-def open_range_preview(window, *, selected=False):
+def open_range_preview(window, *, selected=False, quick=False):
     if window.closing:
         return None
     existing = getattr(window, 'range_preview_dialog', None)
-    if existing is not None and existing.isVisible() and existing.selected == selected:
+    if (existing is not None and existing.isVisible() and existing.selected == selected
+            and existing.quick == quick):
         existing.raise_()
         existing.activateWindow()
         return existing
     if existing is not None:
         existing.reject()
-    dialog = RangePreviewDialog(window, selected=selected)
+    dialog = RangePreviewDialog(window, selected=selected, quick=quick)
     window.range_preview_dialog = dialog
     dialog.show()
     return dialog

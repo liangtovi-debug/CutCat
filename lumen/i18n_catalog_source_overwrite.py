@@ -202,6 +202,7 @@ ZH_CN.update({
 })
 
 ERROR_ZH_CN.update({'Source insert participation would change relative audio synchronization at this sample-grid phase; choose another insertion length or project frame': '在此采样网格相位使用所选插入参与项会改变音频的相对同步，请选择其他插入长度或工程帧',
+ 'Unknown insert participating track': '未知的插入参与轨道',
  'Source insert participating tracks must be a nonempty tuple': '源插入的参与轨道必须是非空元组',
  'Source insert participating tracks must be unique and include the destination': '源插入的参与轨道不能重复，且须包含目标轨道',
  'Source insert follower clip {clip_id} spans the insertion point; leave its track fixed or choose another point': '源插入跟随片段 '

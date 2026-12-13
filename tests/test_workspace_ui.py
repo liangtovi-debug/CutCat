@@ -77,7 +77,8 @@ def test_fresh_simple_default_exposes_core_workflows(mode_window, app):
     assert window.color_tabs.isTabVisible(0)
     assert not window.color_tabs.isTabVisible(1)
     assert not window.color_tabs.isTabVisible(2)
-    assert not window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.clip_effects_panel))
+    assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.beauty_panel))
+    assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.clip_effects_panel))
     assert window.scopes.isHidden() and window.lut_controls.isHidden()
     assert window.input_color_group.isHidden()
     assert not window.input_color_status.isHidden()
@@ -85,7 +86,7 @@ def test_fresh_simple_default_exposes_core_workflows(mode_window, app):
     assert window.color_details_toggle.isHidden() and window.color_details.isHidden()
     assert window.reset_color_button.text() == 'Reset basic color'
     assert [window.side_tabs.tabText(i) for i in range(window.side_tabs.count())] == [
-        'Clip', 'Captions', 'Effects', 'Stickers', 'Local AI', 'Sounds',
+        'Picture', 'Captions', 'Audio', 'Beauty', 'Effects', 'Stickers', 'Sounds', 'Local AI',
     ]
     window.side_tabs.setCurrentIndex(1); app.processEvents()
     assert not window.caption_text.isHidden()
@@ -105,6 +106,7 @@ def test_one_click_professional_exposes_only_implemented_controls(mode_window, a
     assert window.workspace_mode == 'professional'
     assert state(window) == before
     assert window.color_tabs.isTabVisible(1) and window.color_tabs.isTabVisible(2)
+    assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.beauty_panel))
     assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.clip_effects_panel))
     assert window.scopes.isVisible()
     assert not window.input_color_group.isHidden()
@@ -140,7 +142,7 @@ def test_repeated_switches_preserve_project_history_cache_and_staged_values(mode
         app.processEvents()
         assert window.color_details.isHidden() and window.keyframe_panel.isHidden()
         assert window.color_tabs.currentIndex() == 0
-        assert window.side_tabs.currentWidget() is window.stickers_panel
+        assert window.side_tabs.currentWidget() is window.clip_effects_panel
         assert 'Still used in After preview and export' in window.advanced_settings_notice.text()
         assert '1 enabled clip effect' in window.advanced_settings_notice.text()
         assert '1 disabled clip effect' in window.advanced_settings_notice.text()
@@ -260,22 +262,18 @@ def test_switch_while_preview_runs_neither_cancels_nor_changes_snapshot(mode_win
     assert window.loaded_preview_mode == 'graded'
 
 
-def test_hidden_effect_selection_cannot_be_deleted_by_global_shortcut(mode_window, tmp_path, monkeypatch):
+def test_hidden_keyframe_table_cannot_be_deleted_by_global_shortcut(mode_window, tmp_path, monkeypatch):
     window = mode_window
     add_advanced_settings(window, tmp_path)
     window.set_workspace_mode('professional')
-    window.select_clip_effect('soften')
-    assert window.active_selection_type == 'effect'
+    window.keyframe_toggle.setChecked(True)
     window.set_workspace_mode('simple')
     before = state(window)
+    # Protect stale focus from the hidden sticker keyframe table in Simple mode.
+    monkeypatch.setattr(QApplication, 'focusWidget', lambda: window.overlay_keyframes)
     window.delete_active_selection()
     assert state(window) == before
     assert 'Professional' in window.statusBar().currentMessage()
-    # Also protect stale focus from a hidden advanced table/list.
-    for hidden_focus in (window.effect_list, window.overlay_keyframes):
-        monkeypatch.setattr(QApplication, 'focusWidget', lambda: hidden_focus)
-        window.delete_active_selection()
-        assert state(window) == before
 
 
 def test_stored_bypassed_settings_are_not_reported_as_active(mode_window, tmp_path):

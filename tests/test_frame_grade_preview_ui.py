@@ -67,8 +67,14 @@ def loaded(window):
     return dialog
 
 
-def test_explicit_modeless_grade_stage_and_full_precision_display_only(window, app):
+@pytest.mark.parametrize('extra_track', [False, True], ids=['base-video-track', 'added-video-track'])
+def test_explicit_modeless_grade_stage_and_full_precision_display_only(window, app, extra_track):
     w = window
+    if extra_track:
+        picture = w.selected_clip()
+        w.editor.move_clip(picture.id, picture.start, w.editor.add_video_track())
+        w.editor = Editor(w.project)  # Match a freshly opened V3 project with no edit history.
+        w.refresh(); w.select_clip(picture.id)
     before = deepcopy(w.project); revision = w.revision
     d = w.open_frame_grade_preview()
     assert not d.isModal() and w.open_frame_grade_preview() is d

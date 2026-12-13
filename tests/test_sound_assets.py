@@ -21,13 +21,13 @@ def test_catalog_schema_and_original_provenance():
     assert set(CATALOG) == {'version', 'sounds'}
     assert type(CATALOG['version']) is int and CATALOG['version'] == 1
     sounds = CATALOG['sounds']
-    assert len(sounds) == 24
+    assert len(sounds) == 40
     assert Counter(item['category'] for item in sounds) == {
-        'ui': 5, 'transitions': 5, 'impacts': 5, 'notifications': 5, 'atmosphere': 4,
+        'ui': 7, 'transitions': 9, 'impacts': 9, 'notifications': 7, 'foley': 2, 'atmosphere': 6,
     }
-    assert len({item['id'] for item in sounds}) == 24
-    assert len({item['file'] for item in sounds}) == 24
-    assert len({item['sha256'] for item in sounds}) == 24
+    assert len({item['id'] for item in sounds}) == 40
+    assert len({item['file'] for item in sounds}) == 40
+    assert len({item['sha256'] for item in sounds}) == 40
     assert {item['file'] for item in sounds} <= {path.name for path in ASSETS.glob('*.wav')}
     for item in sounds:
         assert set(item) == {
@@ -86,7 +86,7 @@ def test_decoded_sound_is_valid_safe_non_silent_and_matches_catalog(item):
 
 def test_regeneration_is_byte_identical_and_has_no_extra_outputs(tmp_path):
     paths = generate(tmp_path)
-    assert len(paths) == 25
+    assert len(paths) == 41
     assert {path.name for path in paths} == {item['file'] for item in CATALOG['sounds']} | {'catalog.json'}
     for path in paths:
         assert path.read_bytes() == (ASSETS / path.name).read_bytes(), path.name

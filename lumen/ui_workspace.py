@@ -7,7 +7,7 @@ preference, independently of project files and undo history.
 from __future__ import annotations
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout
 from .i18n_widgets import QLabel, QPushButton, QWidget
 from .i18n import tr
 
@@ -20,8 +20,10 @@ BASIC_GRADE_FIELDS = (
     'shadows', 'highlights',
 )
 ADVANCED_GRADE_FIELDS = (
-    'exposure', 'lift', 'gamma', 'gain', 'master_curve', 'red_curve',
-    'green_curve', 'blue_curve', 'hue_hue_curve', 'hue_sat_curve', 'qualifier', 'lut_path',
+    'exposure', 'lift', 'gamma', 'gain', 'offset',
+    'log_shadows', 'log_midtones', 'log_highlights', 'color_boost', 'midtone_detail',
+    'master_curve', 'red_curve', 'green_curve', 'blue_curve',
+    'hue_hue_curve', 'hue_sat_curve', 'qualifier', 'lut_path',
 )
 
 
@@ -35,7 +37,7 @@ def hidden_settings_summary(project):
         source = media.get(clip.media_id)
         # An audio/music clip can retain old color data, but the picture
         # renderer never applies it. Do not claim those settings are active.
-        if not source or not source.has_video or clip.track >= 2:
+        if not source or not source.has_video or project.is_audio_track(clip.track):
             continue
         advanced = any(getattr(clip.grade, key) != getattr(default, key)
                        for key in ADVANCED_GRADE_FIELDS)
@@ -88,15 +90,15 @@ class WorkspaceModeMixin:
         self.workspace_settings = settings if settings is not None else QSettings('Lumen Edit', 'Workspace')
         saved = self.workspace_settings.value('mode', 'simple')
         self.workspace_mode = saved if saved in WORKSPACE_MODES else 'simple'
-        self._professional_color_tab = 0
+        self._professional_color_tab = 1
         self._professional_effects_panel_selected = False
 
     def build_workspace_switch(self):
-        control = QWidget()
+        control = QFrame()
+        control.setObjectName('workspaceSwitch')
         layout = QHBoxLayout(control)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
-        layout.addWidget(QLabel(tr('Workspace')))
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(2)
         self.workspace_buttons = {}
         self.workspace_button_group = QButtonGroup(control)
         self.workspace_button_group.setExclusive(True)
@@ -107,6 +109,7 @@ class WorkspaceModeMixin:
         for mode in WORKSPACE_MODES:
             button = QPushButton(tr('Simple') if mode == 'simple' else tr('Professional'))
             button.setObjectName('workspaceMode')
+            button.setProperty('compactTopBar', True)
             button.setCheckable(True)
             button.setAccessibleName(tr('Simple workspace') if mode == 'simple' else tr('Professional workspace'))
             button.setToolTip(tr('{hint} Switching never changes the project or export.', hint=hints[mode]))
@@ -119,15 +122,18 @@ class WorkspaceModeMixin:
     def build_workspace_notice(self):
         panel = QWidget()
         layout = QHBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(6, 0, 6, 0)
         self.workspace_note = QLabel()
         self.workspace_note.setWordWrap(True)
-        self.workspace_note.setStyleSheet('color: #aabcca; font-size: 9pt;')
+        self.workspace_note.setStyleSheet('color: #6f6b8a; font-size: 8pt; padding: 0;')
+        self.workspace_note.hide()
         layout.addWidget(self.workspace_note, 1, Qt.AlignmentFlag.AlignTop)
         self.advanced_settings_notice = QLabel()
         self.advanced_settings_notice.setWordWrap(True)
-        self.advanced_settings_notice.setStyleSheet('color: #eed39c; font-size: 9pt;')
+        self.advanced_settings_notice.setStyleSheet('color: #eccb86; font-size: 8pt; padding: 0;')
         layout.addWidget(self.advanced_settings_notice, 2, Qt.AlignmentFlag.AlignTop)
+        self.workspace_notice_bar = panel
+        panel.hide()
         return panel
 
     def finish_workspace_ui(self):
@@ -153,13 +159,15 @@ class WorkspaceModeMixin:
         for index in (1, 2):
             self.color_tabs.setTabVisible(index, professional)
         self.color_tabs.tabBar().setVisible(professional)
-        # Effects and stickers are peers, never a nested or combined list.
-        # When Simple hides the current Effects panel, show Stickers and retain
-        # the Professional destination without reloading either panel's values.
-        if not professional and self.side_tabs.currentWidget() is self.clip_effects_panel:
-            self.side_tabs.setCurrentWidget(self.stickers_panel)
-        self.side_tabs.setTabVisible(self.side_tabs.indexOf(self.clip_effects_panel), professional)
+        # Beauty and Effects stay visible in both Simple and Professional modes.
+        if hasattr(self, 'beauty_panel'):
+            self.side_tabs.setTabVisible(self.side_tabs.indexOf(self.beauty_panel), True)
+        self.side_tabs.setTabVisible(self.side_tabs.indexOf(self.clip_effects_panel), True)
         self.scopes.setVisible(professional)
+        if professional and hasattr(self, 'video'):
+            proxy_img = getattr(self.video, 'proxy_image', None)
+            if proxy_img is not None and not proxy_img.isNull() and self.video.frame_provenance is None:
+                self.scopes.set_live_proxy(proxy_img)
         self.input_color_group.setVisible(professional)
         self.lut_controls.setVisible(professional)
         self.qualifier_button.setVisible(professional)
@@ -173,8 +181,7 @@ class WorkspaceModeMixin:
             else tr('Reset only the basic color controls, including contrast pivot. Advanced color, LUT and input settings are preserved.'))
         if returning_to_professional:
             self.color_tabs.setCurrentIndex(self._professional_color_tab)
-            if self._professional_effects_panel_selected:
-                self.side_tabs.setCurrentWidget(self.clip_effects_panel)
+        self.sync_restoration_shortcut()
         self.refresh_workspace_notice()
         if persist:
             self.workspace_settings.setValue('mode', mode)
@@ -197,3 +204,5 @@ class WorkspaceModeMixin:
         summary = hidden_settings_summary(self.project) if simple else ''
         self.advanced_settings_notice.setText(tr('{summary} Switch to Professional to inspect.', summary=summary) if summary else '')
         self.advanced_settings_notice.setVisible(bool(summary))
+        if hasattr(self, 'workspace_notice_bar'):
+            self.workspace_notice_bar.setVisible(bool(summary))

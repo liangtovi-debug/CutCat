@@ -233,8 +233,10 @@ def test_body_move_and_ruler_seek_stay_separate(timeline):
     assert moves == [('c', 13, 0)] and trims == [] and seeks == [10]
 
 
-def test_trim_preserves_retime_opposite_edge_and_independent_anchors(window, tmp_path):
+@pytest.mark.parametrize(('snap', 'source_in', 'timeline_delta'), [(False, 5, 3), (True, Fraction(7, 2), 2)])
+def test_trim_preserves_retime_opposite_edge_and_independent_anchors(window, tmp_path, snap, source_in, timeline_delta):
     w = window
+    w.timeline.snapping_enabled = snap
     w.editor.trim_clip_source('c', Fraction(1, 2), 31)
     w.editor.set_clip_speed('c', Fraction(3, 2))
     w.project.captions = [Caption('caption', 10, 8, 'Unchanged')]
@@ -246,8 +248,8 @@ def test_trim_preserves_retime_opposite_edge_and_independent_anchors(window, tmp
     p = press(w.timeline, 'left')
     release(w.timeline, move(w.timeline, p, 3))
     c = w.project.clips[0]
-    assert c.timing == ClipTimeMap(5, source_out, Fraction(3, 2))
-    assert c.end == end
+    assert c.timing == ClipTimeMap(source_in, source_out, Fraction(3, 2))
+    assert c.start == 10 + timeline_delta and c.end == end
     assert (w.project.captions, w.project.overlays, w.project.clips[1]) == anchors
 
 
@@ -290,6 +292,7 @@ def test_rejected_candidates_never_emit_or_mutate(timeline, failure):
     edge, delta = 'right', 300
     if failure == 'source_in': edge, delta = 'left', -6
     elif failure == 'collision':
+        widget.snapping_enabled = False  # Exercise the raw overlapping trim, without edge snapping.
         widget.project.clips.append(Clip('next', 'm', 0, 43, 0, 20))
         delta = 3
     elif failure == 'fade':
@@ -314,3 +317,96 @@ def test_invalid_project_at_press_is_rejected_without_qt_exception(timeline, at_
     p = press(widget)
     assert widget.trim_drag is None
     release(widget, p)
+
+
+def test_ruler_only_dispatches_a_changed_frame_during_one_drag(timeline):
+    widget = timeline
+    widget.scale = 8
+    frames = []
+    widget.seeked.connect(frames.append)
+
+    def point(frame, dx=0):
+        return QPointF(88 + frame * widget.scale + dx, 12)
+
+    mouse(widget, QEvent.Type.MouseButtonPress, point(10))
+    for frame, dx in [(10, 1), (10, 2), (11, 0), (11, -2), (10, 0)]:
+        mouse(widget, QEvent.Type.MouseMove, point(frame, dx), button=Qt.MouseButton.NoButton)
+    release(widget, point(14))  # Different release frame without a final move event.
+    assert frames == [10, 11, 10, 14]
+
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton, pos=point(14).toPoint())
+    assert frames == [10, 11, 10, 14, 14]  # A fresh click must not be suppressed.
+
+
+def test_ruler_click_requests_pending_preview_frame_once(window, monkeypatch):
+    w = window
+    t = w.timeline
+    w.preview_revision = w.revision
+    w.loaded_preview_mode = w.preview_mode
+    requests = []
+    monkeypatch.setattr(w, 'request_preview_seek', requests.append)
+    frame = 15
+    target = QPointF(88 + frame * t.scale, 12).toPoint()
+    QTest.mouseClick(t, Qt.MouseButton.LeftButton, pos=target)
+    assert t.playhead == w._pending_seek_frame == frame
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize('delta, expected', [(4, 43), (5, None)])
+def test_trim_tries_nearby_same_track_cut_after_invalid_snap(timeline, delta, expected):
+    widget = timeline
+    widget.scale = 4.0
+    widget.snapping_enabled = True
+    widget.project.clips.extend([Clip('neighbor', 'm', 0, 43, 0, 20),
+                                 Clip('other', 'm', 1, 45, 0, 20)])
+    before = deepcopy(widget.project)
+    emitted = []
+    widget.trimmed.connect(lambda *args: emitted.append(args))
+    p = press(widget, 'right')
+    target = move(widget, p, delta)
+    assert widget.project == before
+    if expected is None:
+        assert widget.trim_drag.candidate is None and widget.trim_drag.error
+    else:
+        assert widget.trim_drag.candidate is not None
+        assert widget.trim_drag.candidate.end == widget.trim_drag.snap_frame == expected
+    release(widget, target)
+    assert emitted == ([] if expected is None else [('c', 'right', 2)])
+    assert widget.project == before
+
+
+def test_trim_left_uses_valid_same_track_cut_instead_of_overlapping(timeline):
+    widget = timeline
+    widget.scale = 4.0
+    widget.snapping_enabled = True
+    widget.project.clips.extend([Clip('previous', 'm', 0, 0, 0, 8),
+                                 Clip('other', 'm', 1, 6, 0, 20)])
+    before = deepcopy(widget.project)
+    emitted = []
+    widget.trimmed.connect(lambda *args: emitted.append(args))
+    p = press(widget, 'left')
+    target = move(widget, p, -4)
+    assert widget.trim_drag.candidate.start == widget.trim_drag.snap_frame == 8
+    release(widget, target)
+    assert emitted == [('c', 'left', -2)]
+    assert widget.project == before
+
+
+def test_adjacent_trim_snap_in_window_commits_once_and_can_undo(window):
+    w = window
+    w.timeline.scale = 4.0
+    w.timeline.snapping_enabled = True
+    w.project.clips.extend([Clip('neighbor', 'm', 0, 43, 0, 20),
+                            Clip('other', 'm', 1, 45, 0, 20)])
+    w.refresh()
+    before = state(w)
+    p = press(w.timeline, 'right')
+    target = move(w.timeline, p, 4)
+    assert state(w) == before
+    assert w.timeline.trim_drag.candidate.end == w.timeline.trim_drag.snap_frame == 43
+    release(w.timeline, target)
+    assert w.editor._clip('c').end == 43
+    assert w.editor._clip('neighbor').start == 43
+    assert w.revision == before[4] + 1 and len(w.editor._undo) == len(before[1]) + 1
+    w.undo()
+    assert w.project.to_dict() == before[0]

@@ -50,6 +50,7 @@ ERROR_ZH_CN = {
     'Source overwrite cannot cut separated source audio clips yet': '源覆盖暂不能切割已分离源音频的片段',
     'source audio enabled must be a boolean': '源音频启用状态必须为布尔值',
     'Source audio separation cannot preserve an ambiguous historical mix slot': '历史混音位置存在歧义，分离源音频无法保证原混音次序',
+    'Choose an audio track for source audio separation': '请选择音频轨道以分离源音频',
     'Separate source audio requires one committed video-track clip': '分离源音频要求选择一个已提交的视频轨片段',
     'Source audio is already separated; Undo restores the previous state': '源音频已经分离；撤销可恢复之前状态',
     'The selected source must contain both video and audio': '所选源必须同时包含视频和音频',

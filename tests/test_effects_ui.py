@@ -261,7 +261,7 @@ def test_project_replacement_clears_stale_overlay_effect_controls(window, tmp_pa
 
 
 def test_original_gallery_imports_the_real_bundled_animation(window, app):
-    w=window; assert w.sticker_choice.count()==3
+    w=window; assert w.sticker_choice.count()==9
     index=w.sticker_choice.findText('Pulse ring'); assert index>=0
     w.sticker_choice.setCurrentIndex(index); w.add_original_sticker()
     pump_until(app,lambda:not w.jobs)

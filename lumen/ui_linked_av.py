@@ -77,8 +77,8 @@ class LinkedAVMixin:
         clips = [c for c in self.project.clips if c.id in self.selected_clip_ids]
         if len(self.selected_clip_ids) != 2 or len(clips) != 2:
             return None, LINK_SELECTION
-        videos = [c for c in clips if c.track in (0, 1) and not c.source_audio_enabled]
-        audios = [c for c in clips if c.track in (2, 3) and c.source_audio_enabled]
+        videos = [c for c in clips if self.project.is_video_track(c.track) and not c.source_audio_enabled]
+        audios = [c for c in clips if self.project.is_audio_track(c.track) and c.source_audio_enabled]
         if len(videos) != 1 or len(audios) != 1:
             return None, LINK_SELECTION
         if any(self.project.is_track_edit_locked(c.track) for c in clips):
@@ -143,6 +143,12 @@ class LinkedAVMixin:
 
     def refresh_split_control(self, qualification=None):
         if not hasattr(self, 'split_clip_button'): return
+        if getattr(self, 'active_selection_type', '') == 'effect_clip' and hasattr(self, 'selected_effect_track_clip'):
+            ec = self.selected_effect_track_clip()
+            can_split_fx = bool(ec is not None and ec.start < self.timeline.playhead < ec.end)
+            self.split_clip_button.setEnabled(can_split_fx)
+            self.split_clip_button.setToolTip(tr('Split at playhead'))
+            return
         kind, reason = self.split_selection_qualification() if qualification is None else qualification
         self.split_clip_button.setEnabled(kind is not None)
         from .ui_linked_av_split import SPLIT_SELECTION
@@ -279,6 +285,8 @@ class LinkedAVSlipDialog(QDialog):
         self.link = linked_pair(window.project, window.selected_clip_ids)
         self.session_id = window.editor.session_id
         self.context = _context(window)
+        self._track_numbers = {track: index for layout in (window.project.video_tracks, window.project.audio_tracks)
+                               for index, track in enumerate(layout)}
         self._old_clips = {clip.id: deepcopy(clip) for clip in window.project.clips
                            if clip.id in self.link.clip_ids}
         self._playback_player = window.player
@@ -419,7 +427,7 @@ class LinkedAVSlipDialog(QDialog):
             origin = member.source_in + delta if delta is not None else member.source_in
             endpoint = member.source_out + delta if delta is not None else member.source_out
             lines.append(tr('{role}{track} · {clip_id}\nSource [{old_in}, {old_out}) → [{new_in}, {new_out})\nFixed timeline [{start}, {end}) · {duration} frames',
-                role=tag, track=member.track if tag == 'V' else member.track-2, clip_id=member.id,
+                role=tag, track=self._track_numbers[member.track], clip_id=member.id,
                 old_in=str(member.source_in), old_out=str(member.source_out), new_in=str(origin), new_out=str(endpoint),
                 start=member.start, end=member.end, duration=member.duration))
         lines.append(tr('Media {media_id} · {speed}×', media_id=video.media_id, speed=str(video.speed)))

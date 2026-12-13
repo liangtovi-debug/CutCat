@@ -15,7 +15,10 @@ def selection(window):
 
 
 def selection_error(window):
-    start, end = selection(window)
+    return _bounds_error(window, *selection(window))
+
+
+def _bounds_error(window, start, end):
     if start is None or end is None:
         return tr('Set both preview In and Out on the timeline first.')
     if not 0 <= start < end <= window.project.duration_frames:
@@ -48,6 +51,26 @@ def set_mark(window, kind):
             start = frame
         elif kind == 'out':
             end = frame + 1
+    _apply_marks(window, start, end)
+
+
+def mark_selected_clip(window):
+    if window.closing or window.active_selection_type != 'clip':
+        return
+    clip = window.selected_clip()
+    if clip is None:
+        return
+    # Clip.end is exclusive, as is the internal Out mark. The display
+    # subtracts one; never include an extra frame at the next cut.
+    error = _bounds_error(window, clip.start, clip.end)
+    if error:
+        window.statusBar().showMessage(error, 8000)
+        return
+    selection(window)  # Establish ownership even on the first mark in a new tab.
+    _apply_marks(window, clip.start, clip.end)
+
+
+def _apply_marks(window, start, end):
     window._preview_marks = (start, end)
     refresh_selection(window)
     window.statusBar().showMessage(selection_text(window), 8000)

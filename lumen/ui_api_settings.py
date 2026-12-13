@@ -1,21 +1,23 @@
-"""Beginner-oriented three-step API settings; deliberately no live connection.
+"""Beginner-oriented API settings with explicit, read-only model discovery.
 
 Only explicit Apply replaces the caller's in-memory session. Cancel discards
-edits. No models are fetched, no secret is read from the environment, and no
+edits. No secret is read from the environment and no
 configuration is written to disk, projects, telemetry or logs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QFrame, QSizePolicy
 
 from .api_settings import (ApiSettingsSession, ApiSettingsValidationError,
-                           validate_provider, validated_session)
+                           normalize_base_url, provider_origin, validate_provider, validated_session)
+from .api_model_list import ModelListError, plan_model_list
+from .ui_api_model_list import ModelListFetch
 from .i18n import tr
-from .i18n_widgets import (QCheckBox, QDialog, QLabel, QLineEdit, QPushButton,
+from .i18n_widgets import (QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton,
                            QScrollArea, QWidget)
 # Explicit import also makes this optional panel's catalog visible to bundlers.
-from .i18n_catalog_api_settings import VALIDATION_MESSAGES
+from .i18n_catalog_api_settings import VALIDATION_MESSAGES, MODEL_FETCH_MESSAGES
 
 
 def _label(text, *, muted=False):
@@ -23,7 +25,7 @@ def _label(text, *, muted=False):
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setWordWrap(True)
     if muted:
-        label.setStyleSheet('color: #aab8c8; font-size: 12px;')
+        label.setStyleSheet('color: #9e9bb5; font-size: 12px;')
     return label
 
 
@@ -34,7 +36,11 @@ class ApiSettingsDialog(QDialog):
         super().__init__(parent)
         self.original_session = session if isinstance(session, ApiSettingsSession) else ApiSettingsSession()
         self.session = self.original_session
+        self._key_origin = provider_origin(self.original_session.base_url)
+        self._prior_keys = {self.original_session.api_key} - {''}
         self._finished = False
+        self._fetch = None
+        self._picked_model_route = None
         self._active_step = 0
         self.setWindowTitle(tr('Custom model API'))
         self.setModal(True)
@@ -63,16 +69,16 @@ class ApiSettingsDialog(QDialog):
         titles = {1: tr('Add AI provider'), 2: tr('Choose a model'), 3: tr('Start chatting')}
         for number in (1, 2, 3):
             card = QFrame(); card.setObjectName('apiStepCard')
-            card.setStyleSheet('QFrame#apiStepCard { border: 1px solid #394656; border-radius: 10px; }')
+            card.setStyleSheet('QFrame#apiStepCard { background: #191926; border: 1px solid #32304a; border-radius: 10px; }')
             box = QVBoxLayout(card); box.setContentsMargins(16, 14, 16, 14); box.setSpacing(9)
             row = QHBoxLayout(); row.setSpacing(13)
             badge = QLabel(str(number)); badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setFixedSize(38, 38)
-            badge.setStyleSheet('background: #2578df; color: white; border: 0; border-radius: 19px; font-size: 19px; font-weight: 600;')
+            badge.setFixedSize(36, 36)
+            badge.setStyleSheet('background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7958e6, stop:1 #9b7bf7); color: white; border: 1px solid #b49cff; border-radius: 18px; font-size: 17px; font-weight: 600;')
             row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
             texts = QVBoxLayout(); texts.setSpacing(3)
             button = QPushButton(titles[number]); button.setFlat(True)
-            button.setStyleSheet('QPushButton { text-align: left; font-size: 17px; font-weight: 650; padding: 0; border: 1px solid transparent; background: transparent; } QPushButton:focus { border-color: #9cddcc; background: #253c3a; } QPushButton:disabled { color: #8b97a7; }')
+            button.setStyleSheet('QPushButton { text-align: left; font-size: 16px; font-weight: 650; padding: 0; border: 1px solid transparent; background: transparent; color: #f2efff; } QPushButton:focus { border-color: #9e82fa; background: #262040; } QPushButton:disabled { color: #75728c; }')
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             button.setAutoDefault(False)
             button.clicked.connect(lambda checked=False, n=number: self.show_step(n))
@@ -81,7 +87,7 @@ class ApiSettingsDialog(QDialog):
             row.addLayout(texts, 1)
             arrow = QPushButton('›'); arrow.setFixedSize(32, 34); arrow.setAutoDefault(False)
             arrow.setAccessibleName(titles[number])
-            arrow.setStyleSheet('QPushButton { border: 1px solid transparent; background: transparent; font-size: 26px; color: #aab8c8; } QPushButton:focus { border-color: #9cddcc; background: #253c3a; } QPushButton:disabled { color: #8b97a7; }')
+            arrow.setStyleSheet('QPushButton { border: 1px solid transparent; background: transparent; font-size: 26px; color: #a8a4c2; } QPushButton:focus { border-color: #9e82fa; background: #262040; } QPushButton:disabled { color: #67647d; }')
             arrow.clicked.connect(lambda checked=False, n=number: self.show_step(n))
             row.addWidget(arrow, 0, Qt.AlignmentFlag.AlignTop)
             self.step_arrows[number] = arrow
@@ -103,13 +109,23 @@ class ApiSettingsDialog(QDialog):
         self.show_key.toggled.connect(lambda shown: self.fields['api_key'].setEchoMode(
             QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password))
         provider.addWidget(self.show_key)
-        provider.addWidget(_label(tr('Session only. The key is never saved to your project or disk. No network request is made here.'), muted=True))
+        provider.addWidget(_label(tr('The key stays in this session and authenticates model discovery and approved editing requests to this provider.'), muted=True))
         self.next_button = QPushButton(tr('Next: choose a model')); self.next_button.setAutoDefault(False)
         self.next_button.clicked.connect(self.next_step); provider.addWidget(self.next_button)
         model = self.step_bodies[2].layout()
+        self.fetch_button = QPushButton(tr('Fetch model list'))
+        self.fetch_button.setAutoDefault(False); self.fetch_button.clicked.connect(self.fetch_models)
+        model.addWidget(self.fetch_button)
+        self.model_picker = QComboBox(); self.model_picker.setAccessibleName(tr('Available models'))
+        self.model_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model_picker.setMinimumContentsLength(14)
+        self.model_picker.setPlaceholderText(tr('Choose a fetched model'))
+        self.model_picker.activated.connect(self._select_model)
+        self.model_picker.hide(); model.addWidget(self.model_picker)
+        model.addWidget(_label(tr('If your provider does not list models, enter its exact model ID below.'), muted=True))
         self._field(model, 'model', tr('Model ID'), tr('For example: gpt-4.1-mini'))
-        model.addWidget(_label(tr('Copy the exact model ID from your provider. This version does not fetch a model list.'), muted=True))
         self.step_bodies[3].layout().addWidget(_label(tr('Not available yet. Applying these fields does not enable online chat or replace offline editing.')))
+        self.step_bodies[3].layout().addWidget(_label(tr('The applied API model can be used for movie editing. Choose API beside the movie buttons.')))
         self.step_bodies[3].show()
         self.step_buttons[3].setEnabled(False)
         self.step_arrows[3].setEnabled(False)
@@ -118,7 +134,19 @@ class ApiSettingsDialog(QDialog):
         self.advanced.setAutoDefault(False)
         self.advanced.setStyleSheet('text-align: left; padding: 7px;')
         root.addWidget(self.advanced)
-        self.advanced_body = _label(tr('Protocol: OpenAI-compatible API. HTTPS only; plain HTTP is not supported. No automatic requests, model discovery or permanent credential storage. Settings last until you close CutCat.'), muted=True)
+        self.advanced_body = QWidget()
+        advanced_layout = QVBoxLayout(self.advanced_body)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        self.protocol = QComboBox(); self.protocol.setAccessibleName(tr('API protocol'))
+        self._protocol_options = [('auto', 'Automatic (recommended)'), ('openai', 'OpenAI compatible'),
+                                  ('anthropic', 'Claude (Anthropic)'), ('gemini', 'Gemini (Google)')]
+        self._update_protocol_labels()
+        selected = self.protocol.findData(self.original_session.protocol)
+        self.protocol.setCurrentIndex(max(0, selected))
+        self.protocol.currentIndexChanged.connect(self._provider_changed)
+        advanced_layout.addWidget(_label(tr('API protocol')))
+        advanced_layout.addWidget(self.protocol)
+        advanced_layout.addWidget(_label(tr('Model lookup uses HTTPS and does not run a model.'), muted=True))
         self.advanced_body.hide(); root.addWidget(self.advanced_body)
         self.advanced.toggled.connect(self.advanced_body.setVisible)
         self.advanced.toggled.connect(self._advanced_toggled)
@@ -132,7 +160,8 @@ class ApiSettingsDialog(QDialog):
         self.test_button = QPushButton(tr('Test connection · unavailable'))
         self.test_button.setAutoDefault(False); self.test_button.setEnabled(False)
         self.test_button.setToolTip(tr('Online connections are not implemented. No key, text or media is sent.'))
-        actions.addWidget(self.check_button); actions.addWidget(self.test_button)
+        self.test_button.hide()
+        actions.addWidget(self.check_button)
         actions.addStretch(); root.addLayout(actions)
         footer = QHBoxLayout()
         self.cancel_button = QPushButton(tr('Cancel')); self.cancel_button.setAutoDefault(False)
@@ -144,8 +173,20 @@ class ApiSettingsDialog(QDialog):
         for name, field in self.fields.items():
             value = getattr(self.original_session, name)
             field.setText(value if isinstance(value, str) else '')
-            field.textChanged.connect(self.invalidate)
+            if name in ('base_url', 'api_key'):
+                field.textChanged.connect(self._provider_changed)
+            elif name == 'model':
+                field.textChanged.connect(self._model_changed)
+            else:
+                field.textChanged.connect(self.invalidate)
         self._refresh_steps()
+
+    def _update_protocol_labels(self):
+        for index, (protocol, label) in enumerate(self._protocol_options):
+            if index >= self.protocol.count():
+                self.protocol.addItem(tr(label), protocol)
+            else:
+                self.protocol.setItemText(index, tr(label))
 
     def _advanced_toggled(self, expanded):
         self.advanced.setText(tr('Advanced details ▾') if expanded else tr('Advanced details ▸'))
@@ -160,23 +201,30 @@ class ApiSettingsDialog(QDialog):
     def values(self):
         return {name: field.text() for name, field in self.fields.items()}
 
-    def _provider_ready(self):
+    def _checked_values(self):
         data = self.values()
+        if any(key in data['base_url'] for key in self._prior_keys):
+            raise ApiSettingsValidationError('base_url', 'base_url_secret')
+        return data
+
+    def _provider_ready(self):
         try:
+            data = self._checked_values()
             validate_provider(data['provider_name'], data['base_url'], data['api_key'])
             return True
         except ApiSettingsValidationError:
             return False
 
     def _candidate(self):
-        return validated_session(**self.values())
+        return validated_session(**self._checked_values(), protocol=self.protocol.currentData())
 
     def _refresh_steps(self):
         ready = self._provider_ready()
         self.step_buttons[2].setEnabled(ready)
         self.step_arrows[2].setEnabled(ready)
+        self.fetch_button.setEnabled(ready and not self._finished and self._fetch is None)
         self.step_hints[1].setText(tr('Copy your provider’s API address and key.'))
-        self.step_hints[2].setText(tr('Enter the model ID from your provider.') if ready else tr('Complete step 1 first.'))
+        self.step_hints[2].setText(tr('Fetch models or enter a model ID.') if ready else tr('Complete step 1 first.'))
         self.step_hints[3].setText(tr('Online chat is not connected yet.'))
         if not ready and self._active_step == 2:
             self._active_step = 1
@@ -192,6 +240,82 @@ class ApiSettingsDialog(QDialog):
         self.status.setText(tr('Fields changed. Check again; no connection has been tested.'))
         self._refresh_steps()
 
+    def _cancel_fetch(self):
+        if self._fetch is not None:
+            worker, self._fetch = self._fetch, None
+            worker.cancel()
+            worker.deleteLater()
+
+    def _model_route(self):
+        try:
+            return normalize_base_url(self.fields['base_url'].text()), self.protocol.currentData()
+        except ApiSettingsValidationError:
+            return None
+
+    def _provider_changed(self, *_):
+        origin = provider_origin(self.fields['base_url'].text())
+        previous, self._key_origin = self._key_origin, origin
+        if previous is not None and previous != origin and self.fields['api_key'].text():
+            self._prior_keys.add(self.fields['api_key'].text())
+            self.show_key.setChecked(False)
+            # Handle this address edit once, including when clearing the old key.
+            with QSignalBlocker(self.fields['api_key']):
+                self.fields['api_key'].clear()
+        self._cancel_fetch()
+        self.model_picker.clear()
+        self.model_picker.hide()
+        if self._picked_model_route is not None and self._picked_model_route != self._model_route():
+            self._picked_model_route = None
+            self.fields['model'].clear()
+            self.invalidate()
+            self.status.setText(tr('API address or protocol changed. Fetch the model list again or enter a model ID.'))
+        else:
+            self.invalidate()
+
+    def _model_changed(self, text):
+        # A direct edit is an explicit manual model override, not a pick from the list.
+        self._picked_model_route = None
+        self.model_picker.setCurrentIndex(self.model_picker.findText(text.strip()))
+        self.invalidate()
+
+    def _select_model(self, index):
+        if 0 <= index < self.model_picker.count():
+            self.fields['model'].setText(self.model_picker.itemText(index))
+            self._picked_model_route = self._model_route()
+
+    def fetch_models(self):
+        if self._finished or self._fetch is not None or not self._provider_ready():
+            return
+        try:
+            data = self._checked_values()
+            plan = plan_model_list(data['base_url'], data['api_key'], self.protocol.currentData())
+        except ApiSettingsValidationError as exc:
+            self._show_error(exc); return
+        except ModelListError as exc:
+            self.status.setText(tr(MODEL_FETCH_MESSAGES[str(exc)])); return
+        self.model_picker.clear(); self.model_picker.hide()
+        worker = ModelListFetch(plan, data['base_url'], data['api_key'], self)
+        self._fetch = worker
+        worker.completed.connect(lambda ids, code: self._fetch_finished(worker, ids, code))
+        self._refresh_steps()
+        self.status.setText(tr('Fetching the model list…'))
+        worker.start()
+
+    def _fetch_finished(self, worker, ids, code):
+        if self._fetch is not worker:
+            return
+        self._fetch = None
+        worker.deleteLater()
+        if code:
+            self.status.setText(tr(MODEL_FETCH_MESSAGES[code]))
+        else:
+            self.model_picker.addItems(ids)
+            self.model_picker.setCurrentIndex(self.model_picker.findText(self.fields['model'].text()))
+            self.model_picker.show()
+            self.status.setText(tr('Model list ready. Choose a model.'))
+            self.model_picker.setFocus()
+        self._refresh_steps()
+
     def show_step(self, number):
         if number == 1 or (number == 2 and self._provider_ready()):
             self._active_step = number
@@ -203,8 +327,8 @@ class ApiSettingsDialog(QDialog):
         self.fields[error.field_name].setFocus()
 
     def next_step(self):
-        data = self.values()
         try:
+            data = self._checked_values()
             validate_provider(data['provider_name'], data['base_url'], data['api_key'])
         except ApiSettingsValidationError as error:
             self._show_error(error); return
@@ -232,9 +356,11 @@ class ApiSettingsDialog(QDialog):
         self.accept()
 
     def done(self, result):
+        self._cancel_fetch()
         self._finished = True
         self.show_key.setChecked(False)
         self.fields['api_key'].clear()
+        self._prior_keys.clear()
         super().done(result)
 
 

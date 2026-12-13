@@ -1,7 +1,7 @@
-"""Strict project-frame annotation metadata (schema 39).
+"""Strict timeline annotations (schema 39; soundtrack ownership in schema 44).
 
-Markers have no media/clip relationship, never contribute to project duration,
-never move during ripple edits, and never retime when project FPS changes.
+Ordinary markers have no media/clip relationship and never move with edits.
+Owned soundtrack beats are derived point markers. Neither contributes to duration.
 Changing FPS changes the seconds represented by their unchanged frame integers.
 Out-of-range records remain valid after timeline shortening; navigation must
 check ``timeline_marker_in_bounds`` before calling a clamping seek function.
@@ -28,6 +28,25 @@ class TimelineMarker:
     color: str
     start_frame: int
     end_frame: int | None = None
+    soundtrack_clip_id: str | None = None
+
+
+def has_generated_beat_tag(comment: str) -> bool:
+    """Recognize the complete metadata tag used by legacy beat detection."""
+    if comment == 'auto-beat':
+        return True
+    prefix, suffix = 'auto-beat \u00b7 ', ' BPM'
+    if not (comment.startswith(prefix) and comment.endswith(suffix)):
+        return False
+    bpm = comment[len(prefix):-len(suffix)]
+    return bpm.isascii() and bpm.isdecimal()
+
+
+def is_auto_beat_marker(marker: TimelineMarker) -> bool:
+    """Use clip ownership when recorded; recognize only exact legacy point tags."""
+    return marker.soundtrack_clip_id is not None or (
+        marker.end_frame is None and has_generated_beat_tag(marker.comment)
+    )
 
 
 def _integer(value, label):
@@ -60,6 +79,10 @@ def validate_timeline_marker(record):
     if type(record.color) is not str or record.color not in TIMELINE_MARKER_COLORS:
         raise ValueError('Invalid timeline marker color')
     _integer(record.start_frame, 'start frame')
+    if record.soundtrack_clip_id is not None:
+        _text(record.soundtrack_clip_id, 'soundtrack clip id', MAX_TIMELINE_MARKER_ID)
+        if record.end_frame is not None:
+            raise ValueError('A soundtrack beat must be a point marker')
     if record.end_frame is not None:
         _integer(record.end_frame, 'end frame')
         if record.end_frame <= record.start_frame:
@@ -81,14 +104,17 @@ def validate_timeline_markers(records):
             raise ValueError('Timeline marker text exceeds the 2000000 code-point collection limit')
 
 
-def timeline_markers_from_dict(records):
+def timeline_markers_from_dict(records, *, allow_soundtrack=False):
     """Strict wire conversion: all fields, including a nullable end, required."""
     if type(records) is not list or len(records) > MAX_TIMELINE_MARKERS:
         raise ValueError('Timeline markers must be a list of at most 10000 entries')
     record_fields = {entry.name for entry in fields(TimelineMarker)}
     result = []
     for record in records:
-        if type(record) is not dict or set(record) != record_fields:
+        base = record_fields - {'soundtrack_clip_id'}
+        if (type(record) is not dict or (set(record) != base and not (
+                allow_soundtrack and set(record) == record_fields
+                and type(record['soundtrack_clip_id']) is str))):
             raise ValueError('Invalid timeline marker fields')
         result.append(TimelineMarker(**record))
     validate_timeline_markers(result)

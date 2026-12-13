@@ -93,6 +93,29 @@ def test_collect_only_cannot_claim_executed_results(tmp_path):
         verify(tmp_path, value, ['a'], collection=True)
     value.update(started=[], finished=[], reports=[])
     assert verify(tmp_path, value, ['a'], collection=True) == {}
+    value['subtests'] = [{'nodeid': 'a', 'when': 'call', 'outcome': 'passed', 'index': 1}]
+    with pytest.raises(ValueError, match='unexpectedly executed'):
+        verify(tmp_path, value, ['a'], collection=True)
+
+
+@pytest.mark.parametrize('change', ['duplicate', 'foreign', 'missing_parent_call', 'failed', 'gap'])
+def test_subtests_do_not_hide_bad_receipts(tmp_path, change):
+    value = receipt(['a'])
+    subtest = {'nodeid': 'a', 'when': 'call', 'outcome': 'passed', 'index': 1}
+    value['subtests'] = [subtest]
+    assert verify(tmp_path, value, ['a']) == {'passed': 1}
+    if change == 'duplicate':
+        value['subtests'].append(dict(subtest))
+    elif change == 'foreign':
+        subtest['nodeid'] = 'unknown'
+    elif change == 'missing_parent_call':
+        value['reports'] = [r for r in value['reports'] if r['when'] != 'call']
+    elif change == 'failed':
+        subtest['outcome'] = 'failed'
+    else:
+        subtest['index'] = 2
+    with pytest.raises(ValueError):
+        verify(tmp_path, value, ['a'])
 
 
 def project(tmp_path, sources):
@@ -111,6 +134,25 @@ def execute(tmp_path, sources, **options):
     code = runner.execute(root=root, output=output, paths=['tests'], workers=2, target_nodes=2,
                           collection_timeout=30, shard_timeout=30, suite_timeout=60, **options)
     return code, output, json.loads((output / 'summary.json').read_text())
+
+
+@pytest.mark.skipif(not hasattr(pytest, 'SubtestReport'), reason='requires builtin pytest subtests')
+@pytest.mark.parametrize('should_fail', [False, True])
+def test_real_subtests_are_recorded_separately_from_the_parent(tmp_path, should_fail):
+    sources = {'tests/test_sub.py': f'''import unittest
+class Case(unittest.TestCase):
+    def test_parent(self):
+        for n in range(3):
+            with self.subTest(n=n):
+                self.assertFalse({should_fail} and n == 1)
+'''}
+    code, out, summary = execute(tmp_path, sources)
+    result = json.loads((out / 'shard-000/receipt.json').read_text())
+    assert bool(code) is should_fail and summary['success'] is (not should_fail)
+    assert result['started'] == result['finished'] == result['collected'] == ['tests/test_sub.py::Case::test_parent']
+    assert [r['when'] for r in result['reports']] == ['setup', 'call', 'teardown']
+    assert [r['index'] for r in result['subtests']] == [1, 2, 3]
+    assert [r['outcome'] for r in result['subtests']] == ['passed', 'failed' if should_fail else 'passed', 'passed']
 
 
 def test_real_subprocesses_preserve_exact_results_and_special_ids(tmp_path, monkeypatch):

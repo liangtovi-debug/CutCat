@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import math
 import struct
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import time
 
@@ -53,10 +53,13 @@ def highbit_effect_filters(effects):
         radius, feather = validated_vignette_shape(effect)
         if effect.kind == 'blur':
             ordered.append(f'gblur=sigma={format(float(effect.amount), ".12g")}:steps=3')
-        elif radius == 1 and feather == 1:
-            ordered.append(_vignette_filter(effect.amount))
+        elif effect.kind == 'vignette':
+            if radius == 1 and feather == 1:
+                ordered.append(_vignette_filter(effect.amount))
+            else:
+                ordered.append(shaped_vignette_filter(effect.amount, radius, feather))
         else:
-            ordered.append(shaped_vignette_filter(effect.amount, radius, feather))
+            raise OverlayRenderError(UNSUPPORTED_EFFECT_ERROR)
     return ['format=gbrp16le', *ordered, 'format=gbrp16le']
 
 
@@ -102,7 +105,7 @@ def ensure_highbit_effects(project, timeout, cancel, error_type, cancelled_type)
     """Require observed native RGB16 effects, with bounded cancellation/cleanup."""
     if cancel is not None and cancel.is_set():
         raise cancelled_type('Render cancelled.')
-    effects = [e for c in project.clips if c.track < 2 for e in getattr(c, 'effects', [])]
+    effects = [e for c in project.clips if project.is_video_track(c.track) for e in getattr(c, 'effects', [])]
     try:
         filters = highbit_effect_filters(effects)
     except (ValueError, OverlayRenderError) as exc:
@@ -131,7 +134,7 @@ def ensure_highbit_effects(project, timeout, cancel, error_type, cancelled_type)
 def highbit_effect_input_options(project):
     """Global FFmpeg flags only for exports containing effective video blur."""
     if any(e.enabled and e.amount > 0 and e.kind == 'blur'
-           for c in project.clips if c.track < 2 for e in getattr(c, 'effects', [])):
+           for c in project.clips if project.is_video_track(c.track) for e in getattr(c, 'effects', [])):
         return ['-cpuflags', '0']
     return []
 

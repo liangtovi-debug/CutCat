@@ -423,3 +423,62 @@ def test_right_click_never_toggles_or_moves(timeline):
     mouse(widget, QEvent.Type.MouseButtonPress, point, shift=True,
           button=Qt.MouseButton.RightButton, buttons=Qt.MouseButton.RightButton)
     assert not widget.toggle_signals and not widget.select_signals and widget.drag is None
+
+
+@pytest.mark.parametrize('interrupt', [None, 'escape', 'focus', 'hide', 'zoom', 'project'])
+def test_marquee_is_discarded_when_its_gesture_context_ends(timeline, interrupt):
+    widget = timeline
+    widget.scale = 2
+    emitted = []
+    widget.marquee_selected.connect(emitted.append)
+    clip = next(c for c in widget.project.clips if c.id == 'blocker')
+    rect = widget.rect_for(clip)
+    origin = QPointF(rect.left() - 8, rect.top() + 4)
+    end = QPointF(rect.right() + 5, rect.bottom() - 4)
+    mouse(widget, QEvent.Type.MouseButtonPress, origin)
+    mouse(widget, QEvent.Type.MouseMove, end, button=Qt.MouseButton.NoButton)
+    assert not widget.marquee_rect.isEmpty() and widget.marquee_rect.intersects(rect)
+    if interrupt == 'escape':
+        QTest.keyClick(widget, Qt.Key.Key_Escape)
+    elif interrupt == 'focus':
+        QApplication.sendEvent(widget, QFocusEvent(QEvent.Type.FocusOut))
+    elif interrupt == 'hide':
+        QApplication.sendEvent(widget, QHideEvent())
+    elif interrupt == 'zoom':
+        widget.scale += 1
+    elif interrupt == 'project':
+        widget.set_project(deepcopy(widget.project), widget.selection, widget.selected_clip_ids)
+    if interrupt:
+        assert widget.marquee_origin is None and widget.marquee_rect.isEmpty()
+    release(widget, end)
+    assert emitted == ([] if interrupt else [('blocker',)])
+    assert widget.marquee_origin is None and widget.marquee_rect.isEmpty()
+
+
+@pytest.mark.parametrize('interruption', [None, 'escape', 'return-to-origin'])
+def test_window_marquee_preserves_previous_selection_on_cancel(window, interruption):
+    w = window
+    w.project.clips.extend([
+        Clip('b', 'm', 0, 56, 10, 20),
+        Clip('upper', 'm', 1, 61, 30, 20),
+    ])
+    w.refresh()
+    t = w.timeline
+    t.scale = 2
+    start = QPointF(88 + 50 * t.scale, 38).toPoint()
+    end = QPointF(88 + 84 * t.scale, 117).toPoint()
+    before = w.project.to_dict(), w.revision, len(w.editor._undo)
+    assert w.selected_clip_ids == ('c',)
+    QTest.mousePress(t, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(t, end)
+    assert not t.marquee_rect.isEmpty()
+    if interruption == 'escape':
+        QTest.keyClick(t, Qt.Key.Key_Escape)
+    elif interruption == 'return-to-origin':
+        end = start + type(start)(2, 2)
+        QTest.mouseMove(t, end)
+    if interruption:
+        assert t.marquee_rect.isEmpty()
+    QTest.mouseRelease(t, Qt.MouseButton.LeftButton, pos=end)
+    assert w.selected_clip_ids == (('c',) if interruption else ('b', 'upper'))
+    assert (w.project.to_dict(), w.revision, len(w.editor._undo)) == before

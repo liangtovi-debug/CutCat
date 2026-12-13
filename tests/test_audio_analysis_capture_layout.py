@@ -54,8 +54,13 @@ def test_capture_sync_applies_current_checking_text_layout_without_releasing_wor
     dialog, release = checking_between_label_assertions(window, monkeypatch)
     try:
         text = dialog.status.text()
-        # Reproduce the original strict failure BEFORE the new synchronization.
-        assert dialog.status.height() + 1 < dialog.status.heightForWidth(dialog.status.width())
+        # Force a stale geometry snapshot without a persistent height cap.
+        # Some Qt platforms have already delivered the checking text's natural
+        # layout by the time processEvents() returns.
+        label = dialog.status
+        label.resize(label.width(), 23)
+        label.updateGeometry()  # Queue a real LayoutRequest for the current text.
+        assert label.height() + 1 < label.heightForWidth(label.width())
         general_events = []
         QTimer.singleShot(0, lambda: general_events.append('must not run during layout-only sync'))
         synchronize_capture_layout(dialog)

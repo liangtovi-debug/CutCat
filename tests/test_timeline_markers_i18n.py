@@ -19,7 +19,8 @@ def test_marker_backend_static_errors_are_explicitly_translated():
 
 
 @pytest.mark.parametrize('field,value', [('id', ''), ('name', ''), ('comment', '\x00'),
-                                        ('start_frame', True), ('end_frame', False), ('color', 'invalid')])
+                                        ('start_frame', True), ('end_frame', False), ('color', 'invalid'),
+                                        ('soundtrack_clip_id', ''), ('soundtrack_clip_id', 'music')])
 def test_marker_dynamic_errors_are_translated_without_exposing_raw_ids(field, value):
     record = TimelineMarker('secret-id', 'Name', 'Comment', 'yellow', 1, 2)
     with pytest.raises(ValueError) as caught:

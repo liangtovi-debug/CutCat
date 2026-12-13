@@ -92,3 +92,16 @@ def test_dynamic_ui_templates_keep_user_names(window):
     assert str(text) == name + '\n输入：未知；按 Rec.709 处理'
     set_locale('en')
     assert text.render() == name + '\nInput: unknown; assumed Rec.709'
+
+
+def test_studio_canvas_and_render_controls_retranslate_in_a_live_window(window, app):
+    window.set_ui_language('en', persist=False)
+    assert window.canvas_preset_choice.accessibleName() == 'Canvas aspect ratio'
+    assert window.preview_button.accessibleName() == 'Build and play'
+    before = window.editor.project.to_dict()
+    window.set_ui_language('zh-CN', persist=False)
+    app.processEvents()
+    assert window.canvas_preset_choice.accessibleName() == "画布比例"
+    assert window.preview_button.accessibleName() == "渲染并播放"
+    assert window.preview_button.toolTip() == "渲染整条时间线的预览，再从当前播放头位置开始播放。"
+    assert window.editor.project.to_dict() == before

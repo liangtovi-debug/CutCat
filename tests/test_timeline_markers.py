@@ -10,7 +10,8 @@ from uuid import uuid4
 
 import pytest
 
-from lumen.model import Clip, Editor, Media, Project, VERSION
+from lumen.model import (Clip, Editor, Media, Project, SPLIT_SCREEN_VERSION,
+                         SOUNDTRACK_BEAT_VERSION, VERSION)
 from lumen.project_recovery import RecoveryStore
 from lumen.timeline_markers import (TimelineMarker, TIMELINE_MARKER_COLORS,
     MAX_TIMELINE_MARKERS, MAX_TIMELINE_MARKER_NAME, MAX_TIMELINE_MARKER_COMMENT,
@@ -22,6 +23,13 @@ from timeline_markers_legacy_fixture import strip_timeline_markers_field
 
 def marker(**changes):
     return replace(TimelineMarker('mark','<b>批注 🎬</b>','第一行\nSecond\tline','yellow',10,None),**changes)
+
+
+def wire_marker(record):
+    data = asdict(record)
+    if data['soundtrack_clip_id'] is None:
+        data.pop('soundtrack_clip_id')
+    return data
 
 
 def sample():
@@ -53,7 +61,7 @@ def test_all_old_versions_migrate_empty_without_mutating_input(version):
 
 
 @pytest.mark.parametrize('version',range(1,39))
-@pytest.mark.parametrize('value',[[],None,[asdict(marker())]])
+@pytest.mark.parametrize('value',[[],None,[wire_marker(marker())]])
 def test_every_old_version_rejects_new_field_even_empty(version,value):
     with pytest.raises(ValueError,match='Legacy projects cannot contain timeline markers'):
         Project.from_dict({**legacy(version),'timeline_markers':value})
@@ -64,16 +72,16 @@ def test_current_field_required_forward_fence_and_default_list_independent():
     assert b.timeline_markers==[]
     value=a.to_dict();value.pop('timeline_markers')
     with pytest.raises(ValueError,match='require timeline markers'):Project.from_dict(value)
-    value=b.to_dict();value['version']=VERSION+1
+    value=b.to_dict();value['version']=SPLIT_SCREEN_VERSION+1
     with pytest.raises(ValueError,match='Unsupported'):Project.from_dict(value)
-    assert fields(Project)[-2].name=='timeline_markers' and fields(Project)[-1].name=='av_links'
+    assert Project.__match_args__[17:21] == ('timeline_markers', 'av_links', 'video_tracks', 'audio_tracks')
 
 
 def test_genuine_accepted_schema38_fixture_preserves_all_historical_fields():
     # Captured with unmodified accepted schema38 serializer before code edits.
     path=Path(__file__).parent/'fixtures/schema38-before-timeline-markers.json'
     assert hashlib.sha256(path.read_bytes()).hexdigest()=='e776826e1eb543a262607733734ef7d57855fd843ae620870ba95336f5acfdec'
-    original=json.loads(path.read_text());before=deepcopy(original)
+    original=json.loads(path.read_text(encoding='utf-8'));before=deepcopy(original)
     assert original['version']==38 and 'timeline_markers' not in original and original['source_ranges']
     loaded=Project.from_dict(original)
     assert loaded.timeline_markers==[] and original==before
@@ -111,15 +119,15 @@ def test_malformed_collections_rejected_in_memory_and_on_wire(value):
     with pytest.raises(ValueError):Project.from_dict(data)
 
 
-@pytest.mark.parametrize('field',[f.name for f in fields(TimelineMarker)])
+@pytest.mark.parametrize('field',[f.name for f in fields(TimelineMarker) if f.name != 'soundtrack_clip_id'])
 def test_all_wire_fields_required_including_nullable_end(field):
-    data=sample().to_dict();item=asdict(marker());item.pop(field);data['timeline_markers']=[item]
+    data=sample().to_dict();item=wire_marker(marker());item.pop(field);data['timeline_markers']=[item]
     with pytest.raises(ValueError,match='fields'):Project.from_dict(data)
 
 
 @pytest.mark.parametrize('field',['clip_id','media_id','duration','chapter','state','verified','future'])
 def test_unknown_fields_never_ignored(field):
-    data=sample().to_dict();item=asdict(marker());item[field]='unknown';data['timeline_markers']=[item]
+    data=sample().to_dict();item=wire_marker(marker());item[field]='unknown';data['timeline_markers']=[item]
     with pytest.raises(ValueError,match='fields'):Project.from_dict(data)
 
 
@@ -138,7 +146,7 @@ def test_unknown_fields_never_ignored(field):
 ], ids=lambda value: (value if len(value)<30 else f'text-{len(value)}') if isinstance(value,str) else repr(value))
 def test_invalid_fields_reject_in_memory_and_wire_without_mutation(key,value):
     with pytest.raises(ValueError):validate_timeline_marker(marker(**{key:value}))
-    data=sample().to_dict();data['timeline_markers']=[asdict(marker())];data['timeline_markers'][0][key]=value
+    data=sample().to_dict();data['timeline_markers']=[wire_marker(marker())];data['timeline_markers'][0][key]=value
     before=deepcopy(data)
     with pytest.raises(ValueError):Project.from_dict(data)
     assert data==before
@@ -158,7 +166,7 @@ def test_maximum_values_counts_and_duplicate_id_fence():
     validate_timeline_markers(records)
     with pytest.raises(ValueError,match='at most'):validate_timeline_markers([*records,marker(id='overflow')])
     with pytest.raises(ValueError,match='Duplicate'):validate_timeline_markers([m,m])
-    with pytest.raises(ValueError,match='Duplicate'):timeline_markers_from_dict([asdict(m),asdict(m)])
+    with pytest.raises(ValueError,match='Duplicate'):timeline_markers_from_dict([wire_marker(m),wire_marker(m)])
     with pytest.raises(ValueError,match='at most'):timeline_markers_from_dict([{}]*(MAX_TIMELINE_MARKERS+1))
 
 
@@ -177,7 +185,7 @@ def test_navigation_duration_requires_nonnegative_integer(duration):
 
 
 def update(editor,m,**changes):
-    values={k:v for k,v in asdict(m).items() if k!='id'};values.update(changes)
+    values={k:v for k,v in wire_marker(m).items() if k!='id'};values.update(changes)
     return editor.update_timeline_marker(m.id,**values)
 
 
@@ -327,7 +335,7 @@ def test_aggregate_text_budget_exact_boundary_and_one_over_all_entrypoints():
     records=budget_markers()
     assert sum(len(m.id)+len(m.name)+len(m.comment) for m in records)==MAX_TIMELINE_MARKER_TEXT
     validate_timeline_markers(records)
-    wire=[asdict(m) for m in records]
+    wire=[wire_marker(m) for m in records]
     assert timeline_markers_from_dict(wire)==records
     # Worst case non-BMP JSON escaping is 12 bytes per code point. Even the
     # ASCII-escaped representation remains under the existing 32MiB cap.
@@ -335,7 +343,7 @@ def test_aggregate_text_budget_exact_boundary_and_one_over_all_entrypoints():
     over=[*records[:-1],replace(records[-1],comment=records[-1].comment+'🎬')]
     with pytest.raises(ValueError,match='2000000 code-point'):validate_timeline_markers(over)
     with pytest.raises(ValueError,match='2000000 code-point'):
-        timeline_markers_from_dict([asdict(m) for m in over])
+        timeline_markers_from_dict([wire_marker(m) for m in over])
     p=Project(timeline_markers=over)
     with pytest.raises(ValueError,match='2000000 code-point'):p.validate()
 
@@ -360,7 +368,7 @@ def test_all_unicode_noncharacters_rejected_memory_and_wire_without_normalizatio
     value='Before'+chr(codepoint)+'After'
     record=marker(**{key:value})
     with pytest.raises(ValueError,match='Invalid timeline marker '+key):validate_timeline_marker(record)
-    payload=sample().to_dict();payload['timeline_markers']=[asdict(record)];before=deepcopy(payload)
+    payload=sample().to_dict();payload['timeline_markers']=[wire_marker(record)];before=deepcopy(payload)
     with pytest.raises(ValueError,match='Invalid timeline marker '+key):Project.from_dict(payload)
     assert payload==before
 

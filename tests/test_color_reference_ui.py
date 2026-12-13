@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QStyle, QStyleOptionCom
 
 from lumen.i18n import get_locale, set_locale, tr
 from lumen.model import Clip, Editor, Media, Project
-from lumen.ui import MainWindow
+from lumen.ui import IconButton, MainWindow
 
 
 @pytest.fixture(scope='module')
@@ -306,6 +306,38 @@ def test_mismatched_aspect_keeps_letterbox_and_wipe_does_not_leak_current_pixels
         viewer.close(); viewer.deleteLater(); app.processEvents()
 
 
+def test_reference_combo_resizes_for_live_language_and_font_changes(window, app, tmp_path):
+    w = window
+    combo = w.comparison_mode_choice
+    before = transaction_state(w)
+    activate_synthetic(w, tmp_path)
+    assert w.capture_reference()
+    saved = w.video.reference
+    original = QFont(combo.font())
+    larger = QFont(original)
+    if original.pixelSize() > 0:
+        larger.setPixelSize(original.pixelSize() + 5)
+    else:
+        larger.setPointSizeF(original.pointSizeF() + 3)
+    try:
+        for font in (original, larger, original):
+            combo.setFont(font)
+            for locale in ('en-US', 'zh-CN', 'en-US'):
+                set_locale(locale)
+                widths = []
+                for mode in ('off', 'side_by_side', 'wipe'):
+                    choose(combo, mode)
+                    app.processEvents()
+                    geometry = control_geometry(combo)
+                    assert geometry['text_fits'], geometry
+                    widths.append(combo.width())
+                assert len(set(widths)) == 1  # Don't shift nearby controls on selection.
+        assert transaction_state(w) == before
+        assert w.video.reference is saved
+    finally:
+        combo.setFont(original)
+
+
 @pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])
 @pytest.mark.parametrize('scale', [1., 1.25, 1.5, 2.])
 def test_narrow_reference_controls_at_real_fractional_dpi(tmp_path, locale, scale):
@@ -341,7 +373,12 @@ def test_narrow_reference_controls_at_real_fractional_dpi(tmp_path, locale, scal
         assert record['scopes_fully_visible'] and record['scope_canvas_height'] >= 44
         assert record['video_fully_visible']
         assert record['viewer_width'] <= 470
-        assert all(row['fully_visible'] and row['text_fits'] for row in record['controls'])
+        for row in record['controls']:
+            assert row['fully_visible'], row
+            assert row['center_reachable'], row
+            assert row['text_fits'], row
+            if row['icon_only']:
+                assert row['icon_present'] and row['accessible_name'] and row['tooltip'], row
         assert record['controls_overlap'] is False
         assert record['wipe_visible'] == (record['mode'] == 'wipe')
         assert record['wipe_fully_visible']
@@ -359,11 +396,23 @@ def control_geometry(widget):
         text_width = widget.fontMetrics().horizontalAdvance(widget.currentText())
         usable_width = box.width()
         text = widget.currentText()
+    elif isinstance(widget, IconButton):
+        text = widget.text()
+        text_width = 0  # IconButton clears option.text before drawing.
+        usable_width = widget.width()
     else:
         text = widget.text()
         text_width = widget.fontMetrics().horizontalAdvance(text)
-        usable_width = widget.width() - (16 if widget.inherits('QPushButton') else 0)
-    return dict(text=text, rect=[widget.x(), widget.y(), widget.width(), widget.height()],
+        usable_width = widget.rect().width()
+    icon_only = isinstance(widget, IconButton)
+    # Offscreen fractional DPI can place parts of this logical test window
+    # outside the virtual screen. Test the real child stacking in the window.
+    top = widget.window()
+    hit = top.childAt(widget.mapTo(top, widget.rect().center()))
+    return dict(text=text, icon_only=icon_only,
+                icon_present=icon_only and not widget.icon().isNull(),
+                accessible_name=widget.accessibleName(), tooltip=bool(widget.toolTip()),
+                center_reachable=hit is widget or (hit is not None and widget.isAncestorOf(hit)), rect=[widget.x(), widget.y(), widget.width(), widget.height()],
                 fully_visible=widget.visibleRegion().boundingRect() == widget.rect(),
                 text_fits=text_width <= usable_width,
                 text_width=text_width, usable_width=usable_width)

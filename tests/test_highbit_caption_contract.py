@@ -164,7 +164,14 @@ def test_capability_failure_never_publishes_or_grades(project, tmp_path, monkeyp
     finally: engine.close()
 
 
-def test_legacy_preview_does_not_require_highbit_capability(project, monkeypatch):
+def test_legacy_preview_does_not_require_highbit_capability(project, monkeypatch, tmp_path):
+    from test_caption_font_snapshot import make_font
+    # Exercise real glyph preparation without assuming a particular OS font.
+    family = 'Legacy Caption Fixture'
+    font = make_font(tmp_path / 'fonts' / 'fixture.otf', family=family)
+    project.caption_style.font_family = family
+    project.caption_style.font_directory = str(font.parent)
+    project.captions[0].text = 'AB'  # Both glyphs are in the generated face.
     engine = RenderEngine(timeout=10)
     def forbidden(*args, **kwargs):
         pytest.fail('8-bit compilation must not run high-bit probe')

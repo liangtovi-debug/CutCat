@@ -20,11 +20,12 @@ import threading
 from typing import Iterator
 from uuid import UUID, uuid4
 
-from .model import Project
+from .model import MAX_PROJECT_BYTES, Project
+from .derived_media import archive_generated, generated_directory, managed_source
 
 FORMAT = "cutcat-project-recovery"
 VERSION = 1
-MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+MAX_SNAPSHOT_BYTES = MAX_PROJECT_BYTES
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _SNAPSHOT = re.compile(rf"cutcat-({_UUID})\.([0-9]{{20}})\.json\Z")
 _TEMP = re.compile(rf"\.cutcat-({_UUID})\.[0-9a-f]{{32}}\.tmp\Z")
@@ -500,6 +501,22 @@ class RecoveryStore:
         with self._mutex:
             self._directory(create=False)
             self._protect_inputs(data, original)
+            previous = original or getattr(project, "_last_saved_path", None)
+            moves = []
+            for item in data["media"]:
+                path = Path(item["path"])
+                if item.get("sound_provenance") and not path.is_file():
+                    filename = item["sound_provenance"]["output_sha256"] + ".wav"
+                    item["path"] = str(managed_source(path, previous, "sounds", filename))
+                elif digest := project.derived_media_digest(path):
+                    name = "cutcat-derived-" + digest + path.suffix.lower()
+                    source = managed_source(path, previous, "derived", name)
+                    if source.is_file():
+                        target = generated_directory() / name
+                        item["path"] = str(target)
+                        if source != target:
+                            moves.append((source, target.parent, digest))
+            self._protect_inputs(data, original)
             if not self.acquire(identity):
                 raise RecoveryBusyError("Recovery is open in another editor")
             with self._transaction():
@@ -529,6 +546,8 @@ class RecoveryStore:
                 payload = (json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
                 if len(payload) > MAX_SNAPSHOT_BYTES:
                     raise RecoveryError("Recovery snapshot exceeds 32 MiB")
+                for source, directory, digest in moves:
+                    archive_generated(source, directory, digest)
                 name = f"cutcat-{identity}.{generation:020d}.json"
                 temporary = f".cutcat-{identity}.{uuid4().hex}.tmp"
                 fd = self._open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL)

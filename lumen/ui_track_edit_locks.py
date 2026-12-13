@@ -2,6 +2,7 @@
 from PySide6.QtCore import QObject, QEvent, Qt, QRect
 from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit, QSlider, QTabBar
 
+from .color_widgets import ResolveSliderBar
 from .i18n_widgets import QLabel
 from .i18n import tr
 from .ui_recovery import project_fingerprint
@@ -92,14 +93,29 @@ class TrackEditLocksMixin:
         if not hasattr(self, '_locked_editor_controls'):
             self._locked_editor_controls = _LockedEditorControls(self)
         inspection = {self.wheel_choice, self.curve_choice, self.color_details_toggle,
-                      self.speech_info_button, self.copy_grade_button}
+                      self.speech_info_button, self.copy_grade_button,
+                      *getattr(self, 'wheel_pills', ()),
+                      *getattr(self, 'wheel_group_buttons', {}).values(),
+                      *getattr(self, 'curve_channel_pills', ()),
+                      *getattr(self, 'beauty_sub_buttons', {}).values()}
         types = (QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit,
-                 QPlainTextEdit, QTextEdit, QSlider)
-        controls = [control for control in self.inspector.findChildren(QObject)
+                 QPlainTextEdit, QTextEdit, QSlider, ResolveSliderBar)
+        roots = [self.inspector]
+        if hasattr(self, 'audio_panel'):
+            roots.append(self.audio_panel)
+        if hasattr(self, 'beauty_panel'):
+            roots.append(self.beauty_panel)
+        controls = [control for root in roots for control in root.findChildren(QObject)
                     if isinstance(control, types) and control not in inspection
                     and not isinstance(control.parentWidget(), QTabBar)]
         controls.extend([self.curve_editor, self.selective_curve_control,
                          *self.wheel_controls.values()])
+        if hasattr(self, 'precision_wheel'):
+            controls.extend([self.precision_wheel, self.precision_master])
+        for gallery_name in ('clip_quick_tools', 'color_look_gallery', 'audio_tools_gallery', 'beauty_preset_gallery', 'mask_shape_gallery'):
+            gallery = getattr(self, gallery_name, None)
+            if gallery is not None:
+                controls.append(gallery)
         self._locked_editor_controls.lock(controls)
 
     def selection_edit_locked(self):
@@ -154,10 +170,17 @@ class TrackEditLocksMixin:
         # guard below still disables every affected editing leaf.
         roll_inspection = getattr(self, 'can_inspect_linked_roll', lambda: False)()
         self.inspector.setEnabled(self.selected_parameter_clip() is not None or roll_inspection)
+        if hasattr(self, 'audio_panel'):
+            self.audio_panel.setEnabled(self.selected_parameter_clip() is not None and not roll_inspection)
         self._lock_inspector_editing_controls(locked)
         self.clip_effects_panel.setEnabled(not locked)
-        for control in (self.inspector, self.clip_effects_panel, self.split_clip_button,
-                        self.delete_clips_button, self.video_transition_button):
+        targets = [self.inspector, self.clip_effects_panel, self.split_clip_button,
+                   self.delete_clips_button, self.video_transition_button]
+        if hasattr(self, 'audio_panel'):
+            targets.append(self.audio_panel)
+        if hasattr(self, 'beauty_panel'):
+            targets.append(self.beauty_panel)
+        for control in targets:
             if not hasattr(control, '_unlocked_tooltip'):
                 control._unlocked_tooltip = getattr(control, '_translation_bindings', {}).get('setToolTip', control.toolTip())
             control.setToolTip(reason if locked else control._unlocked_tooltip)
@@ -166,7 +189,7 @@ class TrackEditLocksMixin:
         self.delete_clips_button.setEnabled(not locked and bool(self.selected_clip_ids)
                                             and self.active_selection_type == 'clip')
         self.video_transition_button.setEnabled(not locked)
-        insert_locked = self.project.is_track_edit_locked(self.track_choice.currentIndex())
+        insert_locked = self.project.is_track_edit_locked(self.track_choice.currentData())
         self.add_media_button.setEnabled(not insert_locked)
         self.add_media_button.setToolTip(tr('The chosen track is edit-locked. Unlock it to insert media.') if insert_locked else tr('Add to\nselected track'))
         self.timeline.refresh_track_lock_buttons()

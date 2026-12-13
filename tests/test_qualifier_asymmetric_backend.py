@@ -7,7 +7,7 @@ import colorsys
 import numpy as np
 import pytest
 
-from lumen.model import Project, VERSION
+from lumen.model import Project, SPLIT_SCREEN_VERSION, VERSION
 from lumen.qualifier import (ASYMMETRIC_SOFTNESS_FIELDS, QualifierRange,
     QualifierSettings, _interval_weight, qualifier_mask, range_softness)
 from lumen.qualifier_picker import (add_qualifier_range, initialize_from_sample,
@@ -168,7 +168,7 @@ def test_schema24_all_edge_fields_required_and_roundtrip_is_independent():
     for name in ASYMMETRIC_SOFTNESS_FIELDS:
         missing=deepcopy(payload); del missing['clips'][0]['grade']['qualifier'][name]
         with pytest.raises(ValueError): Project.from_dict(missing)
-    payload['version']=VERSION + 1
+    payload['version']=SPLIT_SCREEN_VERSION + 1
     with pytest.raises(ValueError,match='Unsupported'): Project.from_dict(payload)
 
 

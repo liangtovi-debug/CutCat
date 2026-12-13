@@ -13,7 +13,7 @@ from fractions import Fraction
 import math
 import os
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time
@@ -26,6 +26,8 @@ from .timing import sample_boundary
 
 MAX_SECONDS = 10
 MAX_FRAMES = 600
+MAX_SHORT_EDGE = 1080
+MAX_LONG_EDGE = 1920
 MAX_TIMEOUT = 120.0
 MAX_SOURCE_SECONDS = 300
 MAX_CACHE_BYTES = 1024 * 1024 * 1024
@@ -108,8 +110,11 @@ def validate_range(project, start_frame, end_frame):
     if (end_frame - start_frame > MAX_FRAMES
             or Fraction(end_frame - start_frame, 1) / project.fps > MAX_SECONDS):
         raise RangePreviewError('Range preview supports at most 10 seconds and 600 frames. ' + FALLBACK)
-    if (project.width > 1920 or project.height > 1080 or project.width % 2 or project.height % 2):
-        raise RangePreviewError('Range preview needs an even SDR canvas up to 1920 x 1080. ' + FALLBACK)
+    short_edge, long_edge = sorted((project.width, project.height))
+    if (short_edge > MAX_SHORT_EDGE or long_edge > MAX_LONG_EDGE
+            or short_edge % 2 or long_edge % 2):
+        raise RangePreviewError('Range preview needs an even SDR canvas with short edge at most '
+                                '1080 and long edge at most 1920. ' + FALLBACK)
     from .video_transition import plan_video_transitions
     if any(p.start < end_frame and p.end > start_frame for p in plan_video_transitions(project)):
         raise RangePreviewError('Range preview does not support an active video transition. ' + FALLBACK)
@@ -118,7 +123,7 @@ def validate_range(project, start_frame, end_frame):
         raise RangePreviewError('Range preview supports at most 32 intersecting clips. ' + FALLBACK)
     media = {m.id: m for m in project.media}
     for clip in clips:
-        if clip.track >= 2:
+        if project.is_audio_track(clip.track):
             continue
         if clip.stabilization.enabled and clip.stabilization.strength > 0:
             raise RangePreviewError('Range preview does not support active stabilization. ' + FALLBACK)
@@ -143,7 +148,7 @@ def _dependencies(project, start, end, guard):
         if identity not in seen:
             seen[identity] = _self_contained_source(identity[0], guard, guard.deadline)
         dependencies.append(('source', clip.id, identity, seen[identity]))
-        if clip.track < 2:
+        if project.is_video_track(clip.track):
             dependencies.append(('lut', clip.id, _grade_lut_identity(clip.grade, guard, guard.deadline)))
     from .sticker_assets import verify_sticker
     overlays = [o for o in project.overlays if o.enabled and o.start < end and o.end > start]
@@ -179,7 +184,7 @@ def _size(directory):
 
 
 def _checked_run(guard, args, *, input=None, timeout=None, capture_output=False,
-                 stdout=None, stderr=None, text=False, check=False):
+                 stdout=None, stderr=None, text=False, encoding=None, errors=None, check=False):
     """Small run-compatible adapter for existing metadata/capability probes.
 
     Keeps their parsers and exact algorithms, but owns every process and bounds
@@ -189,13 +194,15 @@ def _checked_run(guard, args, *, input=None, timeout=None, capture_output=False,
     guard.check()
     deadline = min(guard.deadline, time.monotonic() + timeout) if timeout else guard.deadline
     process = None
+    codec = encoding or 'utf-8'
+    error_handler = errors or 'replace'
     with ExitStack() as stack:
         out = stdout if stdout not in (None, subprocess.PIPE) else stack.enter_context(tempfile.TemporaryFile())
         err = stack.enter_context(tempfile.TemporaryFile())
         source = subprocess.DEVNULL
         if input is not None:
             source = stack.enter_context(tempfile.TemporaryFile())
-            source.write(input.encode() if isinstance(input, str) else input)
+            source.write(input.encode(codec, errors or 'strict') if isinstance(input, str) else input)
             source.seek(0)
         try:
             process = subprocess.Popen(args, stdin=source, stdout=out, stderr=err)
@@ -210,12 +217,13 @@ def _checked_run(guard, args, *, input=None, timeout=None, capture_output=False,
             if os.fstat(out.fileno()).st_size > 8 * 1024 * 1024 or os.fstat(err.fileno()).st_size > 65536:
                 raise RangePreviewError('Range source/capability probe exceeded its output budget. ' + FALLBACK)
             out.seek(0); err.seek(0)
-            data, errors = out.read(), err.read()
-            if text:
-                data, errors = data.decode(errors='replace'), errors.decode(errors='replace')
+            data, diagnostics = out.read(), err.read()
+            if text or encoding is not None or errors is not None:
+                data, diagnostics = (part.decode(codec, error_handler).replace('\r\n', '\n').replace('\r', '\n')
+                                     for part in (data, diagnostics))
             result = subprocess.CompletedProcess(args, process.returncode,
                 data if capture_output or stdout == subprocess.PIPE else None,
-                errors if capture_output or stderr == subprocess.PIPE else None)
+                diagnostics if capture_output or stderr == subprocess.PIPE else None)
             if check:
                 result.check_returncode()
             return result
@@ -253,15 +261,16 @@ def _encode(engine, project, start, end, output, guard):
     inputs, graph, duration = engine._compile(project, cancel=guard, frame_window=(start, end),
                                                filter_complex_threads=1)
     guard.check()
-    graph_path = Path(engine._cache_dir.name) / 'range.ffgraph'
-    graph_path.write_text(graph, encoding='utf-8')
-    command = [ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', '-filter_complex_threads', '1',
-               *inputs, '-/filter_complex', str(graph_path), '-map', '[vout]', '-map', '[aout]',
+    from .render_command import render_command
+    prefix = [ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', '-filter_complex_threads', '1']
+    suffix = ['-map', '[vout]', '-map', '[aout]',
                '-r', f'{project.fps_num}/{project.fps_den}', '-fps_mode', 'cfr',
                '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
                '-threads', '1', '-color_primaries', 'bt709', '-color_trc', 'bt709',
                '-colorspace', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-b:a', '192k',
                '-ar', '48000', '-ac', '2', '-t', _n(duration), '-movflags', '+faststart', str(output)]
+    command = render_command(prefix, inputs, graph, suffix, engine._cache_dir.name,
+                             engine._cache_lock, force_file=True)
     _run(command, 65536, guard, guard.deadline)
     guard.check()
     import json
@@ -318,7 +327,7 @@ def capture_range_preview(project, start_frame, end_frame, cancel=None, timeout=
         frames = end_frame - start_frame
         work = RangePreviewWork(tuple(c.id for c in clips),
             sum(min(c.end, end_frame) - max(c.start, start_frame) for c in clips
-                if c.track < 2 and next(m for m in detached.media if m.id == c.media_id).has_video),
+                if detached.is_video_track(c.track) and next(m for m in detached.media if m.id == c.media_id).has_video),
             frames if any(o.enabled and o.start < end_frame and o.end > start_frame for o in detached.overlays) else 0,
             frames, sample_boundary(end_frame, detached.fps, 48000) - sample_boundary(start_frame, detached.fps, 48000),
             bytes_used)

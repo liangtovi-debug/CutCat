@@ -201,7 +201,7 @@ class FrameGradePreviewDialog(QDialog):
         if window.active_selection_type != 'clip' or clip is None:
             return tr('Select a video clip to preview its grade.')
         media = next((m for m in window.project.media if m.id == clip.media_id), None)
-        if media is None or not media.has_video or clip.track >= 2:
+        if media is None or not media.has_video or not window.project.is_video_track(clip.track):
             return tr('Current-frame grade preview requires a video clip.')
         if not clip.start <= window.timeline.playhead < clip.end:
             return tr('Move the playhead inside the selected clip, then refresh.')

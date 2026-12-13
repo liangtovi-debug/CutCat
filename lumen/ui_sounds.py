@@ -2,19 +2,39 @@
 from __future__ import annotations
 from pathlib import Path
 from uuid import uuid4
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QSize, QStandardPaths, Qt, QUrl, Signal
+from PySide6.QtGui import QIcon
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QMediaDevices
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QListWidget, QMessageBox, QVBoxLayout
+from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QMessageBox, QPushButton,
+                               QSizePolicy, QStyle, QStyleOptionButton, QStylePainter, QVBoxLayout)
 from .i18n import get_locale, locale_events, tr, tr_error
-from .i18n_widgets import (QComboBox, QFormLayout, QLabel, QLineEdit, QListWidgetItem,
+from .i18n_widgets import (QComboBox, QLabel, QLineEdit, QListWidgetItem,
                            QScrollArea, QSlider, QSpinBox, QWidget)
 from .model import Media, SoundProvenance
 from .sound_library import builtin_sounds, import_sound, local_sounds, search_sounds, verify_sound
 from .sound_sources import SOURCE_FIELDS
+from .ui_card_icons import sound_filter_icon, sound_waveform_icon
+from .ui_asset_gallery import AssetGallery, DETAIL
 
 CATEGORIES = [('all', 'All sounds'), ('ui', 'UI sounds'), ('transitions', 'Transitions'),
               ('impacts', 'Impacts'), ('notifications', 'Notifications'),
               ('atmosphere', 'Atmosphere'), ('foley', 'Foley'), ('local', 'My imports')]
+
+
+class _SoundCategoryButton(QPushButton):
+    """Prefer icon + label, then just the label or icon when space is tight."""
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        available = self.width() - 10
+        if option.fontMetrics.horizontalAdvance(option.text) > available:
+            option.text = {'Notifications': 'Alerts', 'Atmosphere': 'Ambient'}.get(option.text, option.text)
+        if option.fontMetrics.horizontalAdvance(option.text) > available:
+            option.text = ''
+        elif option.fontMetrics.horizontalAdvance(option.text) + option.iconSize.width() + 5 > available:
+            option.icon = QIcon()
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
 
 
 class SoundAudition(QObject):
@@ -79,31 +99,63 @@ class SoundsPanelMixin:
         wrapper = QWidget(); wrapper.setObjectName('soundsPanel'); outer = QVBoxLayout(wrapper); outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea(); scroll.setWidgetResizable(True); self.sounds_scroll = scroll; outer.addWidget(scroll, 1)
         panel = QWidget(); scroll.setWidget(panel); layout = QVBoxLayout(panel)
-        note = QLabel(tr('Original + external CC0 sounds · offline'))
-        note.setToolTip(tr('Original synthesis and curated external CC0 sounds. Browse, audition, then insert a full sound on a music track.'))
-        note.setWordWrap(True); layout.addWidget(note)
+        layout.setContentsMargins(5, 2, 5, 6)
+        layout.setSpacing(5)
+        outer.setSpacing(5)
         self.sound_search = QLineEdit(); self.sound_search.setPlaceholderText(tr('Search sounds in Chinese or English…'))
+        self.sound_search.setClearButtonEnabled(True)
         self.sound_search.setAccessibleName(tr('Search sounds'))
-        self.sound_category = QComboBox()
+        self.sound_category = QComboBox(panel)
         for key, label in CATEGORIES:
             self.sound_category.addItem(tr(label), key)
-        search_row = QHBoxLayout(); search_row.addWidget(self.sound_search, 3); search_row.addWidget(self.sound_category, 2); layout.addLayout(search_row)
-        self.sound_list = QListWidget(); self.sound_list.setMinimumHeight(90); self.sound_list.setMaximumHeight(160)
+        self.sound_category.hide()
+        self.sound_search.setToolTip(tr('Original synthesis and curated external CC0 sounds. Browse, audition, then insert a full sound on a music track.'))
+        self.sound_import_button = self._icon_button(tr('Import local sound…'), 'icon-folder-plus.svg', self.import_sound_dialog)
+        self.sound_import_button.setToolTip(tr('Local audio only · up to 60 seconds / 64 MiB. Import makes a safe WAV copy; originals stay untouched. Only import audio you have rights to use.'))
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.sound_search, 1)
+        search_row.addWidget(self.sound_import_button)
+        outer.insertLayout(0, search_row)
+        cat_grid = QGridLayout()
+        cat_grid.setContentsMargins(0, 0, 0, 0)
+        cat_grid.setSpacing(3)
+        self._sound_cat_pills = {}
+        for idx, (key, label) in enumerate(CATEGORIES):
+            pill = _SoundCategoryButton(tr(label))
+            pill.setIcon(sound_filter_icon(key))
+            pill.setIconSize(QSize(15, 15))
+            pill.setObjectName('soundCatChip')
+            pill.setCheckable(True)
+            pill.setChecked(idx == 0)
+            pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pill.setToolTip(tr(label))
+            pill.clicked.connect(lambda _=False, k=key: self._select_sound_category_pill(k))
+            cat_grid.addWidget(pill, idx // 4, idx % 4)
+            self._sound_cat_pills[key] = pill
+        layout.addLayout(cat_grid)
+        self.sound_list = AssetGallery('soundGallery', sound=True)
+        self.sound_list.setAccessibleName(tr('Sound library'))
+        self.sound_list.setAccessibleDescription(tr('Click to audition or stop · + to insert'))
+        self.sound_list.itemClicked.connect(self._toggle_sound_card)
+        self.sound_list.addRequested.connect(self.insert_sound)
         layout.addWidget(self.sound_list, 1)
         self.sound_details = QLabel(); self.sound_details.setTextFormat(Qt.TextFormat.PlainText)
         self.sound_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.sound_details.setWordWrap(True); layout.addWidget(self.sound_details)
         row = QHBoxLayout()
-        self.sound_preview_button = self._button(tr('Audition'), self.preview_sound)
-        self.sound_stop_button = self._button(tr('Stop audition'), self.sound_audition.stop)
+        self.sound_preview_button = self._icon_button(tr('Audition'), 'icon-play.svg', self.preview_sound)
+        self.sound_stop_button = self._icon_button(tr('Stop audition'), 'icon-stop-audition.svg', self.sound_audition.stop)
         self.sound_insert_button = self._button(tr('Insert sound'), self.insert_sound, True)
         self.sound_insert_button.setToolTip(tr('No ripple or overwrite. Overlaps on the same track are rejected. Save the project and keep its .assets folder beside it to carry inserted sounds.'))
-        row.addWidget(self.sound_preview_button); row.addWidget(self.sound_stop_button); row.addWidget(self.sound_insert_button)
-        form = QFormLayout()
         self.sound_volume = QSlider(Qt.Orientation.Horizontal); self.sound_volume.setRange(0, 100); self.sound_volume.setValue(35)
         self.sound_volume.setToolTip(tr('Audition volume only. Timeline gain is unchanged.'))
         self.sound_volume.valueChanged.connect(lambda value: self.sound_audition.set_volume(value / 100))
-        form.addRow(tr('Audition volume'), self.sound_volume)
+        self.sound_volume.setAccessibleName(tr('Audition volume'))
+        row.addWidget(self.sound_preview_button)
+        row.addWidget(self.sound_stop_button)
+        row.addWidget(self.sound_volume, 1)
+        row.addWidget(self.sound_insert_button)
         self.sound_track = QComboBox(); self.sound_track.addItem(tr('Music 1'), 2); self.sound_track.addItem(tr('Music 2'), 3)
         self.sound_track.setAccessibleName(tr('Target track')); self.sound_track.setToolTip(tr('Target track'))
         self.sound_position = QComboBox()
@@ -119,11 +171,7 @@ class SoundsPanelMixin:
         self.sound_position.currentIndexChanged.connect(lambda _: (self.sound_start.setEnabled(self.sound_position.currentData() == 'frame'), self.sound_frame_row.setVisible(self.sound_position.currentData() == 'frame')))
         outer.addWidget(self.sound_frame_row)
         outer.addLayout(row)
-        layout.addLayout(form)
-        self.sound_import_button = self._button(tr('Import local sound…'), self.import_sound_dialog); outer.addWidget(self.sound_import_button)
-        self.sound_import_button.setToolTip(tr('Local audio only · up to 60 seconds / 64 MiB. Import makes a safe WAV copy; originals stay untouched. Only import audio you have rights to use.'))
-        note = QLabel(tr('Local only · 60 s / 64 MiB max. Use audio you have rights to.'))
-        note.setWordWrap(True); layout.addWidget(note)
+        layout.addStretch()
         self.sound_status = QLabel(); self.sound_status.setWordWrap(True); self.sound_status.hide(); outer.addWidget(self.sound_status)
         self.sound_list.currentItemChanged.connect(self.select_sound)
         self.sound_search.textChanged.connect(self.filter_sounds)
@@ -136,10 +184,33 @@ class SoundsPanelMixin:
         self.sound_status.setText(message)
         self.sound_status.setVisible(bool(message))
 
+    def _select_sound_category_pill(self, key):
+        idx = self.sound_category.findData(key)
+        if idx >= 0:
+            self.sound_category.setCurrentIndex(idx)
+            self._sync_sound_category_pills()
+
+    def _sync_sound_category_pills(self):
+        active = self.sound_category.currentData()
+        for key, label in CATEGORIES:
+            pill = self._sound_cat_pills.get(key)
+            if pill is not None:
+                pill.setText(tr(label))
+                pill.setToolTip(tr(label))
+                pill.setChecked(key == active)
+
+    def _toggle_sound_card(self, item):
+        if self.sound_audition.sound_id == item.data(Qt.ItemDataRole.UserRole):
+            self.sound_audition.stop()
+        else:
+            self.preview_sound()
+
     def _sound_audition_changed(self, sound_id):
         if self._sound_was_playing and not sound_id:
             self.show_sound_status(tr('Audition stopped. The timeline is unchanged.'))
         self._sound_was_playing = bool(sound_id)
+        self.sound_list.playing_id = sound_id
+        self.sound_list.viewport().update()
         self.update_sound_controls()
 
     def load_sound_catalog(self):
@@ -160,6 +231,7 @@ class SoundsPanelMixin:
         return next((entry for entry in self.sound_entries if entry.id == sid), None)
 
     def filter_sounds(self, *_):
+        self._sync_sound_category_pills()
         old = self.selected_sound()
         self.sound_audition.stop()
         entries = self.sound_entries
@@ -171,20 +243,27 @@ class SoundsPanelMixin:
         self.sound_list.blockSignals(True); self.sound_list.clear()
         for entry in entries:
             name = entry.name_zh if get_locale() == 'zh-CN' else entry.name_en
-            item = QListWidgetItem(f'{name}  ·  {entry.duration:.2f}s')
+            palette = 'local' if entry.origin == 'user-imported' else entry.category
+            item = QListWidgetItem(sound_waveform_icon(palette, entry.waveform), name)
+            item.setData(DETAIL, f'{entry.duration:.2f}s')
             item.setData(Qt.ItemDataRole.UserRole, entry.id)
-            item.setToolTip(' / '.join(entry.tags))
+            item.setToolTip(f'{name} ({entry.duration:.2f}s)\n' + ' / '.join(entry.tags)
+                            + '\n' + tr('Click to audition or stop · + to insert'))
             self.sound_list.addItem(item)
             if old and entry.id == old.id:
                 self.sound_list.setCurrentItem(item)
         if self.sound_list.currentRow() < 0 and entries:
             self.sound_list.setCurrentRow(0)
         self.sound_list.blockSignals(False)
+        self.sound_list.reflow()
+        if self.sound_list.currentItem():
+            self.sound_list.scrollToItem(self.sound_list.currentItem())
         self.select_sound()
 
     def select_sound(self, *_):
         self.sound_audition.stop()
         entry = self.selected_sound()
+        self.sound_details.setVisible(entry is not None)
         if entry:
             if entry.origin == 'external-cc0':
                 rights = tr('External sound · {license}\nAuthor: {author}\nSource: {source_name}',

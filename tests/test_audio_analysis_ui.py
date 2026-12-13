@@ -296,7 +296,7 @@ def test_audio_backend_errors_have_explicit_localized_boundary():
 def test_preview_and_export_cannot_overlap_analysis_but_edits_remain_available(window, monkeypatch):
     started, release = held_analysis(monkeypatch, window)
     import lumen.ui as core
-    monkeypatch.setattr(core, 'choose_export_profile', lambda *args: pytest.fail('Export dialog must not open'))
+    monkeypatch.setattr(core, 'choose_export_settings', lambda *args: pytest.fail('Export dialog must not open'))
     dialog = open_audio_analysis(window); dialog.analyze()
     try:
         assert started.wait(2)
@@ -318,7 +318,12 @@ def test_preview_and_export_cannot_overlap_analysis_but_edits_remain_available(w
 def test_source_change_is_detected_by_visible_dialog_timer_without_user_action(window, monkeypatch):
     dialog = completed(window, monkeypatch)
     Path(window.project.media[0].path).write_bytes(b'updated source contents')
-    QTest.qWait(750)
+    # Drive the real timer without one long Qt wait: on Windows that wait can
+    # starve the Python scanner while the dialog is already in 'checking'.
+    deadline = time.monotonic() + 2
+    while dialog.state != 'stale' and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(.005)
     assert dialog.state == 'stale' and dialog.result is None
 
 

@@ -1,0 +1,144 @@
+"""Bounded background thumbnail extraction for media bin and timeline filmstrips.
+
+All FFmpeg decoding runs on a single background worker thread and never touches
+project state, undo history, or render caches. Missing or synthetic paths fail
+silently without blocking the UI thread.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from . import media_process as subprocess
+
+from PySide6.QtCore import QObject, QTimer
+from PySide6.QtGui import QImage, QPixmap
+
+from .media import ffmpeg_binary
+
+_MAX_CACHE = 256
+_MAX_PENDING = 48
+
+
+def _run_extract(target: Path, seconds: float, width: int, height: int) -> bytes | None:
+    expected = width * height * 3
+    vf = (f'scale=iw*sar:ih,scale={width}:{height}:force_original_aspect_ratio=increase,'
+          f'crop={width}:{height},setsar=1')
+    cmd = [
+        ffmpeg_binary(), '-v', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe',
+        '-ss', f'{max(0.0, float(seconds)):.3f}', '-i', str(target),
+        '-map', '0:V:0', '-an', '-frames:v', '1',
+        '-vf', vf, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+    ]
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5, creationflags=creationflags,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or len(proc.stdout) != expected:
+        return None
+    return proc.stdout
+
+
+def _mean_brightness(raw: bytes) -> float:
+    if not raw:
+        return 0.0
+    step = max(1, len(raw) // 384)
+    sample = raw[::step]
+    return sum(sample) / len(sample)
+
+
+def _extract_rgb(path: str, seconds: float, width: int, height: int) -> bytes | None:
+    target = Path(path)
+    if not target.is_file():
+        return None
+    raw = _run_extract(target, seconds, width, height)
+    if raw is None:
+        return None
+    # Rescue dark opening fade-ins with one bounded forward probe.
+    if float(seconds) >= 1.0 and _mean_brightness(raw) < 16.0:
+        alt = _run_extract(target, float(seconds) + 18.0, width, height)
+        if alt is not None and _mean_brightness(alt) > _mean_brightness(raw):
+            return alt
+    return raw
+
+
+class ThumbnailController(QObject):
+    """Non-blocking, bounded LRU thumbnail cache for Qt widgets."""
+
+    def __init__(self, parent, on_ready):
+        super().__init__(parent)
+        self._on_ready = on_ready
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cutcat-thumb')
+        self._cache: OrderedDict[tuple, QPixmap | None] = OrderedDict()
+        self._inflight: dict[tuple, object] = {}
+        self._closed = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._poll)
+
+    def get(self, path: str, seconds: float, width: int, height: int) -> QPixmap | None:
+        if self._closed or not path or str(path).startswith('compound://'):
+            return None
+        try:
+            st = Path(path).stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+        bucket = round(max(0.0, float(seconds)) * 4) / 4.0
+        key = (path, stamp, bucket, width, height)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
+        if key not in self._inflight and len(self._inflight) < _MAX_PENDING:
+            future = self._pool.submit(_extract_rgb, path, bucket, width, height)
+            self._inflight[key] = future
+            if not self._timer.isActive():
+                self._timer.start()
+        return None
+
+    def _poll(self):
+        if self._closed:
+            self._timer.stop()
+            return
+        done = [key for key, future in self._inflight.items() if future.done()]
+        updated = False
+        for key in done:
+            future = self._inflight.pop(key)
+            _, _, _, width, height = key
+            pixmap = None
+            try:
+                data = future.result()
+                if data is not None:
+                    image = QImage(data, width, height, width * 3, QImage.Format.Format_RGB888).copy()
+                    pixmap = QPixmap.fromImage(image)
+            except Exception:
+                pixmap = None
+            self._cache[key] = pixmap
+            self._cache.move_to_end(key)
+            while len(self._cache) > _MAX_CACHE:
+                self._cache.popitem(last=False)
+            if pixmap is not None:
+                updated = True
+        if not self._inflight:
+            self._timer.stop()
+        if updated:
+            self._on_ready()
+
+    def suspend(self):
+        self._timer.stop()
+
+    def resume(self):
+        if not self._closed and self._inflight:
+            self._timer.start()
+
+    def close(self):
+        self._closed = True
+        self._timer.stop()
+        for future in self._inflight.values():
+            future.cancel()
+        self._inflight.clear()
+        self._pool.shutdown(wait=False)

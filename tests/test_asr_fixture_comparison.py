@@ -227,6 +227,27 @@ def test_total_deadline_skips_remaining_matrix(comparison):
     assert all(r['status'] == 'skipped' and r['skip_reason'] == 'total_timeout' for r in report['runs'][1:])
 
 
+def test_fired_total_deadline_does_not_start_another_adapter_on_coarse_elapsed(comparison, monkeypatch):
+    calls = []
+    def execute(audio, config, timeout, cancel, transcriber):
+        calls.append(timeout)
+        # Native Windows evidence: total timer fired at 20 ms, while the
+        # legacy reporting clock measured about 15 ms for that execution.
+        return {'status': 'timed_out', 'elapsed_seconds': .015,
+                'raw_segments': [], 'raw_output': None, 'error': None}
+    monkeypatch.setattr(runner, '_execute', execute)
+
+    report = runner.run_comparison(**{**comparison, 'total_timeout_seconds': .02})
+    assert calls == [.02]
+    assert report['status'] == 'timed_out'
+    assert report['execution_seconds'] == .015  # Keep the observed duration.
+    assert report['runs'][0]['status'] == 'timed_out'
+    assert all(r['status'] == 'skipped' and r['skip_reason'] == 'total_timeout'
+               for r in report['runs'][1:])
+    assert report['inputs_unchanged'] is True
+    assert json.loads(comparison['output_path'].read_text(encoding='utf-8')) == report
+
+
 def test_pre_cancel_skips_all_and_preserves_report(comparison):
     cancel = threading.Event()
     cancel.set()

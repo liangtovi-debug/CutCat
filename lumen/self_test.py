@@ -4,7 +4,7 @@ import hashlib
 import os
 import platform
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import sys
 import time
 
@@ -260,6 +260,17 @@ def run(directory):
         raise
 
 
+def _self_test_window(folder):
+    from PySide6.QtCore import QSettings
+    from .ui import MainWindow
+    # Qt's default application-data directory is not a smoke-test sandbox.
+    # Keep synthetic recovery state alongside the isolated preferences.
+    return MainWindow(
+        workspace_settings=QSettings(str(folder / 'ui-settings.ini'), QSettings.Format.IniFormat),
+        recovery_root=folder / 'recovery',
+    )
+
+
 def _run(folder):
     from .caption_runtime import require_capability
     caption_runtime = require_capability()
@@ -275,9 +286,9 @@ def _run(folder):
     from .sound_library import builtin_sounds, verify_sound
     from .render import RenderEngine
     sounds = builtin_sounds()
-    if (len(sounds) != 77 or sum(entry.origin == 'procedural' for entry in sounds) != 24
+    if (len(sounds) != 93 or sum(entry.origin == 'procedural' for entry in sounds) != 40
             or sum(entry.origin == 'external-cc0' for entry in sounds) != 53):
-        raise RuntimeError('Packaged sound library must contain 24 original and 53 external CC0 sounds')
+        raise RuntimeError('Packaged sound library must contain 40 original and 53 external CC0 sounds')
     for entry in sounds:
         verify_sound(entry)
     app = QApplication.instance() or QApplication([])
@@ -403,10 +414,8 @@ def _run(folder):
             raise RuntimeError('Native Qt video decoding failed: ' + error)
         # Exercise the actual frozen MainWindow, not only media imports. These
         # images contain a real rendered frame from the shared evaluator.
-        from PySide6.QtCore import QSettings
         from .model import Editor
-        from .ui import MainWindow
-        window = MainWindow(workspace_settings=QSettings(str(folder / 'ui-settings.ini'), QSettings.Format.IniFormat))
+        window = _self_test_window(folder)
         screenshots = []
         try:
             window.editor = Editor(project); window.refresh(); window.select_clip('clip')

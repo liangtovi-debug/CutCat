@@ -14,6 +14,7 @@ import json
 import re
 import sys
 
+from shiboken6 import isValid
 from PySide6.QtCore import QObject, QEvent, QSettings, Qt, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
@@ -37,6 +38,7 @@ _COMMAND_LIST = (
     Command('file.new', 'New project…', 'File'),
     Command('file.open', 'Open project…', 'File'),
     Command('file.save', 'Save', 'File'),
+    Command('file.save_copy', 'Save a copy…', 'File'),
     Command('file.save_as', 'Save as…', 'File'),
     Command('file.import', 'Import…', 'File'),
     Command('file.export', 'Export…', 'File'),
@@ -53,6 +55,9 @@ _COMMAND_LIST = (
     Command('edit.group', 'Group clips', 'Edit'),
     Command('edit.ungroup', 'Ungroup clips', 'Edit'),
     Command('edit.split', 'Split at playhead', 'Edit'),
+    Command('edit.split_all', 'Split all unlocked tracks at playhead', 'Edit'),
+    Command('edit.ripple_trim_start', 'Ripple trim start to playhead', 'Edit'),
+    Command('edit.ripple_trim_end', 'Ripple trim end to playhead', 'Edit'),
     Command('edit.delete', 'Delete selected clip / caption / sticker / effect / transition', 'Edit'),
     Command('playback.toggle', 'Play / pause', 'Playback'),
     Command('playback.previous_frame', 'Previous frame', 'Playback', True),
@@ -61,15 +66,19 @@ _COMMAND_LIST = (
     Command('playback.next_five_frames', 'Forward five frames', 'Playback', True),
     Command('timeline.preview_in', 'Set preview In', 'Timeline'),
     Command('timeline.preview_out', 'Set preview Out (inclusive)', 'Timeline'),
+    Command('timeline.preview_mark_clip', 'Mark selected clip for preview', 'Timeline'),
     Command('timeline.preview_selection', 'Build and loop selection', 'Timeline'),
     Command('timeline.preview_clear', 'Clear preview selection', 'Timeline'),
     Command('timeline.markers', 'Timeline markers…', 'Timeline'),
     Command('timeline.add_marker', 'Add point marker at playhead', 'Timeline'),
+    Command('timeline.previous_edit', 'Previous clip edit', 'Timeline'),
+    Command('timeline.next_edit', 'Next clip edit', 'Timeline'),
     Command('timeline.previous_marker', 'Previous marker', 'Timeline'),
     Command('timeline.next_marker', 'Next marker', 'Timeline'),
     Command('timeline.snapping', 'Toggle snapping', 'Timeline'),
     Command('timeline.master_gain', 'Master output gain…', 'Timeline'),
     Command('timeline.analyze_audio', 'Analyze timeline audio…', 'Timeline'),
+    Command('app.command_palette', 'Command Palette', 'Settings'),
     Command('app.shortcuts', 'Keyboard shortcuts…', 'Settings'),
 )
 COMMANDS = {command.id: command for command in _COMMAND_LIST}
@@ -85,21 +94,26 @@ def default_bindings(profile: str) -> dict[str, tuple[str, ...]]:
     return {
         'file.new': (f'{primary}+N',), 'file.open': (f'{primary}+O',),
         'file.save': (f'{primary}+S',), 'file.save_as': (f'{primary}+Shift+S',),
+        'file.save_copy': (f'{primary}+Alt+S',),
         'file.import': (f'{primary}+I',), 'file.export': (f'{primary}+M',),
         'edit.undo': (f'{primary}+Z',), 'edit.redo': (f'{primary}+Shift+Z',),
         'edit.copy_clips': (f'{primary}+C',), 'edit.paste_clips': (f'{primary}+V',), 'edit.separate_audio': (), 'edit.reattach_audio': (),
         'edit.link_av': (), 'edit.unlink_av': (), 'edit.joint_slip': (), 'edit.audio_roll': (),
         'edit.group': (f'{primary}+G',), 'edit.ungroup': (f'{primary}+Shift+G',),
-        'edit.split': (f'{primary}+K',), 'edit.delete': ('Backspace', 'Delete'),
+        'edit.split': (f'{primary}+K',), 'edit.split_all': (f'{primary}+Shift+K',), 'edit.delete': ('Backspace', 'Delete'),
+        'edit.ripple_trim_start': ('Q',), 'edit.ripple_trim_end': ('W',),
         'playback.toggle': ('Space',), 'playback.previous_frame': ('Left',),
         'playback.next_frame': ('Right',), 'playback.previous_five_frames': ('Shift+Left',),
         'playback.next_five_frames': ('Shift+Right',),
         'timeline.preview_in': ('I',), 'timeline.preview_out': ('O',),
+        'timeline.preview_mark_clip': ('X',),
         'timeline.preview_selection': ('Shift+Space',), 'timeline.preview_clear': (),
         'timeline.markers': (), 'timeline.add_marker': ('M',),
+        'timeline.previous_edit': ('Up',), 'timeline.next_edit': ('Down',),
         'timeline.previous_marker': (f'{primary}+Shift+Left',),
         'timeline.next_marker': (f'{primary}+Shift+Right',),
         'timeline.snapping': ('S',), 'timeline.master_gain': (), 'timeline.analyze_audio': (), 'app.shortcuts': (f'{primary}+Alt+K',),
+        'app.command_palette': (f'{primary}+Shift+P',),
     }
 
 
@@ -300,13 +314,21 @@ class ShortcutController(QObject):
                     or not isinstance(data['profiles'], dict) or set(data['profiles']) != set(PROFILES)):
                 raise ValueError
             # New commands must not reset or collide with existing bindings.
-            # Older saved profiles gain new commands unbound; fresh presets
-            # include the standard Group / Ungroup combinations.
+            # Explicit assignments (including empty ones) remain untouched.
+            # Restore legacy default keys only when they have no saved owner.
+            recover_defaults = ('app.command_palette', 'edit.split_all',
+                                'edit.ripple_trim_start', 'edit.ripple_trim_end',
+                                'timeline.previous_edit', 'timeline.next_edit',
+                                'timeline.preview_mark_clip', 'file.save_copy')
             optional = {'timeline.preview_in', 'timeline.preview_out', 'timeline.preview_selection', 'timeline.preview_clear', 'edit.link_av', 'edit.unlink_av', 'edit.joint_slip', 'edit.audio_roll', 'edit.reattach_audio', 'edit.separate_audio', 'timeline.analyze_audio', 'timeline.master_gain', 'edit.copy_clips', 'edit.paste_clips',
                         'edit.group', 'edit.ungroup', 'timeline.markers', 'timeline.add_marker',
-                        'timeline.previous_marker', 'timeline.next_marker'}
-            for bindings in data['profiles'].values():
+                        'timeline.previous_marker', 'timeline.next_marker', *recover_defaults}
+            for profile, bindings in data['profiles'].items():
                 if isinstance(bindings, dict) and set(COMMANDS) - optional <= set(bindings) <= set(COMMANDS):
+                    for command_id in recover_defaults:
+                        if command_id not in bindings:
+                            shortcut = default_bindings(profile)[command_id]
+                            bindings[command_id] = [] if conflict_for(bindings, command_id, shortcut) else shortcut
                     for command_id in optional:
                         bindings.setdefault(command_id, [])
             profiles = {name: validate_bindings(data['profiles'][name]) for name in PROFILES}
@@ -393,6 +415,8 @@ class ShortcutController(QObject):
         if command_id == 'edit.group': return w.can_group_selected_clips()
         if command_id == 'edit.ungroup': return w.can_ungroup_selected_clips()
         if command_id == 'edit.split': return w.can_split_selected()
+        if command_id in ('edit.ripple_trim_start', 'edit.ripple_trim_end'):
+            return w.ripple_trim_clip() is not None
         if command_id == 'edit.delete':
             if w.active_selection_type == 'transition': return w.selected_video_transition() is not None
             if w.active_selection_type == 'caption': return w.selected_caption() is not None
@@ -402,6 +426,10 @@ class ShortcutController(QObject):
         if command_id == 'playback.toggle': return w.play_button.isEnabled()
         if command_id.startswith('playback.'): return w.project.duration_frames > 0
         if command_id == 'file.export': return w.export_button.isEnabled()
+        if command_id in ('timeline.previous_edit', 'timeline.next_edit'):
+            return bool(w.project.clips)
+        if command_id == 'timeline.preview_mark_clip':
+            return w.active_selection_type == 'clip' and w.selected_clip() is not None
         if command_id == 'timeline.previous_marker': return w.adjacent_timeline_marker(-1) is not None
         if command_id == 'timeline.next_marker': return w.adjacent_timeline_marker(1) is not None
         if command_id == 'timeline.analyze_audio': return bool(w.project.clips) and not w.jobs
@@ -439,6 +467,9 @@ class ShortcutController(QObject):
             return False
         if _ancestor(focus, QDialog) or self._composing is not None:
             return False
+        if command_id in ('timeline.previous_edit', 'timeline.next_edit'):
+            timeline = self.window.timeline
+            return focus is timeline or timeline.isAncestorOf(focus)
         # All present and future non-history Edit commands inherit the safe
         # timeline focus boundary; adding a command cannot forget a whitelist.
         timeline_edit = (command_id.startswith('edit.') and command_id not in ('edit.undo', 'edit.redo')) or command_id.startswith('timeline.preview_')
@@ -467,22 +498,29 @@ class ShortcutController(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
-        if kind == QEvent.Type.InputMethod:
-            if isinstance(watched, QWidget) and watched.window() is self.window:
-                self._composing = watched if event.preeditString() else None
-            return False
         if kind in (QEvent.Type.FocusOut, QEvent.Type.Destroy):
             if watched is self._composing:
                 self._composing = None
             return False
-        if kind == QEvent.Type.WindowDeactivate and watched is self.window:
+        if kind not in (QEvent.Type.InputMethod, QEvent.Type.WindowDeactivate, QEvent.Type.KeyPress):
+            return False
+        if not isValid(self.window):
+            return False
+        host = QWidget.window(self.window)
+        owned = (isinstance(watched, QWidget) and isValid(watched) and QWidget.window(watched) is host
+                 and (watched is self.window or self.window.isAncestorOf(watched)))
+        if kind == QEvent.Type.InputMethod:
+            if owned:
+                self._composing = watched if event.preeditString() else None
+            return False
+        if kind == QEvent.Type.WindowDeactivate and watched is host:
             self._composing = None
             return False
         if kind != QEvent.Type.KeyPress or not isinstance(watched, QWidget):
             return False
         app = QApplication.instance()
-        if (not self.window.isVisible() or app.activeWindow() is not self.window
-                or watched.window() is not self.window or app.activeModalWidget() is not None
+        if (not self.window.isVisible() or app.activeWindow() is not host
+                or not owned or app.activeModalWidget() is not None
                 or app.activePopupWidget() is not None):
             return False
         try:

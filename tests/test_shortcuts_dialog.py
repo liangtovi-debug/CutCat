@@ -105,9 +105,10 @@ def test_dialog_has_complete_catalog_and_real_single_chord_editors(dialog):
 def test_search_is_bilingual_and_accepts_ids_categories_keys_in_either_locale(dialog):
     for locale in ('en', 'zh-CN'):
         set_locale(locale)
-        assert search(dialog, '分割') == {'edit.split'}
-        assert search(dialog, 'split') == {'edit.split'}
-        assert search(dialog, 'edit.split') == {'edit.split'}
+        split_commands = {'edit.split', 'edit.split_all'}
+        for query in ('分割', 'split', 'edit.split'):
+            assert search(dialog, query) == split_commands
+        assert search(dialog, 'edit.split_all') == {'edit.split_all'}
         assert search(dialog, '滚动关联音频接点') == {'edit.audio_roll'}
         assert search(dialog, 'Roll linked audio cut') == {'edit.audio_roll'}
         assert search(dialog, 'edit.audio_roll') == {'edit.audio_roll'}
@@ -250,7 +251,7 @@ def test_live_language_switch_retains_staged_slots_profile_search_selection(dial
     record(dialog.alternate_edit, 'Ctrl+Alt+F11')
     dialog.profile_combo.setCurrentIndex(dialog.profile_combo.findData('macos'))
     record(dialog.primary_edit, 'Cmd+Alt+F12')
-    assert search(dialog, '分割') == {'edit.split'}
+    assert search(dialog, '分割') == {'edit.split', 'edit.split_all'}
     staged = deepcopy(dialog.staged_profiles)
     primary = QKeySequence(dialog.primary_edit.keySequence())
     for locale, title in [('zh-CN', '键盘快捷键'), ('en', 'Keyboard shortcuts'), ('zh-CN', '键盘快捷键')]:

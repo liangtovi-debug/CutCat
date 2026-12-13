@@ -4,7 +4,9 @@ from dataclasses import dataclass
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 import pytest
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication,QMessageBox
+from lumen.i18n import get_locale, set_locale, tr
 from lumen.ui import MainWindow
 from lumen.model import Project,Editor,Caption
 from lumen.local_ai import ModelRegistry,inspect_model_files
@@ -14,10 +16,13 @@ def app():return QApplication.instance() or QApplication([])
 @pytest.fixture
 def window(app,tmp_path,monkeypatch):
     monkeypatch.setattr(QMessageBox,'warning',lambda *_:QMessageBox.StandardButton.Ok)
-    w=MainWindow();w.model_registry=ModelRegistry(tmp_path/'models.json')
+    previous_language = get_locale()
+    settings = QSettings(str(tmp_path/'workspace.ini'), QSettings.Format.IniFormat)
+    w=MainWindow(workspace_settings=settings, ui_language='en', recovery_root=tmp_path/'recovery')
+    w.model_registry=ModelRegistry(tmp_path/'models.json')
     w.editor=Editor(Project(captions=[Caption('one',10,20,'original text'),Caption('two',40,20,'coffee shop')]))
     w.refresh();yield w
-    w.dirty=False;w.close();app.processEvents()
+    w.dirty=False;w.close();app.processEvents();set_locale(previous_language)
 
 def suggestion(w,text='Corrected text'):
     c=deepcopy(w.project.captions[0]);w.ai_caption_choice.setCurrentIndex(w.ai_caption_choice.findData(c.id))
@@ -61,11 +66,13 @@ class Index:
     def __init__(self,captions):self.captions=deepcopy(captions)
     def matches(self,captions):return self.captions==captions
 
-def test_index_invalidates_for_text_timing_and_undo(window):
+@pytest.mark.parametrize('language', ['en', 'zh-CN'])
+def test_index_invalidates_for_text_timing_and_undo(window, language):
+    window.set_ui_language(language, persist=False)
     window.search_index=Index(window.project.captions)
     window.edit(lambda:window.editor.update_caption('two',start=45))
     assert window.search_index is None
-    assert 'changed' in window.ai_search_status.text()
+    assert window.ai_search_status.text() == tr('Subtitles changed. Rebuild the local index.')
     window.undo();assert window.search_index is None
 
 def test_search_jump_targets_actual_caption(window):

@@ -22,7 +22,8 @@ def verified():
 def settle(window):
     until = time.monotonic() + 5
     while window.jobs and time.monotonic() < until:
-        QTest.qWait(10)
+        QApplication.processEvents()
+        time.sleep(.01)
     QApplication.processEvents()
     assert not window.jobs
 
@@ -157,8 +158,9 @@ def test_real_analysis_measure_apply_roundtrip(window, tmp_path):
     analysis = open_audio_analysis(window)
     analysis.analyze()
     until = time.monotonic() + 20
-    while (window.jobs or analysis.state == 'checking') and time.monotonic() < until:
-        QTest.qWait(10)
+    while (window.jobs or analysis.state in ('analyzing', 'checking')) and time.monotonic() < until:
+        QApplication.processEvents()
+        time.sleep(.01)
     assert analysis.state == 'current'
     dialog = analysis.open_proposal()
     assert dialog is not None

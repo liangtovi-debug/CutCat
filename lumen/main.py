@@ -3,8 +3,6 @@ import os
 import sys
 from pathlib import Path
 
-from .branding import display_name
-
 def main(argv=None):
     args = list(argv or sys.argv)
     if len(args) == 4 and args[1] == '--lumen-tts-worker':
@@ -15,14 +13,45 @@ def main(argv=None):
         return worker_main(args[2:])
     if len(args) == 3 and args[1] == '--lumen-self-test':
         from .self_test import run
-        return run(args[2])
+        try:
+            return run(args[2])
+        except Exception as exc:
+            # run() records the failure in the requested output directory. Keep
+            # unattended windowed builds out of the bootloader's exception dialog.
+            if sys.stderr is not None:
+                print(f'Native self-test failed: {exc}', file=sys.stderr)
+            return 1
+    if args[1:2] == ['--lumen-runtime-check']:
+        import json
+        from dataclasses import asdict
+        from .render_runtime import check_render_runtime
+        if len(args) != 2:
+            print(json.dumps({'error': 'Usage: CutCat --lumen-runtime-check'}, ensure_ascii=True))
+            return 2
+        try:
+            report = check_render_runtime()
+        except (ValueError, OSError) as exc:
+            print(json.dumps({'error': str(exc)}, ensure_ascii=True))
+            return 2
+        h264_listed = not report.missing_tools and not report.missing_for_h264
+        print(json.dumps({'h264_components_listed': h264_listed, **asdict(report)}, ensure_ascii=True))
+        return 0 if h264_listed else 2
+    from .branding import display_name
     from PySide6.QtWidgets import QApplication, QMessageBox
     from PySide6.QtGui import QIcon
     app = QApplication(argv or sys.argv)
+    instance_guard = None
+    if os.environ.get('CUTCAT_ALLOW_MULTI_INSTANCE') != '1':
+        from .single_instance import SingleInstanceGuard
+        instance_guard = SingleInstanceGuard()
+        if not instance_guard.acquire(activate_payload={'action': 'activate', 'args': args[1:]}):
+            return 0
     from .caption_runtime import CaptionRuntimeError, require_capability
     try:
         require_capability()
     except CaptionRuntimeError as error:
+        if instance_guard is not None:
+            instance_guard.release()
         QMessageBox.critical(None, display_name(), str(error))
         return 2
     from .ui import MainWindow
@@ -30,9 +59,20 @@ def main(argv=None):
     app.setApplicationName('Lumen Edit')
     app.setApplicationDisplayName(display_name())
     app.setOrganizationName('LumenEditPrototype')
-    window = MainWindow()
+    from .ui_project_tabs import project_tab_host
+    window = project_tab_host(MainWindow())
+    if instance_guard is not None:
+        instance_guard.attach_window(window)
+        app.aboutToQuit.connect(instance_guard.release)
     app.setApplicationDisplayName(display_name())
     window.show()
+    if os.environ.get('CUTCAT_SKIP_PROJECT_MANAGER') != '1':
+        cli_project = next((a for a in args[1:] if a.lower().endswith('.lumen') and Path(a).is_file()), None)
+        from PySide6.QtCore import QTimer
+        if cli_project:
+            QTimer.singleShot(0, lambda p=cli_project: window.original.open_project_path(p, confirm_discard=False))
+        else:
+            QTimer.singleShot(0, window.original.open_project_manager_on_launch)
     return app.exec()
 
 if __name__ == '__main__':

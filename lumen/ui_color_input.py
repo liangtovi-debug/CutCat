@@ -1,6 +1,6 @@
 """Explicit source transfer assignment; separate from creative grade controls."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QGroupBox, QFormLayout, QComboBox, QLabel, QMessageBox
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QGroupBox, QFormLayout, QComboBox, QLabel, QMessageBox, QSizePolicy
 
 from .i18n import tr, tr_error
 from .i18n_widgets import QComboBox, QFormLayout, QGroupBox, QLabel
@@ -12,7 +12,12 @@ class InputColorPanelMixin:
         layout.setContentsMargins(0, 0, 0, 0)
         self.input_color_group = QGroupBox(tr('Input color · SDR normalization'))
         form = QFormLayout(self.input_color_group)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.input_encoding_choice = QComboBox()
+        self.input_encoding_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.input_encoding_choice.setMinimumContentsLength(8)
+        self.input_encoding_choice.setMinimumWidth(0)
+        self.input_encoding_choice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         for label, value in [(tr('Rec.709 encoded RGB'), 'rec709'),
                              (tr('sRGB encoded RGB · Rec.709 primaries'), 'srgb'),
                              (tr('Linear RGB · Rec.709 primaries'), 'linear_rec709'),
@@ -22,23 +27,34 @@ class InputColorPanelMixin:
             tr('Assign source encoding, not a creative look. Apple Log 1 requires explicit experimental import and strict metadata; other camera Log, wide-gamut and HDR inputs remain unsupported.'))
         self.input_encoding_choice.currentIndexChanged.connect(self.apply_input_encoding)
         form.addRow(tr('Source transfer'), self.input_encoding_choice)
-        note = QLabel(tr('Normalized to the SDR Rec.709 working space before grading. Before/After and correction bypass keep this normalization.'))
+        norm_tip = tr('Normalized to the SDR Rec.709 working space before grading. Before/After and correction bypass keep this normalization.')
+        boundary_tip = tr('SDR pipeline: RGB16 decode → float32 grade → clipped RGB16 → delivery. Preview/scopes use an 8-bit H.264 proxy, not a 10-bit monitor. Untagged input is an assumption, not Log detection.')
+        apple_tip = tr('Apple Log 1 / BT.2020 is experimental and tested with synthetic inputs only. No Apple Log 2, camera compatibility, Apple LUT or Resolve matching claim. Output remains clipped SDR Rec.709; no HDR mastering.')
+        apple_stab_tip = tr('Experimental Apple Log input does not support active stabilization.')
+        self.input_color_group.setToolTip(tr('{a}\n{b}', a=norm_tip, b=boundary_tip))
+        note = QLabel(norm_tip)
         note.setWordWrap(True)
+        note.hide()
         form.addRow(note)
         layout.addWidget(self.input_color_group)
         self.input_color_status = QLabel()
         self.input_color_status.setWordWrap(True)
+        self.input_color_status.setStyleSheet('color: #8c88a8; font-size: 8pt;')
+        self.input_color_status.setToolTip(tr('{a}\n{b}\n{c}', a=boundary_tip, b=apple_tip, c=apple_stab_tip))
         self.input_color_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.input_color_status)
-        self.color_boundary_note = QLabel(tr('SDR pipeline: RGB16 decode → float32 grade → clipped RGB16 → delivery. Preview/scopes use an 8-bit H.264 proxy, not a 10-bit monitor. Untagged input is an assumption, not Log detection.'))
+        self.color_boundary_note = QLabel(boundary_tip)
         self.color_boundary_note.setWordWrap(True)
+        self.color_boundary_note.hide()
         layout.addWidget(self.color_boundary_note)
-        self.apple_log_note = QLabel(tr('Apple Log 1 / BT.2020 is experimental and tested with synthetic inputs only. No Apple Log 2, camera compatibility, Apple LUT or Resolve matching claim. Output remains clipped SDR Rec.709; no HDR mastering.'))
+        self.apple_log_note = QLabel(apple_tip)
         self.apple_log_note.setToolTip(tr('Requires BT.2020 primaries and unknown transfer tags. Only full-range RGB16, or verified 10-bit YUV with BT.2020 non-constant matrix and explicit range.'))
         self.apple_log_note.setWordWrap(True)
+        self.apple_log_note.hide()
         layout.addWidget(self.apple_log_note)
-        self.apple_log_stabilization_note = QLabel(tr('Experimental Apple Log input does not support active stabilization.'))
+        self.apple_log_stabilization_note = QLabel(apple_stab_tip)
         self.apple_log_stabilization_note.setWordWrap(True)
+        self.apple_log_stabilization_note.hide()
         layout.addWidget(self.apple_log_stabilization_note)
         return outer
 

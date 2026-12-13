@@ -105,6 +105,124 @@ def pulse_frame(output, index):
     _finish(image, p, output)
 
 
+def _outlined(p, shape, fill, shadow):
+    p.save()
+    p.setPen(QPen(QColor('#fff9ef'), 14, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(QColor(shadow))
+    p.translate(0, 9)
+    p.drawPath(shape)
+    p.translate(0, -9)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(fill))
+    p.drawPath(shape)
+    p.restore()
+
+
+def _polygon(points):
+    path = QPainterPath()
+    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+    path.closeSubpath()
+    return path
+
+
+def candy_heart(output):
+    image, p = _canvas()
+    path = QPainterPath(QPointF(128, 215))
+    path.cubicTo(-65, 103, 68, -22, 128, 73)
+    path.cubicTo(188, -22, 321, 103, 128, 215)
+    _outlined(p, path, '#ff5381', '#bf2357')
+    p.setPen(QPen(QColor('#ffd7dd'), 12, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawArc(QRectF(55, 58, 57, 70), 100*16, 75*16)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor('#fff8c6'))
+    p.drawPolygon(_star(191, 109, 21, 6, 4))
+    _finish(image, p, output)
+
+
+def flash_bolt(output):
+    image, p = _canvas()
+    bolt = _polygon([(141, 17), (44, 143), (114, 143), (90, 226), (212, 95), (145, 95), (186, 17)])
+    _outlined(p, bolt, '#ffdb41', '#e47425')
+    p.setBrush(QColor('#fff2ae'))
+    p.drawPath(_polygon([(145, 26), (75, 121), (102, 109), (169, 26)]))
+    p.setBrush(QColor('#ff9351'))
+    p.drawPolygon(_star(52, 60, 21, 6, 4))
+    p.drawPolygon(_star(205, 182, 17, 5, 4))
+    _finish(image, p, output)
+
+
+def focus_arrow(output):
+    image, p = _canvas()
+    arrow = QPainterPath(QPointF(23, 214))
+    arrow.quadTo(44, 118, 131, 84)
+    for x, y in [(99, 47), (232, 36), (196, 166), (163, 125)]:
+        arrow.lineTo(x, y)
+    arrow.quadTo(77, 137, 23, 214)
+    arrow.closeSubpath()
+    _outlined(p, arrow, '#ff6556', '#ad2d49')
+    p.setPen(QPen(QColor('#ffc6ad'), 8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(139, 57, 204, 52)
+    _finish(image, p, output)
+
+
+def happy_sun(output):
+    image, p = _canvas()
+    rays = QPainterPath()
+    rays.addPolygon(_star(128, 123, 109, 78, 12))
+    rays.closeSubpath()
+    _outlined(p, rays, '#ffa434', '#da6337')
+    p.setBrush(QColor('#ffe46f'))
+    p.drawEllipse(QPointF(128, 123), 73, 73)
+    p.setBrush(QColor('#ff9971'))
+    for x in (82, 174):
+        p.drawEllipse(QPointF(x, 137), 13, 8)
+    p.setPen(QPen(QColor('#612e46'), 9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    for x in (99, 157):
+        p.drawLine(x, 104, x, 117)
+    p.drawArc(QRectF(105, 121, 46, 36), 199*16, 142*16)
+    _finish(image, p, output)
+
+
+def chat_dots(output):
+    image, p = _canvas()
+    bubble = QPainterPath()
+    bubble.addEllipse(QRectF(24, 34, 208, 158))
+    tail = _polygon([(109, 168), (186, 215), (177, 153)])
+    _outlined(p, bubble.united(tail), '#916bff', '#543bc8')
+    p.setBrush(QColor('#fff9ef'))
+    for x in (79, 128, 177):
+        p.drawEllipse(QPointF(x, 114), 16, 16)
+    _finish(image, p, output)
+
+
+def mini_rocket(output):
+    image, p = _canvas()
+    p.translate(128, 125)
+    p.rotate(37)
+    p.setBrush(QColor('#ff8b42'))
+    p.drawPath(_polygon([(-21, 52), (0, 119), (21, 52)]))
+    p.setBrush(QColor('#ffeb7a'))
+    p.drawPath(_polygon([(-12, 51), (0, 96), (12, 51)]))
+    _outlined(p, _polygon([(-62, 61), (-53, 7), (0, -33), (53, 7), (62, 61), (0, 39)]), '#ff5361', '#b23862')
+    body = QPainterPath(QPointF(0, -112))
+    body.quadTo(-56, -61, -29, 57)
+    body.lineTo(29, 57)
+    body.quadTo(56, -61, 0, -112)
+    _outlined(p, body, '#e1efff', '#8ca4d4')
+    p.setClipPath(body)
+    p.fillRect(-44, -112, 88, 54, QColor('#ff5361'))
+    p.setBrush(QColor('#60dbf8'))
+    p.setPen(QPen(QColor('#385395'), 8))
+    p.drawEllipse(QPointF(0, -12), 21, 21)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor('#edffff'))
+    p.drawEllipse(QPointF(-6, -18), 7, 7)
+    _finish(image, p, output)
+
+
+EXTRA_STICKERS = (candy_heart, flash_bolt, focus_arrow, happy_sun, chat_dots, mini_rocket)
+
+
 def generate(destination: Path) -> tuple[Path, ...]:
     destination.mkdir(parents=True, exist_ok=True)
     pulse = destination / 'pulse_ring'
@@ -116,7 +234,12 @@ def generate(destination: Path) -> tuple[Path, ...]:
         pulse_frame(pulse / name, index)
     manifest = {'version': 1, 'frames': names, 'frame_duration': 3, 'loop': True}
     (pulse / 'sticker.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
-    return destination / 'spark_star.png', destination / 'check_bubble.png', pulse / 'sticker.json'
+    extras = []
+    for draw in EXTRA_STICKERS:
+        path = destination / (draw.__name__ + '.png')
+        draw(path)
+        extras.append(path)
+    return (destination / 'spark_star.png', destination / 'check_bubble.png', pulse / 'sticker.json', *extras)
 
 
 def main():

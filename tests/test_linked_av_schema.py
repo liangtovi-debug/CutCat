@@ -1,11 +1,10 @@
 """Strict schema42 boundary and byte-verified genuine accepted schema41 fixture."""
 from copy import deepcopy
-from dataclasses import fields
 from hashlib import sha256
 import json
 from pathlib import Path
 import pytest
-from lumen.model import AVLink, Project, VERSION
+from lumen.model import SPLIT_SCREEN_VERSION, AVLink, Project, VERSION
 from av_links_legacy_fixture import strip_av_links_field
 from test_audio_gain_keyframes_model import historical
 
@@ -34,10 +33,10 @@ def test_genuine_schema41_independent_aligned_pair_is_not_automatically_linked()
 
 def test_current_required_forward_fence_and_appended_list_independence():
     a,b=Project(),Project();a.av_links.append(AVLink('l','v','a','m'))
-    assert b.av_links==[] and fields(Project)[-1].name=='av_links'
+    assert b.av_links == [] and Project.__match_args__[18] == 'av_links'
     data=b.to_dict();data.pop('av_links')
     with pytest.raises(ValueError,match='Version 42'):Project.from_dict(data)
-    data=b.to_dict();data['version']=44
+    data=b.to_dict();data['version']=SPLIT_SCREEN_VERSION + 1
     with pytest.raises(ValueError,match='Unsupported'):Project.from_dict(data)
 
 

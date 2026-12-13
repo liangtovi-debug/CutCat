@@ -8,34 +8,45 @@ The legacy opaque/default route is deliberately absent from this helper.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass
 import math
 from typing import Any
 
 from .clip_transform import ClipTransform, validate_transform
+from .clip_mask import BLEND_MODES
 
 
 @dataclass
 class ClipComposite:
     transparent_outside_transform: bool = False
     opacity: float = 1.0
+    split_side: str | None = None
+    blend_mode: str = 'normal'
 
     def __post_init__(self) -> None:
         validate_composite(self)
 
     def to_dict(self) -> dict[str, Any]:
         validate_composite(self)
-        return asdict(self)
+        result = {'transparent_outside_transform': self.transparent_outside_transform, 'opacity': self.opacity}
+        if self.split_side is not None:
+            result['split_side'] = self.split_side
+        if self.blend_mode != 'normal':
+            result['blend_mode'] = self.blend_mode
+        return result
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ClipComposite:
-        if not isinstance(data, dict) or set(data) != {f.name for f in fields(cls)}:
-            raise ValueError('Composite requires exactly transparent_outside_transform and opacity')
+        required = {'transparent_outside_transform', 'opacity'}
+        optional = {'split_side', 'blend_mode'}
+        if not isinstance(data, dict) or not required <= set(data) <= (required | optional):
+            raise ValueError('Composite requires transparent_outside_transform and opacity, with optional split_side')
         return cls(**data)
 
     def is_legacy(self) -> bool:
         validate_composite(self)
-        return not self.transparent_outside_transform and self.opacity == 1
+        return (not self.transparent_outside_transform and self.opacity == 1
+                and self.split_side is None and self.blend_mode == 'normal')
 
 
 def validate_composite(settings: ClipComposite) -> None:
@@ -43,6 +54,10 @@ def validate_composite(settings: ClipComposite) -> None:
         raise ValueError('Invalid clip composite')
     if type(settings.transparent_outside_transform) is not bool:
         raise ValueError('Composite transparent_outside_transform must be a boolean')
+    if settings.split_side not in (None, 'left', 'right', 'top', 'bottom'):
+        raise ValueError('Invalid split-screen side')
+    if settings.blend_mode not in BLEND_MODES:
+        raise ValueError('Invalid composite blend mode')
     value = settings.opacity
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or not math.isfinite(value) or not 0 <= value <= 1):
@@ -56,7 +71,8 @@ _CONTEXT = 'setparams=range=limited:color_primaries=bt709:color_trc=bt709:colors
 
 def clip_composite_filters(settings: ClipComposite, transform: ClipTransform,
                            width: int, height: int, *, high_bit: bool, motion_keys=None,
-                           motion_frame_offset=0) -> tuple[str, ...]:
+                           motion_frame_offset=0, preserve_source_alpha: bool = False,
+                           active_size: tuple[int, int] | None = None) -> tuple[str, ...]:
     """Return (underlay, RGB16 foreground, source-over) typed filter chains.
 
     Inputs: yuv422p10le for 10-bit or yuv420p for 8-bit underlay, and gbrp16le
@@ -85,7 +101,7 @@ def clip_composite_filters(settings: ClipComposite, transform: ClipTransform,
     if motion_keys is not None:
         from .clip_motion import validate_motion_keyframes
         validate_motion_keyframes(motion_keys)
-    if settings.is_legacy() and not motion_keys:
+    if settings.is_legacy() and not motion_keys and not preserve_source_alpha:
         return ()
     angle = math.radians(transform.rotation)
     cosine, sine = math.cos(angle), math.sin(angle)
@@ -124,13 +140,42 @@ def clip_composite_filters(settings: ClipComposite, transform: ClipTransform,
         sy = f'(({number(-sine)}*{dx}+{number(cosine)}*{dy})*{sign_y}/ld(4)+{number(cy)})'
     coordinates = setup + f'st(0,{sx});st(1,{sy});'
     inside = f'between(ld(0),0,{width - 1})*between(ld(1),0,{height - 1})'
-    expressions = [f"{plane}='{coordinates}if({inside},{plane}(ld(0),ld(1)),0)'"
+    sample = 'ld(0),ld(1)'
+    if settings.split_side is not None:
+        aw, ah = active_size if active_size is not None else (width, height)
+        if not (1 <= aw <= width and 1 <= ah <= height):
+            raise ValueError('Invalid split-screen source dimensions')
+        left, top = (width - aw) // 2, (height - ah) // 2
+        vertical_split = settings.split_side in ('left', 'right')
+        panel_w = (width // 2) if vertical_split else width
+        panel_h = height if vertical_split else (height // 2)
+        # Map the panel back into the unpadded picture. A single scale on both
+        # axes center-crops the excess, including for portrait or ultrawide media.
+        step = number(min(aw / panel_w, ah / panel_h))
+        def sample_axis(register, center, offset, extent):
+            source_center = offset + (extent - 1) / 2
+            return (f'clip((ld({register})-{number(center)})*{step}+{number(source_center)},'
+                    f'{offset},{offset + extent - 1})')
+        sample = f'{sample_axis(0, cx, left, aw)},{sample_axis(1, cy, top, ah)}'
+        if vertical_split:
+            panel = f'lt(X,{panel_w})' if settings.split_side == 'left' else f'gte(X,{panel_w})'
+            inside = (f'{panel}*gte(ld(0),{number(cx - panel_w / 2)})*lt(ld(0),{number(cx + panel_w / 2)})'
+                      f'*gte(ld(1),-0.5)*lt(ld(1),{number(height - .5)})')
+        else:
+            panel = f'lt(Y,{panel_h})' if settings.split_side == 'top' else f'gte(Y,{panel_h})'
+            inside = (f'{panel}*gte(ld(0),-0.5)*lt(ld(0),{number(width - .5)})'
+                      f'*gte(ld(1),{number(cy - panel_h / 2)})*lt(ld(1),{number(cy + panel_h / 2)})')
+    expressions = [f"{plane}='{coordinates}if({inside},{plane}({sample}),0)'"
                    for plane in ('r', 'g', 'b')]
-    alpha = '65535*ld(5)' if motion_keys else number(65535 * settings.opacity)
-    if settings.transparent_outside_transform:
-        alpha = f'{coordinates}{alpha}*{inside}'
-    elif motion_keys:
-        alpha = setup + alpha
+    if preserve_source_alpha:
+        opacity_factor = 'ld(5)' if motion_keys else number(settings.opacity)
+        alpha = f'{coordinates}if({inside},alpha({sample})*{opacity_factor},0)'
+    else:
+        alpha = '65535*ld(5)' if motion_keys else number(65535 * settings.opacity)
+        if settings.transparent_outside_transform or settings.split_side is not None:
+            alpha = f'{coordinates}{alpha}*{inside}'
+        elif motion_keys:
+            alpha = setup + alpha
     expressions.append(f"a='{alpha}'")
     picture_format, full_format, alpha_format, overlay_format = (
         ('yuv422p10le', 'yuv444p10le', 'yuva444p10le', 'yuv444p10') if high_bit else
@@ -138,12 +183,16 @@ def clip_composite_filters(settings: ClipComposite, transform: ClipTransform,
     main = (f'format={picture_format},' + _CONTEXT +
             ',scale=flags=neighbor:in_color_matrix=bt709:out_color_matrix=bt709:'
             f'in_range=tv:out_range=tv,format={full_format},' + _CONTEXT)
-    # Pad RGB before adding alpha: FFmpeg 9 can corrupt RGB when padding
-    # the planar 16-bit RGBA conversion. Keep the guard for geq edge sampling.
-    # Its RGB16-to-RGBA scale conversion also needs one thread for exact pixels;
-    # geq and the rest of the graph retain the requested filter thread budget.
-    foreground = (f'format=gbrp16le,pad={width + 1}:{height + 1}:0:0:color=black,'
-                  'scale=flags=neighbor:in_range=full:out_range=full:threads=1,format=gbrap16le,'
+    if preserve_source_alpha:
+        pad_prefix = f'format=rgba,pad={width + 1}:{height + 1}:0:0:color=black@0,format=gbrap16le,'
+    else:
+        # Pad RGB before adding alpha: FFmpeg 9 can corrupt RGB when padding
+        # the planar 16-bit RGBA conversion. Keep the guard for geq edge sampling.
+        # Its RGB16-to-RGBA scale conversion also needs one thread for exact pixels;
+        # geq and the rest of the graph retain the requested filter thread budget.
+        pad_prefix = (f'format=gbrp16le,pad={width + 1}:{height + 1}:0:0:color=black,'
+                      'scale=flags=neighbor:in_range=full:out_range=full:threads=1,format=gbrap16le,')
+    foreground = (pad_prefix +
                   'geq=' + ':'.join(expressions) + ':interpolation=bilinear,'
                   f'crop={width}:{height}:0:0,'
                   'zscale=matrixin=gbr:rangein=full:matrix=709:range=limited:dither=none,'
@@ -286,7 +335,7 @@ def verify_clip_composite_support(high_bit: bool, timeout: float, cancel=None,
     """
     import os
     from pathlib import Path
-    import subprocess
+    from . import media_process as subprocess
     import tempfile
     import time
     from .media import ffmpeg_binary
@@ -438,7 +487,7 @@ def ensure_composite_rgb8_blur_support(timeout: float, cancel=None,
     Three synthetic probes share one bounded wall-time budget; no user media.
     """
     import os
-    import subprocess
+    from . import media_process as subprocess
     import tempfile
     import time
     from .media import ffmpeg_binary

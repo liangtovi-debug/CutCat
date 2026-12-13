@@ -190,6 +190,13 @@ class RecoveryMixin:
         self.recovery_message = 'Local recovery · every 30 seconds'
         self.refresh_recovery_status()
 
+    def guard_recovery_destination(self, destination: Path):
+        # During a restored, not-yet-saved session, the original is protected
+        # even when it is not open or its path is currently missing.
+        if (self.project_path is None and self.recovery_original_path
+                and Path(self.recovery_original_path).resolve() == destination):
+            raise ValueError(tr('A recovered copy cannot replace its original project. Choose a different filename.'))
+
     def recovery_saved(self):
         self.finish_recovery_session()
         self.reset_recovery_session()

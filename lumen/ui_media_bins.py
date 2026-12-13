@@ -1,21 +1,114 @@
 """In-memory project media organization and session-bound atomic imports."""
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QSize, QMimeData, QRect, QRectF
+from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from shiboken6 import isValid
-from PySide6.QtWidgets import QAbstractItemView, QTreeWidget, QTreeWidgetItem, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QListView, QSizePolicy, QSplitter, QTreeWidget, QTreeWidgetItem, QInputDialog, QMessageBox
 from .i18n import tr, tr_error
 from .i18n_widgets import QWidget, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QLabel
+from .ui_thumbnails import ThumbnailController
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout
 
 # Model IDs are strings; integer virtual scopes cannot collide with user IDs.
 ALL_MEDIA = -1
 UNFILED_MEDIA = -2
 ROLE = Qt.ItemDataRole.UserRole
+MEDIA_MIME = 'application/x-cutcat-media-id'
+MEDIA_BATCH_MIME = 'application/x-cutcat-media-ids'
+MAX_MEDIA_DRAG_BYTES = 2 * 1024 * 1024
+
+
+def media_drag_ids(mime):
+    # Prefer the full payload and never fall back to a single clip if it is invalid.
+    try:
+        if mime.hasFormat(MEDIA_BATCH_MIME):
+            data = mime.data(MEDIA_BATCH_MIME)
+            if data.size() > MAX_MEDIA_DRAG_BYTES:
+                return ()
+            ids = json.loads(bytes(data).decode('utf-8'))
+            if not isinstance(ids, list):
+                return ()
+        elif mime.hasFormat(MEDIA_MIME):
+            data = mime.data(MEDIA_MIME)
+            if data.size() > MAX_MEDIA_DRAG_BYTES:
+                return ()
+            ids = [bytes(data).decode('utf-8')]
+        else:
+            return ()
+    except (ValueError, RecursionError):
+        return ()
+    if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
+        return ()
+    return tuple(ids)
+
+
+
+class _DraggableMediaList(QListWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.configure_timeline_drag()
+
+    def configure_timeline_drag(self):
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.setDefaultDropAction(Qt.DropAction.CopyAction)
+
+    def startDrag(self, supported_actions):
+        # A clip references a source. Even a modifier must not cause Qt to
+        # remove the selected rows after a successful timeline drop.
+        copy = Qt.DropAction.CopyAction
+        if supported_actions & copy:
+            super().startDrag(copy)
+
+    def mimeTypes(self):
+        return [MEDIA_MIME, MEDIA_BATCH_MIME]
+
+    def mimeData(self, items):
+        mime = QMimeData()
+        # Qt's selection order depends on clicks; across list and thumbnail views
+        # use the row order the editor can see instead.
+        ids = [item.data(ROLE) for item in sorted(items, key=self.row)]
+        if ids and all(isinstance(i, str) and i for i in ids):
+            if len(ids) == 1:
+                mime.setData(MEDIA_MIME, ids[0].encode('utf-8'))
+            else:
+                mime.setData(MEDIA_BATCH_MIME, json.dumps(ids).encode('utf-8'))
+        return mime
+
+
+_OS_JUNK_NAMES = frozenset({'.ds_store', 'thumbs.db', 'desktop.ini'})
+_IMPORTABLE_DIR_EXTS = frozenset({
+    '.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.ts', '.m2ts', '.mts',
+    '.flv', '.wmv', '.mxf', '.mpg', '.mpeg', '.3gp',
+    '.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.aiff',
+})
+
+
+def _is_os_junk_file(path) -> bool:
+    p = Path(path)
+    if '__macosx' in (part.lower() for part in p.parts):
+        return True
+    name = p.name
+    return name.startswith('._') or name.lower() in _OS_JUNK_NAMES
+
+
+def _expand_import_candidates(paths):
+    expanded = []
+    for raw in paths:
+        # Validate local-only path BEFORE touching the filesystem (never walk UNC shares!).
+        p = local_import_path(raw)
+        if p.is_dir():
+            for child in sorted(p.rglob('*')):
+                if child.is_file() and not _is_os_junk_file(child) and child.suffix.lower() in _IMPORTABLE_DIR_EXTS:
+                    expanded.append(str(child))
+        elif not _is_os_junk_file(p):
+            expanded.append(raw)
+    return tuple(expanded)
 
 
 def local_import_path(path):
@@ -63,39 +156,78 @@ class MediaBinsMixin:
         self._media_status_close_timer.setSingleShot(True)
         self._media_status_close_timer.timeout.connect(self._finish_media_status_close)
         self.media_tree = QTreeWidget(); self.media_tree.setHeaderHidden(True)
+        self.media_tree.setIndentation(12)
         self.media_tree.setAccessibleName(tr('Media bins'))
-        self.media_tree.setMinimumWidth(0); self.media_tree.setMaximumHeight(125)
+        self.media_tree.setMinimumHeight(54)
+        self.media_tree.setMaximumHeight(92)
         self.media_tree.currentItemChanged.connect(self._media_scope_changed)
         # Tree activation navigates only; it never appends a timeline clip.
         self.media_tree.itemDoubleClicked.connect(lambda item, _: self.media_tree.setCurrentItem(item))
-        box.addWidget(self.media_tree)
-        row = QVBoxLayout()
-        for label, callback in [('New bin', self.create_media_bin_dialog), ('Rename bin', self.rename_media_bin_dialog)]:
-            row.addWidget(self._button(tr(label), callback))
-        box.addLayout(row)
+
+        # Place bin icon actions right in the Media top bar (matches studio design)
+        header_bar = getattr(self, '_media_header_bar', None)
+        if header_bar is None:
+            header_bar = QHBoxLayout(); header_bar.setSpacing(4)
+            box.addLayout(header_bar)
+        for label, icon_name, callback in [
+            ('New bin', 'icon-folder-plus.svg', self.create_media_bin_dialog),
+            ('Rename bin', 'icon-rename.svg', self.rename_media_bin_dialog),
+        ]:
+            header_bar.addWidget(self._icon_button(tr(label), icon_name, callback, width=28))
+        self._media_grid_mode = False
+        self.media_view_toggle = self._icon_button(tr('Grid'), 'icon-tab-clip.svg', self.toggle_media_view_mode, width=28)
+        self.media_view_toggle.setObjectName('mediaViewToggle')
+        self.media_view_toggle.setCheckable(True)
+        header_bar.addWidget(self.media_view_toggle)
+
+        # Full-width top-to-bottom studio layout: search & filters -> compact bin rail -> 2-col thumbnail grid
+        box.setSpacing(5)
         self.media_search = QLineEdit(); self.media_search.setPlaceholderText(tr('Search name or path'))
         self.media_search.setAccessibleName(tr('Search name or path')); box.addWidget(self.media_search)
-        row = QVBoxLayout()
+        filter_row = QHBoxLayout(); filter_row.setSpacing(5)
         self.media_type_filter = QComboBox(); self.media_usage_filter = QComboBox()
+        self.media_type_filter.setProperty('compactMediaControl', True)
+        self.media_usage_filter.setProperty('compactMediaControl', True)
         for text, value in [('All types', 'all'), ('Video', 'video'), ('Audio only', 'audio')]:
             self.media_type_filter.addItem(tr(text), value)
         for text, value in [('All usage', 'all'), ('Used', 'used'), ('Unused', 'unused')]:
             self.media_usage_filter.addItem(tr(text), value)
         self.media_type_filter.setAccessibleName(tr('Media type')); self.media_usage_filter.setAccessibleName(tr('Media usage'))
-        row.addWidget(self.media_type_filter); row.addWidget(self.media_usage_filter); box.addLayout(row)
-        self.bin = QListWidget(); self.bin.setMinimumWidth(0)
+        filter_row.addWidget(self.media_type_filter, 1); filter_row.addWidget(self.media_usage_filter, 1); box.addLayout(filter_row)
+
+        self.media_split = QSplitter(Qt.Orientation.Vertical)
+        self.media_split.setChildrenCollapsible(False)
+        self.media_split.setMinimumHeight(170)
+        self.media_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.media_split.addWidget(self.media_tree)
+
+        self.bin = _DraggableMediaList(); self.bin.setMinimumWidth(0)
+        self.bin.setMinimumHeight(104)
+        self.bin.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.bin.setIconSize(QSize(64, 36))
+        self.bin.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.bin.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.bin.setAccessibleName(tr('Media results'))
         self.bin.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.bin.itemDoubleClicked.connect(lambda _: self.add_selected_media())
-        box.addWidget(self.bin, 1)
-        self.media_count = QLabel(''); self.media_count.setWordWrap(True); box.addWidget(self.media_count)
+        self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)
+        self.media_split.addWidget(self.bin)
+        self.media_split.setStretchFactor(0, 0)
+        self.media_split.setStretchFactor(1, 1)
+        self.media_split.setSizes([64, 176])
+        box.addWidget(self.media_split, 1)
+
+        meta_row = QHBoxLayout(); meta_row.setSpacing(6); meta_row.setContentsMargins(0, 2, 0, 0)
+        self.media_count = QLabel(''); self.media_count.setStyleSheet('color: #8c88a6; font-size: 8.5pt;'); meta_row.addWidget(self.media_count)
         # Compact action menu works at narrow widths and avoids a tall button stack.
         self.media_actions = QComboBox(); self.media_actions.setAccessibleName(tr('Organize media'))
         for text in ['Organize media', 'Move selected media…', 'Move bin…', 'Delete empty bin', 'Remove selected unused media']:
             self.media_actions.addItem(tr(text))
-        self.media_actions.activated.connect(self._media_action); box.addWidget(self.media_actions)
+        self.media_actions.activated.connect(self._media_action); meta_row.addWidget(self.media_actions, 1)
         self.media_actions.setToolTip(tr('Project organization only. Original files are never moved or deleted.'))
+        box.addLayout(meta_row)
         layout.addWidget(self.media_browser, 1)
+        self.toggle_media_view_mode()
         self.media_search.textChanged.connect(self.refresh_media_results)
         self.media_type_filter.currentIndexChanged.connect(self.refresh_media_results)
         self.media_usage_filter.currentIndexChanged.connect(self.refresh_media_results)
@@ -122,11 +254,13 @@ class MediaBinsMixin:
         remember(self.media_tree.invisibleRootItem())
         self.media_tree.blockSignals(True); self.media_tree.clear()
         nodes = {}
+        from .ui import _ui_icon
+        folder_icon = _ui_icon('icon-folder.svg')
         for label, value in [('All media', ALL_MEDIA), ('Unfiled media', UNFILED_MEDIA)]:
-            item = QTreeWidgetItem([tr(label)]); item.setData(0, ROLE, value)
+            item = QTreeWidgetItem([tr(label)]); item.setData(0, ROLE, value); item.setIcon(0, folder_icon)
             self.media_tree.addTopLevelItem(item); nodes[value] = item
         for entry in self.project.media_bins:
-            item = QTreeWidgetItem([entry.name]); item.setData(0, ROLE, entry.id); nodes[entry.id] = item
+            item = QTreeWidgetItem([entry.name]); item.setData(0, ROLE, entry.id); item.setIcon(0, folder_icon); nodes[entry.id] = item
         for entry in self.project.media_bins:
             item = nodes[entry.id]
             if entry.parent_id in nodes: nodes[entry.parent_id].addChild(item)
@@ -152,6 +286,8 @@ class MediaBinsMixin:
 
     def _media_result_text(self, media):
         details = tr('{duration:.2f}s · {width}×{height}', duration=media.duration, width=media.width, height=media.height) if media.has_video else tr('Audio · {duration:.2f}s', duration=media.duration)
+        if getattr(media, 'compound_id', ''):
+            return f'⧉ {media.name}\n{details}'
         key = (self.editor, self.editor.session_id, media.id, media.path)
         missing = self._media_status_cache.get(key) is False
         checking = key in self._media_status_waiting
@@ -188,6 +324,9 @@ class MediaBinsMixin:
             results = []
             for mid, path in batch:
                 if cancel.is_set(): break
+                if isinstance(path, str) and path.startswith('compound://'):
+                    results.append((mid, path, True))
+                    continue
                 try:
                     # Reject network strings before stat. Errors remain unknown,
                     # not a confident missing-source diagnosis.
@@ -254,6 +393,8 @@ class MediaBinsMixin:
 
     def close_media_status(self):
         """Return False while cleanup is pending; never block Qt's event loop."""
+        if hasattr(self, '_media_thumbnails'):
+            self._media_thumbnails.close()
         self._media_status_closed = True
         self._media_status_waiting.clear()
         self._media_status_pending = None
@@ -310,10 +451,140 @@ class MediaBinsMixin:
                               self.media_type_filter.currentData(), self.media_usage_filter.currentData())
         for m in media:
             item = QListWidgetItem(self._media_result_text(m)); item.setData(ROLE, m.id)
-            item.setToolTip(m.path); self.bin.addItem(item)
+            item.setToolTip(m.path)
+            self._apply_media_icon(item, m)
+            self.bin.addItem(item)
             if m.id == current: self.bin.setCurrentItem(item, QtCoreSelection.NoUpdate)
             item.setSelected(m.id in selected)
         self.media_count.setText(tr('{shown} of {total} media', shown=len(media), total=len(self.project.media)))
+
+    def toggle_media_view_mode(self, *_):
+        self._media_grid_mode = not getattr(self, '_media_grid_mode', False)
+        if hasattr(self, 'media_view_toggle'):
+            self.media_view_toggle.setChecked(self._media_grid_mode)
+        if self._media_grid_mode:
+            self.bin.setViewMode(QListView.ViewMode.IconMode)
+            self.bin.setResizeMode(QListView.ResizeMode.Adjust)
+            self.bin.setMovement(QListView.Movement.Static)
+            self.bin.setWrapping(True)
+            self.bin.setWordWrap(True)
+            self.bin.setIconSize(QSize(124, 70))
+            self.bin.setGridSize(QSize(134, 102))
+            self.bin.setSpacing(5)
+        else:
+            self.bin.setViewMode(QListView.ViewMode.ListMode)
+            self.bin.setWrapping(False)
+            self.bin.setWordWrap(False)
+            self.bin.setIconSize(QSize(64, 36))
+            self.bin.setGridSize(QSize())
+            self.bin.setSpacing(1)
+        # QListView's mode/movement presets can disable outgoing dragging.
+        self.bin.configure_timeline_drag()
+        self._refresh_media_icons()
+
+    @staticmethod
+    def _format_badge_duration(seconds: float) -> str:
+        total = max(0, int(round(float(seconds or 0.0))))
+        h, rem = divmod(total, 3600)
+        m, s = divmod(rem, 60)
+        return f'{h}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
+
+    def _decorate_media_card(self, source_pixmap: QPixmap | None, media, w: int, h: int) -> QIcon:
+        card = QPixmap(w, h)
+        card.fill(Qt.GlobalColor.transparent)
+        p = QPainter(card)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(rect, 7.0, 7.0)
+        p.setClipPath(clip_path)
+        if media.has_video and source_pixmap is not None and not source_pixmap.isNull():
+            scaled = source_pixmap.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                          Qt.TransformationMode.SmoothTransformation)
+            sx = max(0, (scaled.width() - w) // 2)
+            sy = max(0, (scaled.height() - h) // 2)
+            p.drawPixmap(0, 0, scaled, sx, sy, w, h)
+            scrim = QLinearGradient(0, h * 0.48, 0, h)
+            scrim.setColorAt(0.0, QColor(8, 8, 16, 0))
+            scrim.setColorAt(1.0, QColor(8, 8, 16, 155))
+            p.fillRect(rect, scrim)
+        elif getattr(media, 'compound_id', ''):
+            bg = QLinearGradient(0, 0, w, h)
+            bg.setColorAt(0.0, QColor('#163b42'))
+            bg.setColorAt(1.0, QColor('#0e2329'))
+            p.fillRect(rect, bg)
+            p.setPen(QColor('#4ee0c4'))
+            f = QFont(p.font()); f.setPointSize(max(7, h // 5)); f.setWeight(QFont.Weight.DemiBold)
+            p.setFont(f)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, '⧉')
+        elif media.has_video:
+            bg = QLinearGradient(0, 0, w, h)
+            bg.setColorAt(0.0, QColor('#1f1c35'))
+            bg.setColorAt(1.0, QColor('#131222'))
+            p.fillRect(rect, bg)
+            p.setPen(QColor('#987dff'))
+            f = QFont(p.font()); f.setPointSize(max(7, h // 5)); f.setWeight(QFont.Weight.DemiBold)
+            p.setFont(f)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, 'VIDEO')
+        else:
+            bg = QLinearGradient(0, 0, w, h)
+            bg.setColorAt(0.0, QColor('#112630'))
+            bg.setColorAt(1.0, QColor('#0c1922'))
+            p.fillRect(rect, bg)
+            bars = (0.26, 0.60, 0.44, 0.92, 0.68, 0.34, 0.84, 0.56, 0.96, 0.64, 0.40, 0.76, 0.48, 0.28)
+            mid_y = h * 0.52
+            step = (w - 14.0) / max(1, len(bars))
+            p.setPen(QPen(QColor('#4fd2e8'), max(1.6, step * 0.48), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for idx, amp in enumerate(bars):
+                bx = 7.0 + idx * step + step * 0.5
+                half = amp * (h * 0.30)
+                p.drawLine(int(bx), int(mid_y - half), int(bx), int(mid_y + half))
+
+        # Translucent rounded duration pill in top-right corner (matches redesign spec)
+        dur_text = self._format_badge_duration(media.duration)
+        bf = QFont(p.font()); bf.setPointSize(max(6, min(8, h // 6))); bf.setWeight(QFont.Weight.DemiBold)
+        p.setFont(bf)
+        fm = p.fontMetrics()
+        bw = fm.horizontalAdvance(dur_text) + 9
+        bh = fm.height() + 3
+        brect = QRectF(w - bw - 4, 4, bw, bh)
+        p.setPen(QPen(QColor(255, 255, 255, 34), 0.8))
+        p.setBrush(QColor(10, 10, 18, 212))
+        p.drawRoundedRect(brect, 4.0, 4.0)
+        p.setPen(QColor('#f4f2ff'))
+        p.drawText(brect, Qt.AlignmentFlag.AlignCenter, dur_text)
+
+        p.setClipping(False)
+        p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#3c395e' if media.has_video else '#2b6173')), 1))
+        p.drawRoundedRect(rect, 7.0, 7.0)
+        p.end()
+        return QIcon(card)
+
+    @staticmethod
+    def _representative_thumb_second(duration: float) -> float:
+        dur = max(0.0, float(duration or 0.0))
+        if dur > 60.0:
+            # Skip studio logos / black fade-ins on long movies.
+            return min(24.0, dur * 0.05)
+        return min(3.0, dur * 0.15)
+
+    def _apply_media_icon(self, item, media):
+        w, h = (124, 70) if getattr(self, '_media_grid_mode', False) else (64, 36)
+        ts = self._representative_thumb_second(media.duration)
+        pixmap = (self._media_thumbnails.get(media.path, ts, w, h)
+                  if media.has_video and not getattr(media, 'compound_id', '') else None)
+        item.setIcon(self._decorate_media_card(pixmap, media, w, h))
+
+    def _refresh_media_icons(self):
+        if not isValid(self) or self.closing:
+            return
+        by_id = {m.id: m for m in self.project.media}
+        for i in range(self.bin.count()):
+            item = self.bin.item(i)
+            media = by_id.get(item.data(ROLE))
+            if media is not None:
+                self._apply_media_icon(item, media)
 
     def _media_scope_changed(self, current, previous=None):
         self.media_scope = current.data(0, ROLE) if current else ALL_MEDIA
@@ -370,6 +641,7 @@ class MediaBinsMixin:
 
     def import_paths(self, paths, input_encoding='rec709'):
         if self.import_job or self.closing: return
+        paths = _expand_import_candidates(paths)
         known = {os.path.normcase(m.path) for m in self.project.media}
         paths = tuple(p for p in paths if os.path.normcase(str(p)) not in known)
         if not paths: return

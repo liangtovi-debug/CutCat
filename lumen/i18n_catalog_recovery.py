@@ -1,5 +1,7 @@
 """Explicit labels for local autosave and crash recovery."""
 ZH_CN = {
+    'The project changed while the save dialog was open. Review your edits and save again.': '选择保存位置时，项目已变更。请确认编辑内容后重新保存。',
+    'A recovered copy cannot replace its original project. Choose a different filename.': '恢复的副本不能覆盖原项目。请选择其他文件名。',
     'Refresh': '刷新',
     'Unreadable recovery session · {identity}': '无法读取的恢复会话 · {identity}',
     'Recover unsaved projects': '恢复未保存的项目',

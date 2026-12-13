@@ -12,7 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 from typing import Callable

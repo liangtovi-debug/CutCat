@@ -20,7 +20,7 @@ import math
 import os
 import shutil
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import tempfile
 import threading
 import time
@@ -45,7 +45,7 @@ MAX_PROVENANCE_BYTES = 64 * 1024 * 1024
 MAX_FPS = 120
 # No manifests, playlists, image sequences, network or external dependencies.
 SAFE_INPUT_FORMATS = ('mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,wav,aiff,flac,'
-                      'mp3,ogg,aac,caf,mpeg,mpegts,asf,gif,apng,png_pipe,jpeg_pipe,'
+                      'mp3,ogg,aac,caf,mpeg,mpegts,asf,flv,mxf,gif,apng,png_pipe,jpeg_pipe,'
                       'webp_pipe,bmp_pipe')
 
 
@@ -350,7 +350,7 @@ class _Pipeline:
             self.check()
 
 
-def _run(args, budget, cancel, deadline):
+def _run(args, budget, cancel, deadline, *, require_clean=False):
     data = bytearray()
     with _Pipeline(cancel, deadline) as pipe:
         process, errors = pipe.spawn(args, stdin=subprocess.DEVNULL)
@@ -358,6 +358,8 @@ def _run(args, budget, cancel, deadline):
         pipe.finish(process, errors)
         reader.join()
         pipe.check()
+        if require_clean and errors:
+            raise SourceViewerError('Cannot decode or encode this source preview.')
     return bytes(data)
 
 
@@ -415,14 +417,33 @@ def _probe(session, identity, cancel, deadline):
     if videos:
         from .color_source import source_color_from_stream, validate_input_assignment
         from .color_picker_source import _has_alpha
+        from .media import _stream_rotation_degrees
         video = videos[0]
         if (any(type(video.get(k)) is not int or not 1 <= video[k] <= 16384
                 for k in ('width', 'height'))
                 or video['width'] * video['height'] > MAX_SOURCE_PIXELS):
             raise SourceViewerError('Source dimensions exceed the preview memory budget.')
-        if (video['width'] != session.media.width or video['height'] != session.media.height
-                or Fraction(video.get('avg_frame_rate', '0')) != Fraction(session.media.fps_num, session.media.fps_den)):
+        disp_w, disp_h = video['width'], video['height']
+        if abs(_stream_rotation_degrees(video)) % 180 == 90:
+            disp_w, disp_h = disp_h, disp_w
+        stream_fps = Fraction(30)
+        for rate_key in ('avg_frame_rate', 'r_frame_rate'):
+            try:
+                cand = Fraction(video.get(rate_key, '0/1'))
+                if cand > 0:
+                    stream_fps = cand
+                    break
+            except (ValueError, ZeroDivisionError):
+                continue
+        if (disp_w != session.media.width or disp_h != session.media.height
+                or stream_fps != Fraction(session.media.fps_num, session.media.fps_den)):
             raise SourceViewerError('Source video dimensions or native frame rate changed since import; re-import the source.')
+        if session.media.input_encoding == 'apple_log_bt2020':
+            from .media import apple_log_stream_with_range
+            video = apple_log_stream_with_range(
+                identity.path, video, data.get('format'), video['index'], format_whitelist=SAFE_INPUT_FORMATS,
+                read_output=lambda args: _run(args, 65536, cancel, min(deadline, time.monotonic() + 10),
+                                              require_clean=True))
         color = source_color_from_stream(video, input_encoding=session.media.input_encoding)
         validate_input_assignment(color, session.media.input_encoding)
         if _has_alpha(color.pixel_format):
@@ -777,10 +798,10 @@ class SourcePreviewBackend:
                         merged[media_id][-1] = (merged[media_id][-1][0], max(end, merged[media_id][-1][1]))
                     else:
                         merged[media_id].append((start, end))
-            if plan.track < 2 and sum(end-start for values in merged.values()
+            if project.is_video_track(plan.track) and sum(end-start for values in merged.values()
                                      for start, end in values) > MAX_AUDITION_SECONDS * request.fps:
                 raise SourceViewerError('Overwrite CFR proof is limited to 30 seconds of selected and affected source ranges; source inspection remains available.')
-            if plan.track >= 2 and sum(end-start for values in merged.values()
+            if project.is_audio_track(plan.track) and sum(end-start for values in merged.values()
                                       for start, end in values) > MAX_AUDITION_SECONDS * request.fps:
                 raise SourceViewerError('Overwrite audio proof is limited to 30 seconds of selected and affected source ranges; source inspection remains available.')
             self._progress('Verifying current source identity and exact audio windows…')
@@ -804,19 +825,19 @@ class SourcePreviewBackend:
                 info, identity = inspected[media_id], identities[media_id]
                 windows = []
                 if info['audio']:
-                    if plan.track >= 2 and info['audio_capacity'] is not None and any(
+                    if project.is_audio_track(plan.track) and info['audio_capacity'] is not None and any(
                             end > info['audio_capacity'] for start, end in merged[media_id]):
                         raise SourceViewerError('Overwrite exceeds complete source-frame intervals.')
                     for start, end in merged[media_id]:
                         lo, hi, _, _, _ = self._audio_bounds(info, source, start, end,
-                                                            pad=plan.track < 2)
+                                                            pad=project.is_video_track(plan.track))
                         if hi > lo:
                             windows.append((lo, hi))
-                elif plan.track >= 2 and merged[media_id]:
+                elif project.is_audio_track(plan.track) and merged[media_id]:
                     raise SourceViewerError('Audio overwrite requires an audio source.')
                 requests[media_id] = self._merge_windows(windows)
                 missing = self._missing_windows(identity, info, requests[media_id], cancel, deadline,
-                                                allow_absent=plan.track < 2)
+                                                allow_absent=project.is_video_track(plan.track))
                 total_scan += max((hi for lo, hi in missing), default=0)
             if total_scan > self.max_scan_samples:
                 raise SourceViewerError('Exact audio preparation exceeded its cumulative 30-minute origin-scan sample budget.')
@@ -824,14 +845,14 @@ class SourcePreviewBackend:
             # Embedded audio on picture tracks gets the same exact PCM proof.
             for media_id, source in sources.items():
                 identity, info = identities[media_id], inspected[media_id]
-                if plan.track < 2 and merged[media_id]:
+                if project.is_video_track(plan.track) and merged[media_id]:
                     if not info['video']:
                         raise SourceViewerError('Picture overwrite requires a video source.')
                     self._prove_cfr(source, identity, info, merged[media_id],
                                     trim_ranges[media_id], cancel, deadline)
                 if info['audio'] and requests[media_id]:
                     self._prepare_pcm(identity, info, source, requests[media_id], cancel, deadline,
-                                      allow_absent=plan.track < 2)
+                                      allow_absent=project.is_video_track(plan.track))
             for media_id, source in sources.items():
                 self._revalidate(source, identities[media_id], cancel, deadline)
             return True

@@ -48,12 +48,12 @@ def test_independent_top_level_panels_and_workspace_visibility(
     assert w.stickers_panel.isAncestorOf(w.overlay_list)
     assert not w.stickers_panel.isAncestorOf(w.effect_list)
     w.side_tabs.setCurrentWidget(w.stickers_panel); app.processEvents()
-    assert w.sticker_choice.isVisible()
-    assert not w.effect_kind.isVisible()
+    assert w.sticker_gallery.isVisible() and not w.sticker_choice.isVisible()
+    assert not w.effect_gallery.isVisible() and not w.effect_kind.isVisible()
     if mode == 'professional':
         w.side_tabs.setCurrentWidget(w.clip_effects_panel); app.processEvents()
-        assert w.effect_kind.isVisible()
-        assert not w.sticker_choice.isVisible()
+        assert w.effect_gallery.isVisible() and not w.effect_kind.isVisible()
+        assert not w.sticker_gallery.isVisible() and not w.sticker_choice.isVisible()
 
 
 def test_selecting_each_kind_routes_to_its_panel_without_merging_lists(window, tmp_path):

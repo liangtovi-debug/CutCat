@@ -138,6 +138,8 @@ def test_application_main_sets_approved_icon_without_changing_identity(monkeypat
     # starting a blocking event loop. The icon itself uses actual Qt rendering.
     monkeypatch.setattr(PySide6.QtWidgets, 'QApplication', lambda _: app)
     monkeypatch.setattr(ui, 'MainWindow', lambda: window)
+    from lumen import ui_project_tabs
+    monkeypatch.setattr(ui_project_tabs, 'project_tab_host', lambda page: page)
     monkeypatch.setattr(app, 'exec', lambda: 0)
     try:
         assert main.main(['cutcat']) == 0
@@ -174,6 +176,7 @@ def test_native_build_selects_platform_icon_without_renaming_app(tmp_path, monke
     versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
                 'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
+    monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
     monkeypatch.setattr(build_app.importlib.metadata, 'version', versions.__getitem__)
     monkeypatch.setattr(build_app, 'sys', SimpleNamespace(
@@ -192,7 +195,7 @@ def test_native_build_selects_platform_icon_without_renaming_app(tmp_path, monke
     command, kwargs = calls[0]
     assert command[command.index('--icon') + 1] == str(icon)
     assert command[command.index('--name') + 1] == 'LumenEdit-Draft'
-    assert str(tmp_path / 'lumen' / 'assets') + separator + 'lumen/assets' in command
+    assert any(str(tmp_path / 'build' / 'launcher' / 'assets-') in arg and arg.endswith(separator + 'lumen/assets') for arg in command)
     assert ('--windowed' in command) is not console
     assert '--osx-bundle-identifier' not in command
     assert kwargs == {'cwd': tmp_path, 'check': True}
@@ -203,6 +206,7 @@ def test_native_build_rejects_missing_approved_icon(tmp_path, monkeypatch, platf
     versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
                 'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
+    monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
     monkeypatch.setattr(build_app.importlib.metadata, 'version', versions.__getitem__)
     monkeypatch.setattr(build_app, 'sys', SimpleNamespace(platform=platform, version_info=(3, 12)))
@@ -230,6 +234,7 @@ def test_native_build_rejects_unpinned_caption_dependencies(
         return versions[name]
 
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
+    monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
     monkeypatch.setattr(build_app.importlib.metadata, 'version', installed_version)
     monkeypatch.setattr(build_app, 'sys', SimpleNamespace(platform=platform, version_info=(3, 12)))

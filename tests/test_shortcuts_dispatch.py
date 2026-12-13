@@ -215,7 +215,8 @@ def test_space_toggles_playback_once_and_repeat_is_suppressed(make_window, app,
 
 
 @pytest.mark.parametrize('key,modifiers', [
-    (Qt.Key.Key_K, CTRL | SHIFT), (Qt.Key.Key_K, CTRL | ALT | SHIFT),
+    # Ctrl+Shift+K dispatches the separately tested Split All command.
+    (Qt.Key.Key_K, ALT | SHIFT), (Qt.Key.Key_K, CTRL | ALT | SHIFT),
     (Qt.Key.Key_K, CTRL | CMD), (Qt.Key.Key_Delete, SHIFT),
     (Qt.Key.Key_Backspace, CTRL), (Qt.Key.Key_Right, CTRL),
     (Qt.Key.Key_Left, ALT), (Qt.Key.Key_Space, SHIFT),

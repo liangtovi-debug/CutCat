@@ -11,7 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
-import subprocess
+from . import media_process as subprocess
 import sys
 import tempfile
 import time

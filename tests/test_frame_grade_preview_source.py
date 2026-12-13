@@ -147,6 +147,20 @@ def test_active_lut_identity_and_fast_display_guard(source, tmp_path, monkeypatc
     assert not result.is_current(project)
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows descriptor-based change time')
+def test_fast_identity_rejects_replacement_between_path_and_handle(tmp_path, monkeypatch):
+    path = tmp_path / 'original.cube'
+    other = tmp_path / 'replacement.cube'
+    write_lut(path); write_lut(other, True)
+    real_open = os.open
+    def replace_then_open(filename, flags, *args, **kwargs):
+        os.replace(other, path)
+        return real_open(filename, flags, *args, **kwargs)
+    monkeypatch.setattr(os, 'open', replace_then_open)
+    with pytest.raises(sampler.PickerSourceError, match='changed during color picking'):
+        sampler._source_identity(path)
+
+
 def test_worker_detects_lut_content_change_even_when_stat_is_unchanged(source, tmp_path, monkeypatch):
     project, _ = source
     path = tmp_path / 'external.cube'

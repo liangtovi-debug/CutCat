@@ -31,8 +31,8 @@ from .color_picker_source import (
 from .frame_grade_preview import capture_grade_preview_snapshot
 from .media import ffmpeg_binary, ffprobe_binary
 
-MAX_WIDTH = 1920
-MAX_HEIGHT = 1080
+MAX_LONG_EDGE = 1920
+MAX_SHORT_EDGE = 1080
 MAX_TIMEOUT = 120.0
 FALLBACK = 'Use the existing Build preview for this project/frame.'
 SELF_CONTAINED_ERROR = ('Final-frame preview requires verified self-contained sources; '
@@ -109,18 +109,20 @@ def _deadline(timeout):
 def _plan(project, frame):
     # validate may canonicalize master gain; callers supply a detached project.
     project.validate()
-    if (project.width > MAX_WIDTH or project.height > MAX_HEIGHT
+    short_edge, long_edge = sorted((project.width, project.height))
+    if (long_edge > MAX_LONG_EDGE or short_edge > MAX_SHORT_EDGE
             or project.width % 2 or project.height % 2):
         raise FinalFramePreviewError('Final-frame preview requires an even SDR canvas '
-                                     'no larger than 1920 x 1080. ' + FALLBACK)
+                                     'with short edge at most 1080 and long edge at most 1920. ' + FALLBACK)
     if type(frame) is not int or not 0 <= frame < project.duration_frames:
         raise FinalFramePreviewError('Choose an existing integer timeline frame. ' + FALLBACK)
     from .video_transition import plan_video_transitions
     if any(p.start <= frame < p.end for p in plan_video_transitions(project)):
         raise FinalFramePreviewError('Final-frame preview does not support an active '
                                      'video transition. ' + FALLBACK)
-    clips = tuple(sorted((c for c in project.clips if c.track < 2 and c.start <= frame < c.end),
-                         key=lambda c: (c.track, c.start, c.id)))
+    v_order = {tid: idx for idx, tid in enumerate(project.video_tracks)}
+    clips = tuple(sorted((c for c in project.clips if project.is_video_track(c.track) and c.start <= frame < c.end),
+                         key=lambda c: (v_order.get(c.track, c.track), c.start, c.id)))
     media = {m.id: m for m in project.media}
     for clip in clips:
         if clip.stabilization.enabled and clip.stabilization.strength > 0:
@@ -234,7 +236,7 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
              'setsar=1,format=yuv420p[base]']
     video = 'base'
     written = 0
-    from .overlay_render import effect_filters
+    from .overlay_render import effect_filters, has_active_alpha_effect, has_active_rgb8_effect
     from .vignette_shape import has_active_shaped_vignette
     from .clip_transform import transform_filters
     from .clip_composite import clip_composite_filters
@@ -243,6 +245,7 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
         snapshot = capture_grade_preview_snapshot(project, clip.id, frame, guard,
                                                  max(.001, guard.deadline - time.monotonic()))
         source_frames.append(snapshot.source_frame)
+        active_size = snapshot.active_rect[2:] if clip.composite.split_side else None
         # EXACT grade_segment boundary, including full HWC animation/restoration.
         encoded = np.rint(np.clip(snapshot.frame, 0, 1) * np.float32(65535)).astype('<u2')
         # FFV1 grade caches expose planar GBR16. Feeding the identical planar
@@ -253,18 +256,20 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
         written += len(raw)
         del snapshot, encoded, raw
         inputs += _raw_input(path, project, 'gbrp16le')
-        shaped = has_active_shaped_vignette(clip.effects)
+        shaped = has_active_shaped_vignette(clip.effects) or has_active_rgb8_effect(clip.effects)
+        alpha_rgb8 = has_active_alpha_effect(clip.effects)
         composite = bool(clip.motion_keyframes) or not clip.composite.is_legacy()
+        use_composite = composite or (alpha_rgb8 and not clip.transform.is_identity())
         if composite and not any(e.enabled and e.amount > 0 for e in clip.effects):
             vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0', 'format=gbrp16le', 'setsar=1']
-        elif shaped or composite:
+        elif shaped or alpha_rgb8 or composite:
             vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0', 'format=gbrp', 'setsar=1']
         else:
             vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                   f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv',
                   f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
         filters = effect_filters(clip.effects)
-        if composite and not shaped:
+        if composite and not shaped and not alpha_rgb8:
             ordered = []
             for item in filters:
                 ordered.extend(['format=rgb24', item, 'format=gbrp']
@@ -272,9 +277,10 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
             filters = ordered
         vf += filters
         next_video = f'over{index}'
-        if composite:
+        if use_composite:
             main, layer, over = clip_composite_filters(clip.composite, clip.transform, width, height,
-                                                      high_bit=False, motion_keys=clip.motion_keyframes)
+                                                      high_bit=False, motion_keys=clip.motion_keyframes,
+                                                      preserve_source_alpha=alpha_rgb8, active_size=active_size)
             # Keep the actual expression and its floating arithmetic. Replacing
             # only the trusted N token preserves clip-local time at arbitrary
             # seeks without generating all preceding compositor frames.
@@ -286,9 +292,13 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
             graph += [f'[compositebase{index}][v{index}]' + first + ":enable='1'" + comma + tail + f'[{next_video}]']
         else:
             vf += transform_filters(clip.transform, width, height)
-            if shaped:
-                vf += ['scale=out_color_matrix=bt709:in_range=full:out_range=tv']
-            vf += ['format=yuv420p', 'setpts=PTS+0']
+            if alpha_rgb8:
+                vf += ['scale=in_color_matrix=bt709:out_color_matrix=bt709:in_range=full:out_range=tv',
+                       'format=yuva420p', 'setpts=PTS+0']
+            else:
+                if shaped:
+                    vf += ['scale=out_color_matrix=bt709:in_range=full:out_range=tv']
+                vf += ['format=yuv420p', 'setpts=PTS+0']
             graph += [f'[{index}:V:0]' + ','.join(vf) + f'[v{index}]',
                       f"[{video}][v{index}]overlay=eof_action=pass:repeatlast=0:shortest=0:enable='1'[{next_video}]"]
         video = next_video
@@ -328,7 +338,7 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
         # otherwise RGB sticker conversion can differ by one chroma code.
         scalar_blur = any((c.motion_keyframes or not c.composite.is_legacy())
                           and any(e.enabled and e.kind == 'blur' and e.amount > 0 for e in c.effects)
-                          for c in project.clips if c.track < 2)
+                          for c in project.clips if project.is_video_track(c.track))
         if scalar_blur:
             ensure_composite_rgb8_blur_support(max(.001, deadline-time.monotonic()), guard,
                                                FinalFramePreviewError, FinalFramePreviewCancelled)

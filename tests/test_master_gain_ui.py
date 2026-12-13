@@ -85,7 +85,8 @@ def test_apply_is_one_undo_preserves_clip_controls_and_invalidates_preview(windo
     assert window.project.master_gain_db == value and window.project.clips == clips
     assert len(window.editor._undo) == 1 and window.dirty
     assert window.preview_revision != window.revision
-    assert not window.jobs and 'Build preview' in window.preview_label.text()
+    assert not window.jobs and window._monitor_play_kind() == 'local'
+    assert 'Build and play for the full timeline' in window.preview_label.text()
     window.undo(); assert window.project.master_gain_db == 0
     window.redo(); assert window.project.master_gain_db == value
 

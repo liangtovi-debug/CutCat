@@ -46,9 +46,9 @@ class RippleDeletePlan:
         return len(self.participating_tracks) > 1 or self.follow_captions or self.follow_stickers
 
 
-def _participation(track, participating_tracks, follow_captions, follow_stickers):
+def _participation(track, participating_tracks, follow_captions, follow_stickers, known_tracks):
     return participation(track, participating_tracks, follow_captions, follow_stickers,
-        operation='Ripple delete', field_prefix='ripple', target_label='the selected track')
+        operation='Ripple delete', field_prefix='ripple', target_label='the selected track', known_tracks=known_tracks)
 
 
 def _guard_common_pcm_shift(original, translated, project, start, end):
@@ -67,7 +67,7 @@ def _candidate(editor, clip_id, *, participating_tracks=None,
     selected = next((clip for clip in project.clips if clip.id == clip_id), None)
     if selected is None:
         raise ValueError('Unknown ripple delete clip')
-    tracks = _participation(selected.track, participating_tracks, follow_captions, follow_stickers)
+    tracks = _participation(selected.track, participating_tracks, follow_captions, follow_stickers, project.all_tracks)
     cross_track = len(tracks) > 1 or follow_captions or follow_stickers
     editor.guard_track_editable(selected.track)
     start, end, duration = selected.start, selected.end, selected.duration
@@ -113,6 +113,9 @@ def _candidate(editor, clip_id, *, participating_tracks=None,
             impact(category, item, None, action, moved_start)
             item.start = moved_start
     editor._guard_track_edit_locks(editor.project, project)
+    # Hash the same beat state the editor will commit, not stale markers at
+    # the owners' old positions. Ordinary timeline markers remain fixed.
+    editor._sync_soundtrack_beats(editor.project, project)
     project.validate()
     return project, selected, tracks, tuple(impacts)
 

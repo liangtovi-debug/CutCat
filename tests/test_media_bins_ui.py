@@ -218,7 +218,9 @@ def test_import_rejects_network_paths_before_resolve_or_probe(window, monkeypatc
 def test_compact_media_style_is_scoped_and_actions_use_visible_ids(window, tmp_path, monkeypatch):
     a, b, folder = seed(window, tmp_path)
     assert window.media_type_filter.property('compactMediaControl') is True
-    assert not window.preview_mode_choice.property('compactMediaControl')
+    assert window.preview_mode_choice.property('fixedHeaderCombo') is True
+    assert window.preview_mode_choice.property('compactMediaControl') is True
+    assert not window.stabilization_border.property('compactMediaControl')
     window.bin.setCurrentRow(1)
     monkeypatch.setattr(window, '_choose_media_destination', lambda **kwargs: (True, folder.id))
     window._media_action(1)
@@ -313,3 +315,96 @@ def test_raw_media_destination_dialog_uses_current_locale_without_changing_proje
         assert values[0] == str(tr('Unfiled media'))
         assert 'Nature' in values[1]
         assert window.project.to_dict() == project
+
+
+@pytest.mark.parametrize('mode,loc', [('simple','zh-CN'), ('professional','en')])
+@pytest.mark.parametrize('kind', ['audio','video'])
+def test_add_incompatible_media_guides_to_live_unlocked_track_without_edit(window, tmp_path, monkeypatch, mode, loc, kind):
+    from copy import deepcopy
+    from lumen.i18n import get_locale, set_locale, tr
+    old=get_locale()
+    try:
+        set_locale(loc)
+        window.set_workspace_mode(mode)
+        video = kind == 'video'
+        asset = Media('solo',str(tmp_path/'synthetic'), 'Single stream', 1, 64 if video else 0,
+                      48 if video else 0, video, not video)
+        window.editor.add_media(asset)
+        compatible = window.project.video_tracks if video else window.project.audio_tracks
+        target = (window.project.audio_tracks if video else window.project.video_tracks)[0]
+        window.editor.set_track_edit_lock(compatible[0],True)
+        window.refresh()
+        window.bin.setCurrentRow(0)
+        window.track_choice.setCurrentIndex(window.track_choice.findData(target))
+        choice = window.track_choice.itemText(window.track_choice.findData(compatible[1]))
+        snapshot=deepcopy(window.project)
+        revision=window.editor.revision
+        undo=deepcopy(window.editor._undo)
+        focus=[]
+        monkeypatch.setattr(window.track_choice,'setFocus', lambda *a: focus.append(True))
+        window.add_media_button.click()
+        message=window.statusBar().currentMessage()
+        assert message == tr('Choose a video track in the track menu, such as {track}, then click Add again.'
+                             if video else 'Choose an audio track in the track menu, such as {track}, then click Add again.', track=choice)
+        assert focus == [True] and not window.test_warnings
+        assert window.track_choice.currentData()==target and window.project==snapshot
+        assert window.editor.revision==revision and window.editor._undo==undo
+    finally:
+        set_locale(old)
+
+
+def test_add_audio_uses_explicit_track_and_appends_once(window, tmp_path):
+    audio=Media('music',str(tmp_path/'music.flac'),'Music',1,0,0,False,True)
+    dual=Media('av',str(tmp_path/'av.mp4'),'Video with audio',1,64,48,True,True)
+    for source in (audio,dual):
+        window.editor.add_media(source)
+    a1,a2=window.project.audio_tracks
+    first=window.editor.add_clip(audio.id,a2,start=18)
+    window.editor.add_clip(audio.id,a1,start=80)
+    window.refresh()
+    window.track_choice.setCurrentIndex(window.track_choice.findData(a2))
+    row=next(i for i in range(window.bin.count()) if window.bin.item(i).data(ROLE)==dual.id)
+    window.bin.setCurrentRow(row)
+    rev=window.editor.revision
+    undo=len(window.editor._undo)
+    window.add_media_button.click()
+    latest=window.selected_clip()
+    assert (latest.media_id,latest.track,latest.start)==(dual.id,a2,first.end)
+    assert window.track_choice.currentData()==a2
+    assert window.editor.revision==rev+1 and len(window.editor._undo)==undo+1
+    assert window.editor.undo() and all(c.id!=latest.id for c in window.project.clips)
+
+
+def test_add_audio_on_locked_target_stays_disabled(window, tmp_path):
+    source=Media('music',str(tmp_path/'music.flac'),'Music',1,0,0,False,True)
+    window.editor.add_media(source)
+    a1=window.project.audio_tracks[0]
+    window.editor.set_track_edit_lock(a1,True)
+    window.refresh()
+    window.bin.setCurrentRow(0)
+    window.track_choice.setCurrentIndex(window.track_choice.findData(a1))
+    assert not window.add_media_button.isEnabled()
+    assert window.add_media_button.toolTip()
+    revision=window.editor.revision
+    undo=len(window.editor._undo)
+    window.add_media_button.click()
+    assert not window.project.clips
+    assert window.editor.revision==revision and len(window.editor._undo)==undo
+
+
+def test_add_audio_suggests_unlocking_when_every_audio_destination_is_locked(window, tmp_path):
+    from lumen.i18n import tr
+
+    audio = Media('music', str(tmp_path / 'music.flac'), 'Music', 1, 0, 0, False, True)
+    window.editor.add_media(audio)
+    for track in window.project.audio_tracks:
+        window.editor.set_track_edit_lock(track, True)
+    window.refresh()
+    window.bin.setCurrentRow(0)
+    rev = window.editor.revision
+    undo = len(window.editor._undo)
+    window.add_media_button.click()
+    assert window.statusBar().currentMessage() == tr(
+        'Unlock or add an audio track, then choose it in the track menu.')
+    assert not window.project.clips and not window.test_warnings
+    assert window.editor.revision == rev and len(window.editor._undo) == undo

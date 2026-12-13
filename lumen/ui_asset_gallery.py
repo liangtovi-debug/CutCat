@@ -1,0 +1,252 @@
+"""Responsive, keyboard-navigable thumbnails shared by the three asset browsers."""
+from __future__ import annotations
+
+from PySide6.QtCore import QEvent, QPersistentModelIndex, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QListWidget, QSizePolicy, QStyle, QStyledItemDelegate
+
+from .i18n import tr
+
+DETAIL = Qt.ItemDataRole.UserRole + 1
+TITLE = Qt.ItemDataRole.UserRole + 2
+ITEM_ENABLED = Qt.ItemDataRole.UserRole + 3
+
+
+class _CardPainter(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return self.parent().gridSize()
+
+    def paint(self, p, option, index):
+        view = self.parent()
+        selected = bool(option.state & QStyle.StateFlag.State_Selected) and not view.action
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
+        item_enabled = index.data(ITEM_ENABLED)
+        enabled = view.isEnabled() and (item_enabled is not False)
+        playing = view.playing_id and index.data(Qt.ItemDataRole.UserRole) == view.playing_id
+        r = option.rect.adjusted(3, 3, -3, -3)
+        p.save()
+        p.setClipRect(r, Qt.ClipOperation.IntersectClip)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        if not enabled:
+            p.setOpacity(.44)
+        p.setBrush(QColor('#292244' if selected else '#242338' if (hovered and enabled) else '#191927'))
+        edge = '#54e2bd' if playing else '#b195ff' if selected or (focused and enabled) else '#7863b0' if (hovered and enabled) else '#29283d'
+        p.setPen(QPen(QColor(edge), 2 if selected or (focused and enabled) else 1))
+        p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 9, 9)
+        font = option.font
+        font.setPixelSize(view.label_size())
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        line = fm.height()
+        title = index.data(TITLE) or index.data() or ''
+        detail = index.data(DETAIL)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if view.compact:
+            bounds = QRect(r.x() + 7, r.center().y() - 17, 34, 34)
+            if icon and not icon.isNull():
+                icon.paint(p, bounds)
+            text = r.adjusted(48, 0, -7, 0)
+            text.setTop(r.center().y() - line)
+            text.setHeight(line)
+            self._label(p, text, title, fm, Qt.AlignmentFlag.AlignLeft)
+            self._label(p, text.translated(0, line), detail or '', fm, Qt.AlignmentFlag.AlignLeft, '#b8b5d0')
+        else:
+            text = QRect(r.left() + 5, r.bottom() - line - 5, r.width() - 10, line + 1)
+            art = r.adjusted(6, 5, -6, 0)
+            art.setBottom(text.top() - 3)
+            if view.sound:
+                self._sound(p, art, icon, detail, playing, font)
+            elif icon:
+                icon.paint(p, art)
+            self._label(p, text, title, fm, Qt.AlignmentFlag.AlignHCenter)
+            if enabled and not view.action and not view.no_plus and (hovered or selected or focused):
+                button = view.add_rect(option.rect).adjusted(2, 2, -2, -2)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor('#9877ff' if hovered else '#7351de'))
+                p.drawRoundedRect(button, 6, 6)
+                p.setPen(QPen(QColor('white'), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                c = button.center()
+                p.drawLine(c.x()-4, c.y(), c.x()+4, c.y())
+                p.drawLine(c.x(), c.y()-4, c.x(), c.y()+4)
+        p.restore()
+
+    @staticmethod
+    def _label(p, rect, text, fm, alignment, color='#f3efff'):
+        p.setPen(QColor(color))
+        p.drawText(rect, alignment | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine,
+                   fm.elidedText(text, Qt.TextElideMode.ElideRight, max(1, rect.width())))
+
+    @staticmethod
+    def _sound(p, art, icon, duration, playing, font):
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor('#61eac6' if playing else '#ede9ff'))
+        x, y = art.left() + 5, art.top() + 6
+        if playing:
+            p.drawRoundedRect(QRect(x, y, 9, 9), 2, 2)
+        else:
+            p.drawPolygon(QPolygonF([QPointF(x, y-1), QPointF(x+8, y+4), QPointF(x, y+9)]))
+        small = p.font()
+        small.setPixelSize(max(10, font.pixelSize() - 1))
+        p.setFont(small)
+        p.setPen(QColor('#c2bed8'))
+        p.drawText(QRect(x + 14, art.top(), art.width() - 35, 21), Qt.AlignmentFlag.AlignVCenter, duration)
+        if icon:
+            icon.paint(p, art.adjusted(3, 23, -3, -1))
+        p.restore()
+
+
+class AssetGallery(QListWidget):
+    """Keep Qt selection/accessibility and the existing item IDs, without a widget per tile."""
+    addRequested = Signal()
+    actionTriggered = Signal(str)
+
+    def __init__(self, name, *, compact=False, sound=False, action=False, no_plus=False, min_cell_w=0, max_rows=0, max_cols=0, collapse_empty=False):
+        super().__init__()
+        self.compact, self.sound, self.action, self.no_plus = compact, sound, action, no_plus
+        self.collapse_empty = bool(collapse_empty)
+        self._min_cell_w = int(min_cell_w)
+        self._max_rows = int(max_rows)
+        self._max_cols = int(max_cols)
+        self.playing_id = ''
+        self._press = QPersistentModelIndex()
+        self._action_press = QPersistentModelIndex()
+        self.setObjectName(name)
+        self.setProperty('assetGrid', True)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setViewMode(self.ViewMode.IconMode)
+        self.setMovement(self.Movement.Static)
+        self.setResizeMode(self.ResizeMode.Adjust)
+        self.setWrapping(True)
+        self.setUniformItemSizes(True)
+        self.setMouseTracking(True)
+        self.setSelectionRectVisible(False)
+        if action:
+            self.setSelectionMode(self.SelectionMode.NoSelection)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setVerticalScrollMode(self.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setItemDelegate(_CardPainter(self))
+        self.setSpacing(0)
+        self.reflow()
+
+    def label_size(self):
+        return max(11 if self.action else 12, self.fontInfo().pixelSize() - (2 if self.action else 1))
+
+    def reflow(self):
+        if self.collapse_empty and not self.count():
+            if self.verticalScrollBarPolicy() != Qt.ScrollBarPolicy.ScrollBarAlwaysOff:
+                self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            if self.minimumHeight() != 0 or self.maximumHeight() != 0:
+                self.setFixedHeight(0)
+            return
+        font = self.font()
+        font.setPixelSize(self.label_size())
+        fm = QFontMetrics(font)
+        if self.compact:
+            cell_h = max(56, 2 * fm.height() + 16)
+        elif self.action:
+            cell_h = 46 + fm.height()
+        else:
+            cell_h = 77 + fm.height()
+        base_w = self._min_cell_w or (150 if self.compact else 105 if self.sound else 74 if self.action else 89)
+        cell_w = base_w + max(0, self.label_size() - 13) * 6
+        width = max(1, self.maximumViewportSize().width())
+        columns = max(1, width // cell_w)
+        if self._max_cols:
+            columns = min(columns, self._max_cols)
+        limit = self._max_rows or (2 if (self.compact or self.action) else 3)
+        # QListView reserves scrollbar space even when the last row fits.
+        scrolling = self.count() > columns * limit
+        policy = Qt.ScrollBarPolicy.ScrollBarAsNeeded if scrolling else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        if self.verticalScrollBarPolicy() != policy:
+            self.setVerticalScrollBarPolicy(policy)
+        if scrolling:
+            width = max(1, width - self.verticalScrollBar().sizeHint().width())
+            columns = max(1, width // cell_w)
+            if self._max_cols:
+                columns = min(columns, self._max_cols)
+        rows = min(limit, max(1, (self.count() + columns - 1) // columns))
+        size = QSize(max(1, (width - 2) // columns), cell_h)
+        if self.gridSize() != size:
+            self.setGridSize(size)
+        height = rows * cell_h + 2 * self.frameWidth()
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, 'compact'):
+            self.reflow()
+
+    @staticmethod
+    def add_rect(cell):
+        return QRect(cell.right() - 28, cell.top() + 5, 24, 24)
+
+    def _add_at(self, point):
+        if self.compact or self.action or self.no_plus:
+            return None
+        index = self.indexAt(point)
+        if index.isValid() and index.data(ITEM_ENABLED) is not False and self.add_rect(self.visualRect(index)).contains(point):
+            return index
+        return None
+
+    def mousePressEvent(self, event):
+        self._press = QPersistentModelIndex()
+        self._action_press = QPersistentModelIndex()
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self.action:
+                index = self.indexAt(event.position().toPoint())
+                if index.isValid() and index.data(ITEM_ENABLED) is not False:
+                    self._action_press = QPersistentModelIndex(index)
+                event.accept()
+                return
+            index = self._add_at(event.position().toPoint())
+            if index is not None:
+                self._press = QPersistentModelIndex(index)
+                self.setCurrentIndex(index)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._action_press.isValid():
+            index = self.indexAt(event.position().toPoint())
+            fire = (event.button() == Qt.MouseButton.LeftButton and index.isValid()
+                    and index == self._action_press and index.data(ITEM_ENABLED) is not False)
+            key = str(index.data(Qt.ItemDataRole.UserRole) or '') if fire else ''
+            self._action_press = QPersistentModelIndex()
+            if fire and key:
+                self.actionTriggered.emit(key)
+            event.accept()
+            return
+        if self._press.isValid():
+            index = self._add_at(event.position().toPoint())
+            activate = index is not None and index == self._press and index == self.currentIndex()
+            self._press = QPersistentModelIndex()
+            if activate and event.button() == Qt.MouseButton.LeftButton:
+                self.addRequested.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self._add_at(event.position().toPoint()) is not None:
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.count() and self.sound:
+            p = QPainter(self.viewport())
+            p.setPen(QColor('#b8b5d0'))
+            p.drawText(self.viewport().rect().adjusted(10, 4, -10, -4),
+                       Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                       tr('No sounds match. Try another keyword or category.'))
+            p.end()

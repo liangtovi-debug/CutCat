@@ -21,6 +21,7 @@ def full_state(w):
 @pytest.mark.parametrize('edge,delta', [('left', 3), ('left', -3), ('right', 3), ('right', -3)])
 def test_both_edges_roles_and_directions_are_pure_drafts_then_one_commit(pair_window, app, monkeypatch, member, edge, delta):
     w = pair_window; link(w, app); w.select_clip(member)
+    w.timeline.snapping_enabled = False  # Validate the requested frame delta without snapping to the playhead.
     invalidations = []; monkeypatch.setattr(w, 'invalidate_preview_frame', lambda *a, **k: invalidations.append(True))
     monkeypatch.setattr(w, 'build_preview', lambda: pytest.fail('Trim gesture must not render'))
     monkeypatch.setattr(w.timeline.waveforms, 'request', lambda *_: None)
@@ -115,6 +116,7 @@ def test_multiple_pairs_and_shift_never_start_trim(pair_window, app):
 @pytest.mark.parametrize('mode', ['partner_collision', 'fade', 'source_end', 'negative_start'])
 def test_invalid_attempt_draws_both_outlines_and_rejects_atomically(pair_window, app, mode):
     w = pair_window; link(w, app); edge, delta = 'right', 5
+    w.timeline.snapping_enabled = False  # Invalid raw geometry must be rejected, not snapped to a valid edge.
     if mode == 'partner_collision': w.project.clips.append(Clip('block', 'media-id', 2, 36, 60, 10))
     elif mode == 'fade': edge, delta = 'left', 29
     elif mode == 'source_end': delta = 200

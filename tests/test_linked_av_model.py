@@ -1,7 +1,7 @@
 """Persistent role-explicit A/V links, exact pair edits and central fences."""
 from native_path_fixture import bind_missing_project_paths
 from copy import deepcopy
-from dataclasses import FrozenInstanceError, asdict, fields, replace
+from dataclasses import FrozenInstanceError, asdict, replace
 from fractions import Fraction
 import json
 from threading import Thread
@@ -72,7 +72,7 @@ def rejected(editor, change, pattern=None):
 
 def test_schema42_metadata_only_link_unlink_exact_history_and_roundtrip(tmp_path):
     editor=sample(); bind_missing_project_paths(editor.project, tmp_path);before=deepcopy(editor.project);assert VERSION==43
-    assert fields(Project)[-1].name=='av_links'
+    assert Project().to_dict()['av_links'] == []
     link=editor.link_av_clips('v','a');assert len(editor._undo)==1 and editor.revision==1
     assert link.clip_ids==('v','a') and link.media_id=='m' and link.alignment=='same-source-zero-offset-v1'
     with pytest.raises(FrozenInstanceError):link.media_id='other'

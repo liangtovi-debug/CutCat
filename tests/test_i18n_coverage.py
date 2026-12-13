@@ -91,7 +91,7 @@ def test_all_loaded_catalog_entries_preserve_format_field_sets():
     assert not failures, '\n'.join(failures)
 
 
-def _static_errors(tree):
+def _static_errors(tree, *, protocol_type=None, protocol_codes=()):
     for node in ast.walk(tree):
         if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
             argument = node.exc.args[0]
@@ -99,6 +99,8 @@ def _static_errors(tree):
             candidates = argument.values if isinstance(argument, ast.BoolOp) else [argument]
             for value in candidates:
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    if _call_name(node.exc) == protocol_type and value.value in protocol_codes:
+                        continue
                     yield node.lineno, value.value
         if isinstance(node, ast.Dict):
             # Isolated TTS/search workers communicate user-facing errors via JSON.
@@ -120,8 +122,17 @@ def test_backend_static_errors_and_worker_protocol_fallbacks_are_translated():
 
 def test_ui_static_exception_preconditions_are_translated():
     missing = []
+    # These specific exception arguments are keys consumed by the API UI, not
+    # display strings. Localized issue messages are exercised by API UI tests.
+    protocol = {
+        'ui_api_model_list.py': ('ModelListError', {'large', 'incomplete'}),
+        'ui_api_settings.py': ('ApiSettingsValidationError', {'base_url'}),
+    }
     for path in sorted(ROOT.glob('ui*.py')):
-        for line, source in _static_errors(ast.parse(path.read_text(encoding='utf-8'))):
+        constructor, codes = protocol.get(path.name, (None, ()))
+        for line, source in _static_errors(
+            ast.parse(path.read_text(encoding='utf-8')), protocol_type=constructor, protocol_codes=codes
+        ):
             if source not in ERROR_CATALOG:
                 missing.append(f'{path.name}:{line}: {source!r}')
     assert not missing, 'Missing UI precondition translations:\n' + '\n'.join(missing)

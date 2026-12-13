@@ -46,7 +46,7 @@ class CopiedGrade:
 
 def is_picture_clip(project: Project, clip_id: str) -> bool:
     clip = next((item for item in project.clips if item.id == clip_id), None)
-    return bool(clip and clip.track < 2 and any(
+    return bool(clip and project.is_video_track(clip.track) and any(
         media.id == clip.media_id and media.has_video for media in project.media))
 
 

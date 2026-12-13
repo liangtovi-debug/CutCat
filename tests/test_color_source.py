@@ -134,23 +134,35 @@ def test_untagged_assumptions_are_explicit_and_range_is_not_guessed_from_size():
 
 
 @pytest.mark.parametrize('metadata', [
-    {'color_transfer': 'smpte2084'}, {'color_transfer': 'arib-std-b67'},
-    {'color_transfer': 'log100'}, {'color_primaries': 'bt2020'},
-    {'color_primaries': 'smpte432'}, {'color_space': 'bt2020nc'},
     {'color_space': 'gbr'}, {'color_range': 'invalid'}, {'color_transfer': None},
     {'color_transfer': ['bt709']}, {'pix_fmt': 'unknown'},
-    {'color_space': 'smpte170m', 'color_primaries': 'unknown'},
-    {'color_space': 'smpte170m', 'color_primaries': 'smpte170m'},
-    {'pix_fmt': 'yuvj420p', 'color_range': 'tv'},
     {'side_data_list': None}, {'side_data_list': ['not an object']},
-    {'side_data_list': [{'side_data_type': 'Mastering display metadata'}]},
-    {'side_data_list': [{'side_data_type': 'Content light level metadata'}]},
-    {'side_data_list': [{'side_data_type': 'DOVI configuration record'}]},
-    {'side_data_list': [{'side_data_type': 'HDR Dynamic Metadata SMPTE2094-40'}]},
 ])
 def test_unsupported_or_malformed_sources_rejected(metadata):
     with pytest.raises(ValueError):
         source_color_from_stream(stream(**metadata))
+
+
+@pytest.mark.parametrize('metadata,expect_tonemap,expect_primaries', [
+    ({'color_transfer': 'smpte2084', 'color_primaries': 'bt2020', 'color_space': 'bt2020nc'}, True, '2020'),
+    ({'color_transfer': 'arib-std-b67', 'color_primaries': 'bt2020', 'color_space': 'bt2020nc'}, True, '2020'),
+    ({'color_transfer': 'log100'}, False, '709'),
+    ({'color_primaries': 'bt2020', 'color_space': 'bt2020nc'}, False, '2020'),
+    ({'color_primaries': 'smpte432'}, False, 'smpte432'),
+    ({'color_space': 'smpte170m', 'color_primaries': 'smpte170m'}, False, '170m'),
+    ({'pix_fmt': 'yuvj420p', 'color_range': 'tv'}, False, '709'),
+    ({'side_data_list': [{'side_data_type': 'Mastering display metadata'}]}, False, '709'),
+    ({'side_data_list': [{'side_data_type': 'Content light level metadata'}]}, False, '709'),
+    ({'side_data_list': [{'side_data_type': 'DOVI configuration record'}]}, False, '709'),
+    ({'side_data_list': [{'side_data_type': 'HDR Dynamic Metadata SMPTE2094-40'}]}, False, '709'),
+])
+def test_davinci_compatible_hdr_wide_gamut_and_camera_sources_accepted(metadata, expect_tonemap, expect_primaries):
+    source = source_color_from_stream(stream(**metadata))
+    assert source.needs_tonemap is expect_tonemap
+    assert source.primaries_zscale == expect_primaries
+    filters = source_rgb_filters('unused', 30, RenderError, source)
+    if expect_tonemap:
+        assert any('tonemap=tonemap=hable' in f for f in filters)
 
 
 def test_601_matrix_only_when_709_primaries_verified():
@@ -160,9 +172,11 @@ def test_601_matrix_only_when_709_primaries_verified():
         assert f'matrixin={expected}:matrix=gbr:rangein=limited:range=full' in filters[0]
 
 
-def test_limited_rgb_is_rejected_instead_of_silently_compressed():
-    with pytest.raises(ValueError, match='Limited-range RGB input is unsupported'):
-        source_color_from_stream(stream(pix_fmt='gbrp16le', color_space='gbr', color_range='tv'))
+def test_limited_rgb_is_explicitly_expanded_to_full_range():
+    source = source_color_from_stream(stream(pix_fmt='gbrp16le', color_space='gbr', color_range='tv'))
+    assert source.is_rgb and source.range == 'limited'
+    filters = source_rgb_filters('unused', 30, RenderError, source)
+    assert any('rangein=limited:range=full' in f for f in filters)
 
 
 @pytest.mark.parametrize('payload', ['not json', '{}', '{"streams": []}',

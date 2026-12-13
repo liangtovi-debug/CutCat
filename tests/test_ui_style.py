@@ -13,7 +13,7 @@ from PySide6.QtGui import QFont, QFontDatabase, QFontInfo, QFontMetrics, QHelpEv
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel,
-    QLineEdit, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QLineEdit, QProgressBar, QScrollArea, QSpinBox, QStatusBar, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from lumen.ui_style import LayoutTokens, STYLE, apply_ui_layout_tokens, _resolve_native_ui_font
@@ -64,6 +64,46 @@ def test_styled_ui_font_shapes_visible_latin_glyphs(app, qt_test_font):
     finally:
         label.close()
         label.deleteLater()
+        settle(app)
+
+
+def test_styled_chrome_keeps_its_font_without_a_layout_feedback_loop(app, monkeypatch):
+    root = QWidget()
+    root.setStyleSheet(STYLE)
+    box = QVBoxLayout(root)
+    timecode = QLabel('00:00:00:00 / 00:00:01:00')
+    timecode.setObjectName('timecodeReadout')
+    status, progress, field = QStatusBar(), QProgressBar(), QLineEdit('Script')
+    for child in (timecode, status, progress, field):
+        box.addWidget(child)
+
+    apply_ui_layout_tokens(root)
+    controller = root._lumen_layout_controller
+    root.show()
+    calls = []
+    original = controller.refresh
+
+    def record():
+        calls.append(1)
+        original()
+
+    monkeypatch.setattr(controller, 'refresh', record)
+    try:
+        for points in (13.0, 16.0):
+            font = QFont(root.font())
+            font.setPointSizeF(points)
+            root.setFont(font)
+            root.resize(root.width() + 60, root.height() + 40)
+            settle(app)
+            assert field.font().pointSizeF() == points
+            assert tuple(widget.font().pointSizeF() for widget in
+                         (timecode, status, progress)) == (9.5, 8.5, 8.0)
+            calls.clear()
+            settle(app)
+            assert not calls and not controller._pending
+    finally:
+        root.close()
+        root.deleteLater()
         settle(app)
 
 

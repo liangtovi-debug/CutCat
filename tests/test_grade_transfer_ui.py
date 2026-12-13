@@ -90,7 +90,8 @@ def test_paste_is_one_editor_update_and_invalidates_preview_undo_redo(window, mo
     assert after == expected
     assert len(calls) == 1 and set(calls[0][1]) == {'grade'}
     assert len(w.editor._undo) == 1 and w.revision == revision + 1
-    assert w.preview_revision != w.revision and not w.play_button.isEnabled()
+    assert w.preview_revision != w.revision
+    assert w._monitor_play_kind() == 'local' and w.play_button.isEnabled()
     assert not w.paste_grade_button.isEnabled()
     assert w.input_encoding_choice.currentData() == 'srgb'
     assert w.grade_spins['linear_exposure'].value() == .12

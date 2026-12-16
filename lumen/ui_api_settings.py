@@ -99,6 +99,17 @@ class ApiSettingsDialog(QDialog):
             self.step_bodies[number] = body
         provider = self.step_bodies[1].layout()
         self.fields = {}
+        from .cutcat_agent import FREEFALL_PROVIDER_PRESETS
+        preset_row = QHBoxLayout()
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(6)
+        self.provider_preset_combo = QComboBox()
+        self.provider_preset_combo.addItem(tr('Quick provider preset (OpenAI / Gemini / Claude / Ollama)…'), None)
+        for p in FREEFALL_PROVIDER_PRESETS:
+            self.provider_preset_combo.addItem(p['label'], p)
+        self.provider_preset_combo.activated.connect(self._apply_provider_preset)
+        preset_row.addWidget(self.provider_preset_combo, 1)
+        provider.addLayout(preset_row)
         self._field(provider, 'provider_name', tr('Provider name (optional)'), tr('For example: My AI service'))
         self._field(provider, 'base_url', tr('API address (Base URL)'), 'https://api.example.com/v1')
         provider.addWidget(_label(tr('Copy the API base address from your provider, including /v1 if specified. Not the website or the /chat/completions URL.'), muted=True))
@@ -179,6 +190,21 @@ class ApiSettingsDialog(QDialog):
                 field.textChanged.connect(self._model_changed)
             else:
                 field.textChanged.connect(self.invalidate)
+        self._refresh_steps()
+
+    def _apply_provider_preset(self, index: int) -> None:
+        preset = self.provider_preset_combo.itemData(index)
+        if not isinstance(preset, dict):
+            return
+        self.fields['provider_name'].setText(preset.get('label', ''))
+        self.fields['base_url'].setText(preset.get('base_url', ''))
+        if preset.get('default_model'):
+            self.fields['model'].setText(preset['default_model'])
+        pid = preset.get('id', '')
+        proto = 'anthropic' if pid == 'anthropic' else ('gemini' if pid == 'gemini' else 'openai')
+        p_idx = self.protocol.findData(proto)
+        if p_idx >= 0:
+            self.protocol.setCurrentIndex(p_idx)
         self._refresh_steps()
 
     def _update_protocol_labels(self):

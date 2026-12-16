@@ -2227,6 +2227,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             lambda *_: save_movie_engine(str(self.movie_engine_choice.currentData() or 'quick'), self._ai_config_path)
         )
         self.side_tabs.currentChanged.connect(lambda _: self.sound_audition.stop())
+        self.side_tabs.currentChanged.connect(self._on_beauty_tab_visibility_changed)
+        self.video.frameChanged.connect(lambda _img: self.refresh_beauty_face_overlay() if self._is_beauty_tab_active() else None)
         self.main_split.addWidget(self.side_tabs)
         self.main_split.setSizes([335, 615, 490]); self.vertical_split.addWidget(self.main_split)
         timeline_panel = QFrame(); timeline_panel.setObjectName('timelineBar'); self.timeline_card = timeline_panel; timeline_layout = QVBoxLayout(timeline_panel); timeline_layout.setContentsMargins(4, 3, 4, 3); timeline_layout.setSpacing(3)

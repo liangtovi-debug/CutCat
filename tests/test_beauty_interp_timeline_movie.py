@@ -121,11 +121,11 @@ def test_wink_beauty_model_ui_sync_lock_and_real_ffmpeg(app, tmp_path):
         w.side_tabs.setCurrentWidget(w.beauty_panel)
         app.processEvents()
 
-        # Verify all 6 Wink presets & 15 sliders exist
-        assert w.beauty_preset_gallery.count() == 6
+        # Verify all 7 Wink v3 recipes & 19 sliders across 4 sub-tabs exist
+        assert w.beauty_preset_gallery.count() == 7
         assert set(w.beauty_sliders.keys()) == set(BEAUTY_FIELDS)
-        assert len(BEAUTY_FIELDS) == 15
-        assert list(w.beauty_sub_buttons.keys()) == ['skin', 'reshape', 'hd']
+        assert len(BEAUTY_FIELDS) == 19
+        assert list(w.beauty_sub_buttons.keys()) == ['skin', 'reshape', 'makeup', 'hd']
 
         # Apply Wink preset -> 1 Undo step
         undo_before = len(w.editor._undo)
@@ -354,7 +354,7 @@ def test_narrow_320px_zero_horizontal_overflow_picture_beauty_effects(app, tmp_p
                 w.side_tabs.setCurrentWidget(panel)
                 app.processEvents()
                 if panel is w.beauty_panel:
-                    for sub in ('skin', 'reshape', 'hd'):
+                    for sub in ('skin', 'reshape', 'makeup', 'hd'):
                         w._select_beauty_subtab(sub)
                         app.processEvents()
                         assert panel.horizontalScrollBar().maximum() == 0, f'Overflow in beauty/{sub} ({lang})'

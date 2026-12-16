@@ -716,8 +716,9 @@ def beauty_preset_icon(key: str) -> QIcon:
     p.scale(1.5, 1.5)
     palettes = {
         'natural_clear':    ('#3a2538', '#1d1424', '#ffb8d4', '#ffe2ee', '#ff8fb8'),
-        'korean_cool':      ('#242648', '#13152a', '#b8dcff', '#eef7ff', '#8bc8ff'),
         'peach_vitality':   ('#47262c', '#231318', '#ffb09c', '#ffe4d6', '#ff7b6b'),
+        'korean_cool':      ('#242648', '#13152a', '#b8dcff', '#eef7ff', '#8bc8ff'),
+        'pure_allure':      ('#4a2038', '#220f1e', '#ff99cc', '#ffe0f0', '#ff64aa'),
         'editorial_sculpt': ('#3d2e1e', '#1c150e', '#f2c78c', '#fff0d4', '#e0a458'),
         'anime_glow':       ('#32204c', '#18102b', '#e2adff', '#f7e6ff', '#c97cff'),
         'reset':            ('#242434', '#151522', '#8a88a8', '#c8c6de', '#6e6c8a'),

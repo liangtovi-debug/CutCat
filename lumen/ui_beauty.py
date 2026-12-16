@@ -1,17 +1,32 @@
-"""Wink-inspired full portrait beauty panel mixin for CutCat Studio."""
+"""Wink v3 Studio portrait beauty panel mixin for CutCat Studio.
+
+Features modeled directly on Wink's intuitive portrait retouching workflow:
+- "Distinguish Faces" toggle + live circular detected-face avatar chips
+- Clickable purple [ ] corner-bracket face lock boxes on the preview monitor
+- Hold-to-Compare Original button (0ms instant bypass while pressed)
+- Master Beauty Strength slider (scales entire recipe live)
+- 7 free built-in Wink recipes + persistent local "My Recipes" save/apply/delete
+- 4 crisp anatomical sub-tabs: Skin | Face Reshape | Makeup | Light & HD (19 controls)
+"""
 from __future__ import annotations
 
 import copy
 from time import monotonic
 
-from PySide6.QtCore import Qt
+import numpy as np
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QHBoxLayout, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QInputDialog, QListWidgetItem, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .beauty import BEAUTY_FIELDS, BeautySettings, WINK_BEAUTY_PRESETS
+from .beauty import (
+    BEAUTY_FIELDS, BeautySettings, WINK_BEAUTY_PRESETS,
+    delete_custom_beauty_recipe, load_custom_beauty_recipes, save_custom_beauty_recipe,
+)
 from .color_widgets import ResolveSliderBar
+from .face_detect import DetectedFace, crop_face_avatar_rgb_u8, detect_faces_rgb_u8
 from .i18n import locale_events, tr
 from .i18n_widgets import QCheckBox, QLabel
 from .ui_asset_gallery import AssetGallery, TITLE
@@ -19,41 +34,70 @@ from .ui_card_icons import beauty_preset_icon
 
 
 _WINK_PRESET_SPECS = (
-    ('natural_clear', 'Natural Clear', 'Balanced skin smoothing, subtle brightening & fresh clarity'),
-    ('korean_cool', 'Korean Porcelain', 'Cool bright porcelain tone, slim contour & subtle glow'),
-    ('peach_vitality', 'Peach Glow', 'Warm rosy blush, lip tint, big-eye focus & water glow'),
-    ('editorial_sculpt', 'Editorial Sculpt', '3D facial depth, crisp micro-texture & HD sharpen'),
-    ('anime_glow', 'Anime Radiance', 'Clean denoise, crisp line clarity & dreamy luminous glow'),
+    ('natural_clear', 'Natural Clear', 'Balanced skin smoothing, subtle brightening, soft fill light & fresh clarity'),
+    ('peach_vitality', 'Peach Milk', 'Wink signature milky peach skin, rosy apple cheeks, lip tint & gentle glow'),
+    ('korean_cool', 'Korean Porcelain', 'Cool bright porcelain tone, slim V-jaw, bright eyes & subtle glow'),
+    ('pure_allure', 'Pure Allure', 'Milky smooth skin, soft flushed cheeks, glossy rose lips & luminous fill light'),
+    ('editorial_sculpt', 'Editorial Sculpt', '3D facial depth, cheekbone/nose refine, crisp micro-texture & HD sharpen'),
+    ('anime_glow', 'Anime Radiance', 'Clean denoise, bright eyes, crisp line clarity & dreamy luminous glow'),
     ('reset', 'Original', 'Turn off portrait beauty and reset all sliders to 0%'),
 )
 
 _WINK_GROUPS = (
     ('skin', 'Skin', '#f094c8', (
-        ('smooth', 'Skin Smooth', 'Edge-preserving bilateral skin smoothing without plastic blur'),
-        ('whiten', 'Brighten', 'Natural brightening and porcelain skin luminance lift'),
-        ('rosy', 'Rosy Tone', 'Healthy warm blush midtone enhancement'),
-        ('even_tone', 'Even Tone', 'Reduce yellow dullness for an even clear complexion'),
-        ('clarity', 'Texture', 'Preserve fine skin and facial micro-texture'),
-        ('contour', '3D Sculpt', 'Enhance highlight-shadow depth and facial dimension'),
+        ('smooth', 'Skin Smooth', 'Protected bilateral & normalized skin smoothing keeping eyes/brows sharp'),
+        ('whiten', 'Brighten', 'Skin-targeted porcelain luminance lift without graying black backgrounds'),
+        ('even_tone', 'Even Tone', 'LAB local luminance compression and anti-yellow complexion evening'),
+        ('dark_circles', 'Eye Bags', 'Soften and lift under-eye shadows below detected eyes'),
+        ('clarity', 'Texture', 'Recover natural micro-texture so smoothed skin never looks plastic'),
+        ('glow', 'Water Glow', 'Luminous pearlescent screen-blended skin radiance'),
     )),
-    ('reshape', 'Reshape', '#a98bff', (
-        ('slim_face', 'Slim Face', 'Optical inward contour slimming along the jawline'),
-        ('big_eyes', 'Big Eyes', 'Optical central eye-area focus magnification'),
-        ('bright_eyes', 'Bright Eyes', 'Crisp eye sparkle and local contrast lift'),
-        ('whiten_teeth', 'Whiten Teeth', 'Highlight de-yellowing for clean bright teeth'),
-        ('dark_circles', 'Eye Bags', 'Soften under-eye shadows and smooth texture'),
-        ('lip_tint', 'Lip Tint', 'Natural rose-coral warmth for lips and cheeks'),
+    ('reshape', 'Face', '#a98bff', (
+        ('slim_face', 'Slim Face', 'Yaw-aware jawline contour slimming localized to the face ROI'),
+        ('slim_cheekbone', 'Cheekbone', 'Subtle outer cheekbone refinement beside eyes and nose'),
+        ('small_face', 'Small Face', 'Delicate overall facial oval refinement without background warp'),
+        ('big_eyes', 'Big Eyes', 'Exact radial eye magnification anchored on detected pupils'),
+        ('bright_eyes', 'Bright Eyes', 'Iris luminance lift and crisp lash/brow sparkle'),
+        ('slim_nose', 'Slim Nose', 'Delicate nose-wing contour refinement anchored at the nose tip'),
     )),
-    ('hd', 'HD Restore', '#63d8ff', (
-        ('hd_sharpen', 'HD Clarify', 'Wink-style adaptive detail and edge restoration'),
-        ('denoise', 'Denoise', 'Clean low-light grain and compression artifacts'),
-        ('glow', 'Water Glow', 'Luminous screen-blended soft skin radiance'),
+    ('makeup', 'Makeup', '#ff8aa8', (
+        ('rosy', 'Peach Blush', 'Healthy translucent peach-pink blush anchored on apple cheeks'),
+        ('lip_tint', 'Lip Tint', 'Mouth-locked rose-coral gloss without tinting red clothes or props'),
+        ('whiten_teeth', 'Whiten Teeth', 'Conservative inner-mouth de-yellowing and teeth brightening'),
+        ('contour', '3D Sculpt', 'T-zone highlight and outer jawline shadow for facial dimension'),
+    )),
+    ('hd', 'Light & HD', '#63d8ff', (
+        ('relight', 'Face Relight', 'Wink 3D studio softbox fill light centered on the detected face'),
+        ('hd_sharpen', 'HD Clarify', 'Skin-protected adaptive edge restoration for crisp hair and eyes'),
+        ('denoise', 'Denoise', 'Clean low-light chroma grain and compression artifacts'),
     )),
 )
 
 
+def _circular_avatar_icon(rgb_u8: np.ndarray, *, selected: bool, size: int = 34) -> QIcon:
+    h, w = rgb_u8.shape[:2]
+    buf = np.ascontiguousarray(rgb_u8)
+    src = QImage(buf.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    clip = QPainterPath()
+    clip.addEllipse(2.0, 2.0, size - 4.0, size - 4.0)
+    p.setClipPath(clip)
+    p.drawImage(2, 2, src.scaled(size - 4, size - 4, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation))
+    p.setClipping(False)
+    pen_color = QColor('#a98bff') if selected else QColor('#4b4866')
+    p.setPen(QPen(pen_color, 2.2 if selected else 1.3))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(1.5, 1.5, size - 3.0, size - 3.0)
+    p.end()
+    return QIcon(pm)
+
+
 class BeautyPanelMixin:
-    """Top-level Wink portrait beauty tab shared by Simple & Professional modes."""
+    """Top-level Wink v3 portrait beauty tab shared by Simple & Professional modes."""
 
     def build_beauty_panel(self) -> QScrollArea:
         scroll = QScrollArea()
@@ -61,16 +105,32 @@ class BeautyPanelMixin:
         scroll.setObjectName('beautyPanel')
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setSpacing(7)
+        layout.setSpacing(6)
         scroll.setWidget(panel)
 
+        # Clip label + Hold-to-Compare button row
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(6)
         self.beauty_clip_name = QLabel(tr('Select a picture clip on the timeline.'))
         self.beauty_clip_name.setWordWrap(True)
+        self.beauty_clip_name.setMinimumWidth(0)
+        self.beauty_clip_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.beauty_clip_name.setToolTip(tr(
-            'Wink-style portrait beauty runs locally via FFmpeg in preview and H.264/HEVC export.'
+            'Wink v3 local portrait beauty with YuNet face tracking runs in preview and H.264/HEVC/AV1 export.'
         ))
-        layout.addWidget(self.beauty_clip_name)
+        head_row.addWidget(self.beauty_clip_name, 1)
 
+        self.beauty_compare_button = QPushButton(tr('Hold Before'))
+        self.beauty_compare_button.setObjectName('soundCatChip')
+        self.beauty_compare_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.beauty_compare_button.setToolTip(tr('Press and hold to compare against the original unretouched picture'))
+        self.beauty_compare_button.pressed.connect(self._on_beauty_compare_pressed)
+        self.beauty_compare_button.released.connect(self._on_beauty_compare_released)
+        head_row.addWidget(self.beauty_compare_button)
+        layout.addLayout(head_row)
+
+        # Enable toggle + active badge
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
         top_row.setSpacing(6)
@@ -87,12 +147,65 @@ class BeautyPanelMixin:
         top_row.addWidget(self.beauty_active_badge)
         layout.addLayout(top_row)
 
-        # 6 visual Wink 1-click presets
+        # Wink-style "Distinguish Faces" Card (Toggle + Circular Detected Face Avatar Chips!)
+        face_card = QFrame()
+        face_card.setObjectName('beautyFaceCard')
+        face_card.setStyleSheet(
+            '#beautyFaceCard { background: rgba(255,255,255,0.035); border: 1px solid rgba(169,139,255,0.22); border-radius: 8px; }'
+        )
+        face_v = QVBoxLayout(face_card)
+        face_v.setContentsMargins(8, 6, 8, 6)
+        face_v.setSpacing(5)
+        face_hdr = QHBoxLayout()
+        face_hdr.setContentsMargins(0, 0, 0, 0)
+        face_hdr.setSpacing(6)
+        self.beauty_distinguish_faces = QCheckBox(tr('Distinguish faces'))
+        self.beauty_distinguish_faces.setChecked(True)
+        self.beauty_distinguish_faces.setMinimumWidth(0)
+        self.beauty_distinguish_faces.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.beauty_distinguish_faces.setToolTip(tr(
+            'Auto-detect faces & 5 landmarks locally; click a face avatar or monitor box to retouch one person'
+        ))
+        self.beauty_distinguish_faces.toggled.connect(self._on_beauty_distinguish_toggled)
+        face_hdr.addWidget(self.beauty_distinguish_faces, 1)
+        self.beauty_face_status = QLabel(tr('No face'))
+        self.beauty_face_status.setObjectName('sectionHint')
+        face_hdr.addWidget(self.beauty_face_status)
+        face_v.addLayout(face_hdr)
+
+        self.beauty_face_avatar_host = QWidget()
+        self.beauty_face_avatar_layout = QHBoxLayout(self.beauty_face_avatar_host)
+        self.beauty_face_avatar_layout.setContentsMargins(0, 0, 0, 0)
+        self.beauty_face_avatar_layout.setSpacing(6)
+        face_v.addWidget(self.beauty_face_avatar_host)
+        layout.addWidget(face_card)
+
+        # Master Beauty Strength Slider (Wink global recipe intensity 0-100%)
+        ms_row = QHBoxLayout()
+        ms_row.setContentsMargins(0, 0, 0, 0)
+        ms_row.setSpacing(4)
+        self.beauty_master_label = QLabel(tr('Master strength'))
+        self.beauty_master_label.setToolTip(tr('Scale the overall intensity of the active beauty recipe (0% - 100%)'))
+        self.beauty_master_value = QLabel('100%')
+        self.beauty_master_value.setObjectName('sectionHint')
+        self.beauty_master_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        ms_row.addWidget(self.beauty_master_label, 1)
+        ms_row.addWidget(self.beauty_master_value)
+        layout.addLayout(ms_row)
+
+        self.beauty_master_slider = ResolveSliderBar(0.0, 1.0, 1.0, step=0.02, accent='#a98bff')
+        self.beauty_master_slider.setAccessibleName(tr('Master strength'))
+        self.beauty_master_slider.setToolTip(tr('Drag to scale all beauty adjustments smoothly; double-click resets to 100%'))
+        self.beauty_master_slider.previewed.connect(self._on_beauty_master_previewed)
+        self.beauty_master_slider.committed.connect(self._on_beauty_master_committed)
+        layout.addWidget(self.beauty_master_slider)
+
+        # Built-in Free Wink Beauty Recipes Gallery (7 visual cards in a tidy 4x2 compact grid)
         self.beauty_preset_gallery = AssetGallery(
             'beautyPresetGallery',
             no_plus=True,
-            min_cell_w=82,
-            max_cols=3,
+            min_cell_w=68,
+            max_cols=4,
             max_rows=2,
         )
         self.beauty_preset_gallery.setAccessibleName(tr('Portrait beauty presets'))
@@ -101,10 +214,35 @@ class BeautyPanelMixin:
         self.beauty_preset_gallery.itemActivated.connect(self._on_beauty_preset_clicked)
         layout.addWidget(self.beauty_preset_gallery)
 
-        # 3 Wink sub-categories: Skin | Reshape | HD Restore
+        # Persistent "My Recipes" bar (Save / Apply / Delete custom Wink recipes locally!)
+        recipe_row = QHBoxLayout()
+        recipe_row.setContentsMargins(0, 0, 0, 0)
+        recipe_row.setSpacing(4)
+        self.beauty_custom_combo = QComboBox()
+        self.beauty_custom_combo.setMinimumWidth(0)
+        self.beauty_custom_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.beauty_custom_combo.setToolTip(tr('Apply one of your saved local beauty recipes'))
+        self.beauty_custom_combo.activated.connect(self._on_custom_recipe_activated)
+        self.beauty_save_recipe_button = QPushButton(tr('Save recipe'))
+        self.beauty_save_recipe_button.setObjectName('soundCatChip')
+        self.beauty_save_recipe_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.beauty_save_recipe_button.setToolTip(tr('Save current beauty settings as a reusable local recipe'))
+        self.beauty_save_recipe_button.clicked.connect(self.save_current_beauty_recipe)
+        self.beauty_delete_recipe_button = QPushButton('×')
+        self.beauty_delete_recipe_button.setObjectName('soundCatChip')
+        self.beauty_delete_recipe_button.setFixedWidth(26)
+        self.beauty_delete_recipe_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.beauty_delete_recipe_button.setToolTip(tr('Delete selected custom beauty recipe'))
+        self.beauty_delete_recipe_button.clicked.connect(self.delete_selected_beauty_recipe)
+        recipe_row.addWidget(self.beauty_custom_combo, 1)
+        recipe_row.addWidget(self.beauty_save_recipe_button)
+        recipe_row.addWidget(self.beauty_delete_recipe_button)
+        layout.addLayout(recipe_row)
+
+        # 4 Wink sub-categories: Skin | Face | Makeup | Light & HD
         sub_row = QHBoxLayout()
         sub_row.setContentsMargins(0, 0, 0, 0)
-        sub_row.setSpacing(4)
+        sub_row.setSpacing(3)
         self.beauty_sub_buttons: dict[str, QPushButton] = {}
         self.beauty_stack = QStackedWidget()
         self.beauty_sliders: dict[str, ResolveSliderBar] = {}
@@ -113,6 +251,11 @@ class BeautyPanelMixin:
         self._beauty_syncing = False
         self._beauty_active_sub = 'skin'
         self._beauty_live_preview_ts = 0.0
+        self._beauty_detected_faces: tuple[DetectedFace, ...] = ()
+        self._beauty_face_cache_key = None
+        self._beauty_face_avatars: list[QIcon] = []
+        self._beauty_face_buttons: list[QPushButton] = []
+        self._beauty_comparing_before = False
 
         for idx, (group_key, group_label, accent, field_specs) in enumerate(_WINK_GROUPS):
             btn = QPushButton(tr(group_label))
@@ -188,6 +331,8 @@ class BeautyPanelMixin:
         layout.addLayout(actions)
 
         layout.addStretch()
+        self._reload_custom_beauty_recipes_combo()
+        self._rebuild_face_avatar_chips()
         locale_events.changed.connect(self._retranslate_beauty_panel)
         return scroll
 
@@ -201,10 +346,31 @@ class BeautyPanelMixin:
             self.beauty_preset_gallery.addItem(item)
         self.beauty_preset_gallery.reflow()
 
+    def _reload_custom_beauty_recipes_combo(self) -> None:
+        if not hasattr(self, 'beauty_custom_combo'):
+            return
+        self.beauty_custom_combo.blockSignals(True)
+        try:
+            self.beauty_custom_combo.clear()
+            recipes = load_custom_beauty_recipes()
+            if not recipes:
+                self.beauty_custom_combo.addItem(tr('My recipes (none saved)'), '')
+            else:
+                self.beauty_custom_combo.addItem(tr('My recipes ({count})…', count=len(recipes)), '')
+                for item in recipes:
+                    self.beauty_custom_combo.addItem(item['name'], item['id'])
+        finally:
+            self.beauty_custom_combo.blockSignals(False)
+
     def _retranslate_beauty_panel(self) -> None:
         if not hasattr(self, 'beauty_preset_gallery'):
             return
         self._populate_beauty_presets()
+        self.beauty_compare_button.setText(tr('Hold Before'))
+        self.beauty_distinguish_faces.setText(tr('Distinguish faces'))
+        self.beauty_master_label.setText(tr('Master strength'))
+        self.beauty_save_recipe_button.setText(tr('Save recipe'))
+        self._reload_custom_beauty_recipes_combo()
         for group_key, group_label, _accent, _fields in _WINK_GROUPS:
             if group_key in self.beauty_sub_buttons:
                 self.beauty_sub_buttons[group_key].setText(tr(group_label))
@@ -214,6 +380,7 @@ class BeautyPanelMixin:
             slider = self.beauty_sliders[field_name]
             slider.setAccessibleName(tr(title_key))
             slider.setToolTip(f"{tr(tip_key)}\n{tr('Double-click to reset to 0%')}")
+        self._rebuild_face_avatar_chips()
         self.refresh_beauty_controls()
 
     def _select_beauty_subtab(self, group_key: str) -> None:
@@ -239,6 +406,183 @@ class BeautyPanelMixin:
             return False
         return True
 
+    def _is_beauty_tab_active(self) -> bool:
+        return (
+            hasattr(self, 'side_tabs')
+            and hasattr(self, 'beauty_panel')
+            and self.side_tabs.currentWidget() is self.beauty_panel
+        )
+
+    def _on_beauty_tab_visibility_changed(self, *_args) -> None:
+        if self._is_beauty_tab_active():
+            self.refresh_beauty_face_overlay(force=True)
+        elif hasattr(self, 'video'):
+            self.video.clear_beauty_face_boxes()
+
+    def refresh_beauty_face_overlay(self, *, force: bool = False) -> None:
+        """Detect faces on the displayed frame (cached per frame) and sync avatars + monitor [ ] boxes."""
+        if not hasattr(self, 'video') or not hasattr(self, 'beauty_face_avatar_layout'):
+            return
+        if not self._is_beauty_tab_active():
+            self.video.clear_beauty_face_boxes()
+            return
+        clip = self._selected_beauty_clip()
+        if clip is None or not self.project.clips:
+            self._beauty_detected_faces = ()
+            self._beauty_face_avatars = []
+            self._beauty_face_cache_key = None
+            self.video.clear_beauty_face_boxes()
+            self._rebuild_face_avatar_chips()
+            return
+
+        # Obtain the displayed QImage (preferring proxy_image, else current full preview image)
+        img = self.video.proxy_image if (self.video.proxy_frame is not None and not self.video.proxy_image.isNull()) else self.video.image
+        if img is None or img.isNull() or img.width() < 32 or img.height() < 32:
+            self.video.clear_beauty_face_boxes()
+            return
+
+        frame_id = self.video.proxy_frame if self.video.proxy_frame is not None else self.timeline.playhead
+        cache_key = (clip.id, frame_id, img.width(), img.height())
+        if force or cache_key != self._beauty_face_cache_key:
+            rgb_img = img.convertToFormat(QImage.Format.Format_RGB888)
+            stride = rgb_img.bytesPerLine()
+            raw = bytes(rgb_img.constBits())
+            arr = np.frombuffer(raw, dtype=np.uint8).reshape(rgb_img.height(), stride)[:, :rgb_img.width() * 3]
+            arr = np.ascontiguousarray(arr.reshape(rgb_img.height(), rgb_img.width(), 3))
+            faces = detect_faces_rgb_u8(arr, score_threshold=0.42, max_side=640, max_faces=6)
+            self._beauty_detected_faces = faces
+            self._beauty_face_cache_key = cache_key
+            self._beauty_face_avatars = [
+                crop_face_avatar_rgb_u8(arr, f, size=64) for f in faces
+            ]
+            self._rebuild_face_avatar_chips()
+
+        # Draw Wink purple [ ] boxes on monitor when Distinguish Faces is enabled
+        settings = clip.beauty
+        if settings.distinguish_faces and self._beauty_detected_faces:
+            iw, ih = img.width(), img.height()
+            boxes = []
+            for f in self._beauty_detected_faces:
+                nx, ny, nw, nh = f.normalized_box(iw, ih)
+                sel = (settings.target_face_index < 0 or settings.target_face_index == f.index)
+                boxes.append((f.index, nx, ny, nw, nh, sel))
+            self.video.set_beauty_face_boxes(boxes, on_click=self._on_monitor_face_clicked)
+        else:
+            self.video.clear_beauty_face_boxes()
+
+    def _rebuild_face_avatar_chips(self) -> None:
+        if not hasattr(self, 'beauty_face_avatar_layout'):
+            return
+        lay = self.beauty_face_avatar_layout
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._beauty_face_buttons = []
+
+        clip = self._selected_beauty_clip()
+        settings = clip.beauty if clip is not None else BeautySettings()
+        editable = self._beauty_edit_allowed(clip) and settings.distinguish_faces
+        faces = self._beauty_detected_faces
+
+        if not faces:
+            self.beauty_face_status.setText(tr('Auto skin'))
+            hint = QLabel(tr('No face box detected on current frame — skin-aware beauty still active'))
+            hint.setObjectName('sectionHint')
+            hint.setWordWrap(True)
+            hint.setMinimumWidth(0)
+            lay.addWidget(hint, 1)
+            return
+
+        self.beauty_face_status.setText(tr('{count} face(s)', count=len(faces)))
+        all_btn = QPushButton(tr('All'))
+        all_btn.setObjectName('soundCatChip')
+        all_btn.setCheckable(True)
+        all_btn.setChecked(settings.target_face_index < 0)
+        all_btn.setEnabled(editable)
+        all_btn.setFixedSize(48, 34)
+        all_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        all_btn.setToolTip(tr('Apply beauty to all detected faces'))
+        all_btn.clicked.connect(lambda _=False: self._select_target_face(-1))
+        lay.addWidget(all_btn)
+        self._beauty_face_buttons.append(all_btn)
+
+        for idx, (f, avatar_arr) in enumerate(zip(faces, self._beauty_face_avatars)):
+            selected = settings.target_face_index == idx
+            btn = QPushButton()
+            btn.setCheckable(True)
+            btn.setChecked(selected)
+            btn.setEnabled(editable)
+            btn.setFixedSize(36, 36)
+            btn.setIcon(_circular_avatar_icon(avatar_arr, selected=selected, size=34))
+            btn.setIconSize(QSize(34, 34))
+            btn.setStyleSheet('QPushButton { background: transparent; border: none; padding: 0; }')
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(tr('Retouch Face #{num} only (click again for All)', num=idx + 1))
+            btn.clicked.connect(lambda _=False, fi=idx: self._select_target_face(fi))
+            lay.addWidget(btn)
+            self._beauty_face_buttons.append(btn)
+        lay.addStretch(1)
+
+    def _on_monitor_face_clicked(self, face_idx: int) -> None:
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        # Toggle between isolating this person and All faces
+        new_idx = -1 if clip.beauty.target_face_index == face_idx else face_idx
+        self._select_target_face(new_idx)
+
+    def _select_target_face(self, face_idx: int) -> None:
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        updated = copy.deepcopy(clip.beauty)
+        if updated.target_face_index == face_idx:
+            return
+        updated.target_face_index = int(face_idx)
+        updated.distinguish_faces = True
+        label = tr('Targeting all detected faces.') if face_idx < 0 else tr('Targeting Face #{num} only.', num=face_idx + 1)
+        self._commit_beauty_settings(updated, label)
+        self._rebuild_face_avatar_chips()
+        self.refresh_beauty_face_overlay()
+
+    def _on_beauty_distinguish_toggled(self, checked: bool) -> None:
+        if self._beauty_syncing:
+            return
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        updated = copy.deepcopy(clip.beauty)
+        if updated.distinguish_faces == bool(checked):
+            return
+        updated.distinguish_faces = bool(checked)
+        if not checked:
+            updated.target_face_index = -1
+        self._commit_beauty_settings(
+            updated,
+            tr('Face distinction enabled.') if checked else tr('Face distinction turned off.'),
+        )
+        self._rebuild_face_avatar_chips()
+        self.refresh_beauty_face_overlay()
+
+    def _on_beauty_compare_pressed(self) -> None:
+        self._beauty_comparing_before = True
+        qm = getattr(self, 'quick_monitor', None)
+        if qm is not None:
+            qm.refresh_live_frame(force_bypass=True)
+
+    def _on_beauty_compare_released(self) -> None:
+        if not self._beauty_comparing_before:
+            return
+        self._beauty_comparing_before = False
+        qm = getattr(self, 'quick_monitor', None)
+        if qm is not None:
+            qm.refresh_live_frame(force_bypass=False)
+
     def refresh_beauty_controls(self) -> None:
         if not hasattr(self, 'beauty_sliders'):
             return
@@ -256,7 +600,16 @@ class BeautyPanelMixin:
 
             self.beauty_enabled.setChecked(bool(settings.enabled))
             self.beauty_enabled.setEnabled(editable)
+            self.beauty_compare_button.setEnabled(editable and settings.is_active())
+            self.beauty_distinguish_faces.setChecked(bool(settings.distinguish_faces))
+            self.beauty_distinguish_faces.setEnabled(editable)
+            self.beauty_master_slider.set_value(float(settings.master_strength))
+            self.beauty_master_slider.setEnabled(editable)
+            self.beauty_master_value.setText(f'{int(round(float(settings.master_strength) * 100))}%')
             self.beauty_preset_gallery.setEnabled(editable)
+            self.beauty_custom_combo.setEnabled(editable)
+            self.beauty_save_recipe_button.setEnabled(editable and settings.is_active())
+            self.beauty_delete_recipe_button.setEnabled(editable and self.beauty_custom_combo.currentIndex() > 0)
             self.beauty_sync_track_button.setEnabled(editable)
             self.beauty_reset_button.setEnabled(editable)
 
@@ -278,6 +631,43 @@ class BeautyPanelMixin:
                 self.beauty_active_badge.setText(tr('Off'))
         finally:
             self._beauty_syncing = False
+        self._rebuild_face_avatar_chips()
+        if self._is_beauty_tab_active():
+            self.refresh_beauty_face_overlay()
+
+    def _push_live_beauty_preview(self, clip, preview: BeautySettings) -> None:
+        now = monotonic()
+        if now - getattr(self, '_beauty_live_preview_ts', 0.0) < 0.035:
+            return
+        self._beauty_live_preview_ts = now
+        qm = getattr(self, 'quick_monitor', None)
+        if qm is not None:
+            if not qm.refresh_live_frame(beauty_override=preview, beauty_clip_id=clip.id) and self.project.clips and self.isVisible():
+                qm.seek(self.timeline.playhead, moved=True, prefer_scrub=True)
+
+    def _on_beauty_master_previewed(self, value: float) -> None:
+        self.beauty_master_value.setText(f'{int(round(value * 100))}%')
+        if self._beauty_syncing:
+            return
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        preview = copy.deepcopy(clip.beauty)
+        preview.master_strength = max(0.0, min(1.0, round(float(value), 4)))
+        self._push_live_beauty_preview(clip, preview)
+
+    def _on_beauty_master_committed(self, value: float) -> None:
+        if self._beauty_syncing:
+            return
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        updated = copy.deepcopy(clip.beauty)
+        val = max(0.0, min(1.0, round(float(value), 4)))
+        if abs(updated.master_strength - val) < 1e-6:
+            return
+        updated.master_strength = val
+        self._commit_beauty_settings(updated, tr('Master beauty strength updated.'))
 
     def _on_beauty_slider_previewed(self, field_name: str, value: float) -> None:
         if field_name in self.beauty_value_labels:
@@ -287,19 +677,12 @@ class BeautyPanelMixin:
         clip = self._selected_beauty_clip()
         if not self._beauty_edit_allowed(clip):
             return
-        now = monotonic()
-        if now - getattr(self, '_beauty_live_preview_ts', 0.0) < 0.035:
-            return
-        self._beauty_live_preview_ts = now
         preview = copy.deepcopy(clip.beauty)
         val = max(0.0, min(1.0, round(float(value), 4)))
         setattr(preview, field_name, val)
         if val > 0.0:
             preview.enabled = True
-        qm = getattr(self, 'quick_monitor', None)
-        if qm is not None:
-            if not qm.refresh_live_frame(beauty_override=preview, beauty_clip_id=clip.id) and self.project.clips and self.isVisible():
-                qm.seek(self.timeline.playhead, moved=True, prefer_scrub=True)
+        self._push_live_beauty_preview(clip, preview)
 
     def _commit_beauty_settings(self, updated: BeautySettings, message: str) -> bool:
         clip = self._selected_beauty_clip()
@@ -357,10 +740,63 @@ class BeautyPanelMixin:
         if spec is None:
             return False
         updated = BeautySettings(**spec)
+        if preset_key != 'reset':
+            # Preserve the user's current Distinguish Faces selection when switching recipes
+            updated.distinguish_faces = clip.beauty.distinguish_faces
+            updated.target_face_index = clip.beauty.target_face_index
         if updated == clip.beauty:
             return False
         msg = tr('Portrait beauty reset.') if preset_key == 'reset' else tr('Applied portrait beauty preset.')
         return self._commit_beauty_settings(updated, msg)
+
+    def save_current_beauty_recipe(self, name: str | None = None) -> dict | None:
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip) or not clip.beauty.is_active():
+            return None
+        if name is None:
+            text, ok = QInputDialog.getText(
+                self, tr('Save beauty recipe'), tr('Recipe name:'),
+                text=tr('My Wink Look'),
+            )
+            if not ok or not text.strip():
+                return None
+            name = text.strip()
+        entry = save_custom_beauty_recipe(name, clip.beauty)
+        self._reload_custom_beauty_recipes_combo()
+        idx = self.beauty_custom_combo.findData(entry['id'])
+        if idx >= 0:
+            self.beauty_custom_combo.setCurrentIndex(idx)
+        self.beauty_delete_recipe_button.setEnabled(idx > 0)
+        self.statusBar().showMessage(tr('Saved beauty recipe "{name}".', name=entry['name']), 4000)
+        return entry
+
+    def _on_custom_recipe_activated(self, index: int) -> None:
+        rid = self.beauty_custom_combo.itemData(index)
+        self.beauty_delete_recipe_button.setEnabled(bool(rid))
+        if not rid:
+            return
+        recipes = load_custom_beauty_recipes()
+        found = next((r for r in recipes if r['id'] == rid), None)
+        if found is None:
+            return
+        clip = self._selected_beauty_clip()
+        if not self._beauty_edit_allowed(clip):
+            return
+        updated = BeautySettings.from_dict(found['settings'])
+        updated.distinguish_faces = clip.beauty.distinguish_faces
+        updated.target_face_index = clip.beauty.target_face_index
+        self._commit_beauty_settings(updated, tr('Applied saved recipe "{name}".', name=found['name']))
+
+    def delete_selected_beauty_recipe(self) -> bool:
+        rid = self.beauty_custom_combo.currentData()
+        if not rid:
+            return False
+        deleted = delete_custom_beauty_recipe(str(rid))
+        self._reload_custom_beauty_recipes_combo()
+        self.beauty_delete_recipe_button.setEnabled(False)
+        if deleted:
+            self.statusBar().showMessage(tr('Deleted saved beauty recipe.'), 3500)
+        return deleted
 
     def reset_clip_beauty(self) -> bool:
         return self.apply_beauty_preset('reset')

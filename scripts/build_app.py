@@ -58,7 +58,8 @@ def main() -> int:
     if sys.version_info[:2] != (3, 12):
         parser.error("Use the pinned Python 3.12 development environment.")
     expected = {"PyInstaller": "6.12.0", "PySide6": "6.8.3", "pyinstaller-hooks-contrib": "2025.1",
-                "numpy": "2.2.4", "fonttools": "4.61.1", "Pillow": "13.0.0", "regex": "2026.9.29"}
+                "numpy": "2.2.4", "fonttools": "4.61.1", "Pillow": "13.0.0", "regex": "2026.9.29",
+                "opencv-python-headless": "5.1.0.95"}
     for package, version in expected.items():
         try:
             actual = importlib.metadata.version(package)

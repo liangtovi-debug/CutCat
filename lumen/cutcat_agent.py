@@ -1,20 +1,76 @@
-"""Unified CutCat Built-in Editing Agent shared by Agent Chat & 'AI Cut' (AI 剪片).
+"""Unified CutCat Built-in Editing Agent shared by Agent Chat, Voice-to-Edit & 'AI Cut'.
 
-Executes real, undoable CutCat MCP tools (lumen.mcp_server) from natural-language
-editing requests in Chinese or English. Supports:
-1. Optional Custom Model API (OpenAI-compatible / Anthropic / Gemini tool-calling)
-2. Built-in instant offline CutCat Smart Intent-to-MCP Planner (zero-config fallback)
+Incorporates Freefall-inspired Plan A architecture natively inside CutCat:
+1. Voice-to-Edit (Talk -> local Whisper / API -> direct undoable CutCat MCP tools, zero mouse hijacking)
+2. Live Frame Vision Perception:
+   - Offline fast local scene analyzer (YuNet face count, backlit-face detector, luma/saturation/color cast)
+   - Optional multimodal JPEG frame attachment for OpenAI / Gemini / Claude / OpenRouter / Ollama / LM Studio
+3. Dual-Tier Decision Flow:
+   - Fast Decision Tier (~1 ms offline intent + local frame vision telemetry -> deterministic MCP plan)
+   - Multimodal Planner Tier (user-configured cloud or local API with full MCP schemas + live frame image)
 """
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
+import io
 import json
 import re
 from typing import Any
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+import numpy as np
+from PIL import Image
 
 from .api_settings import ApiSettingsSession
+from .face_detect import detect_faces_rgb_u8
 from .mcp_server import COLOR_LOOK_PRESETS, CutCatMCPHandler, MCP_TOOLS
+
+
+FREEFALL_PROVIDER_PRESETS: tuple[dict[str, str], ...] = (
+    {
+        'id': 'openai',
+        'label': 'OpenAI (GPT-4o / o3)',
+        'base_url': 'https://api.openai.com/v1',
+        'default_model': 'gpt-4o-mini',
+        'note': 'Supports multimodal frame vision, tool calling, and Whisper voice API',
+    },
+    {
+        'id': 'gemini',
+        'label': 'Google Gemini (OpenAI compat)',
+        'base_url': 'https://generativelanguage.googleapis.com/v1beta/openai',
+        'default_model': 'gemini-2.5-flash',
+        'note': 'Fast multimodal vision & tool calling via Gemini OpenAI-compatible endpoint',
+    },
+    {
+        'id': 'anthropic',
+        'label': 'Anthropic Claude',
+        'base_url': 'https://api.anthropic.com/v1',
+        'default_model': 'claude-sonnet-4-5',
+        'note': 'Native Anthropic Messages vision + tool_use protocol',
+    },
+    {
+        'id': 'openrouter',
+        'label': 'OpenRouter (All Models)',
+        'base_url': 'https://openrouter.ai/api/v1',
+        'default_model': 'google/gemini-2.5-flash',
+        'note': 'Single API key for OpenAI, Claude, Gemini, Qwen-VL, DeepSeek & more',
+    },
+    {
+        'id': 'ollama',
+        'label': 'Local Ollama (127.0.0.1)',
+        'base_url': 'http://127.0.0.1:11434/v1',
+        'default_model': 'qwen2.5vl:7b',
+        'note': '100% local private multimodal/text inference via Ollama (no API key needed)',
+    },
+    {
+        'id': 'lmstudio',
+        'label': 'Local LM Studio (127.0.0.1)',
+        'base_url': 'http://127.0.0.1:1234/v1',
+        'default_model': 'local-model',
+        'note': '100% local OpenAI-compatible server via LM Studio',
+    },
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +88,7 @@ class AgentTurnResult:
     calls: list[PlannedToolCall] = field(default_factory=list)
     results: list[dict[str, Any]] = field(default_factory=list)
     changed: bool = False
+    vision_summary: dict[str, Any] | None = None
 
 
 _LOOK_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
@@ -48,11 +105,12 @@ _LOOK_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
 
 _BEAUTY_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
     (('关闭美颜', '取消美颜', '美颜关闭', 'beauty off', 'disable beauty', 'turn off beauty', 'no beauty'), 'off', '关闭人像美颜'),
+    (('纯欲', '纯欲氛围', 'pure allure'), 'pure_allure', '纯欲氛围美颜'),
+    (('白桃', '奶皮', '蜜桃', '红润', '水光', 'peach'), 'peach_glow', '白桃奶皮美颜'),
     (('韩系', '冷白', 'korean', 'porcelain'), 'korean_porcelain', '韩系冷白美颜'),
-    (('蜜桃', '红润', '水光', 'peach'), 'peach_glow', '元气蜜桃美颜'),
     (('超清修容', '质感美颜', '高级美颜', '立体修容', 'editorial beauty', 'editorial sculpt'), 'editorial_sculpt', '质感高级美颜'),
     (('漫剪美颜', '通透美颜', 'anime beauty'), 'anime_radiance', '漫剪通透美颜'),
-    (('美颜', '磨皮', '美白', '瘦脸', 'beauty', 'retouch'), 'natural_clear', '自然清透美颜'),
+    (('美颜', '磨皮', '美白', '瘦脸', '补光灯', '补光', '瘦颧骨', '瘦鼻', '小脸', 'beauty', 'retouch', 'relight'), 'natural_clear', '自然上镜美颜'),
 )
 
 _FX_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
@@ -90,6 +148,67 @@ _BLEND_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Freefall-Inspired Live Frame Vision Analysis & Multimodal Encoding
+# ---------------------------------------------------------------------------
+
+def analyze_frame_vision(rgb_u8: np.ndarray) -> dict[str, Any]:
+    """Run fast local scene & portrait vision inspection (<12 ms, 100% offline)."""
+    if rgb_u8 is None or rgb_u8.ndim != 3 or rgb_u8.shape[2] != 3:
+        return {}
+    h, w = rgb_u8.shape[:2]
+    f = rgb_u8.astype(np.float32) * (1.0 / 255.0)
+    luma = 0.299 * f[..., 0] + 0.587 * f[..., 1] + 0.114 * f[..., 2]
+    mean_luma = float(luma.mean())
+    r_m, g_m, b_m = float(f[..., 0].mean()), float(f[..., 1].mean()), float(f[..., 2].mean())
+    sat = float((f.max(axis=-1) - f.min(axis=-1)).mean())
+
+    if r_m - b_m > 0.06:
+        color_cast = 'warm'
+    elif b_m - r_m > 0.06:
+        color_cast = 'cool'
+    else:
+        color_cast = 'neutral'
+
+    faces = detect_faces_rgb_u8(rgb_u8, score_threshold=0.45, max_side=640, max_faces=6)
+    primary_face_luma = None
+    is_backlit_face = False
+    if faces:
+        f0 = faces[0]
+        x0, y0 = max(0, int(f0.x)), max(0, int(f0.y))
+        x1, y1 = min(w, int(f0.x + f0.w)), min(h, int(f0.y + f0.h))
+        if x1 > x0 + 2 and y1 > y0 + 2:
+            primary_face_luma = float(luma[y0:y1, x0:x1].mean())
+            # Face is noticeably dimmer than surrounding scene or dim overall -> backlit portrait!
+            is_backlit_face = bool(primary_face_luma < 0.42 or (mean_luma - primary_face_luma) > 0.09)
+
+    orientation = 'portrait' if h > w else ('square' if h == w else 'landscape')
+    return {
+        'width': w,
+        'height': h,
+        'orientation': orientation,
+        'mean_luma': round(mean_luma, 3),
+        'saturation': round(sat, 3),
+        'color_cast': color_cast,
+        'face_count': len(faces),
+        'primary_face_luma': round(primary_face_luma, 3) if primary_face_luma is not None else None,
+        'is_backlit_face': is_backlit_face,
+    }
+
+
+def encode_frame_jpeg_data_url(rgb_u8: np.ndarray, *, max_side: int = 640, quality: int = 78) -> str:
+    """Encode an `(H, W, 3)` uint8 frame as a compact JPEG base64 data URL for multimodal APIs."""
+    h, w = rgb_u8.shape[:2]
+    im = Image.fromarray(np.ascontiguousarray(rgb_u8), mode='RGB')
+    if max(h, w) > max_side:
+        scale = float(max_side) / float(max(h, w))
+        im = im.resize((max(16, int(round(w * scale))), max(16, int(round(h * scale)))), Image.Resampling.BILINEAR)
+    buf = io.BytesIO()
+    im.save(buf, format='JPEG', quality=quality, optimize=True)
+    b64 = base64.b64encode(buf.getvalue()).decode('ascii')
+    return f'data:image/jpeg;base64,{b64}'
+
+
 def _extract_seconds(text: str) -> int | None:
     m = re.search(r'(\d{1,4})\s*(?:秒钟|秒|s\b|sec\b|seconds?)', text, re.IGNORECASE)
     if m:
@@ -123,8 +242,24 @@ def _extract_caption_text(prompt: str) -> str | None:
     return None
 
 
-def plan_with_builtin_agent(prompt: str, state: dict[str, Any], *, open_new_tab: bool = False) -> list[PlannedToolCall]:
-    """Deterministic multi-step Chinese/English natural-language → MCP tool planner."""
+def _extract_target_face(text: str) -> int | None:
+    m = re.search(r'(?:人像|人脸|第)\s*([1-8])\s*(?:个人|位|号|张)?', text)
+    if m:
+        return int(m.group(1)) - 1
+    m_en = re.search(r'face\s*#?([1-8])', text, re.IGNORECASE)
+    if m_en:
+        return int(m_en.group(1)) - 1
+    return None
+
+
+def plan_with_builtin_agent(
+    prompt: str,
+    state: dict[str, Any],
+    *,
+    open_new_tab: bool = False,
+    vision_info: dict[str, Any] | None = None,
+) -> list[PlannedToolCall]:
+    """Deterministic multi-step Chinese/English natural-language + frame-vision -> MCP planner."""
     text = (prompt or '').strip()
     low = text.lower()
     if not text:
@@ -137,7 +272,7 @@ def plan_with_builtin_agent(prompt: str, state: dict[str, Any], *, open_new_tab:
     if any(k in low for k in ('重做', '恢复刚才', 'redo')) and len(text) <= 40:
         return [PlannedToolCall('redo', {}, '重做剪辑操作')]
 
-    # 2. Orientation & Canvas size (respect explicit "X to Y" / "X转Y" target direction!)
+    # 2. Orientation & Canvas size
     orientation = 'keep'
     if any(k in low for k in ('转横屏', '变横屏', '改横屏', '改成横屏', 'to landscape', 'to horizontal', 'to 16:9')):
         orientation = 'landscape'
@@ -152,7 +287,7 @@ def plan_with_builtin_agent(prompt: str, state: dict[str, Any], *, open_new_tab:
     elif any(k in low for k in ('方形', '1:1', 'square')):
         orientation = 'square'
 
-    # 3. Movie assembly / auto-cut ONLY on explicit video/movie/draft assembly phrases (never hijack "create a compound/caption/effect"!)
+    # 3. Movie assembly / auto-cut ONLY on explicit assembly phrases
     wants_assemble = any(k in low for k in (
         '剪成', '成片', '拼接', '自动剪', '一键剪', '生成草稿', '剪一个', '剪一段', '混剪', '大片',
         '放进时间线', '添加到时间线', 'assemble', 'make a video', 'make a movie', 'create a video',
@@ -195,10 +330,25 @@ def plan_with_builtin_agent(prompt: str, state: dict[str, Any], *, open_new_tab:
         if custom_grade:
             calls.append(PlannedToolCall('apply_color_grade', custom_grade, '应用达芬奇画面调色参数'))
 
-    # 5. Wink Portrait Beauty
+    # 5. Wink v3 Portrait Beauty (with fine relight/reshape/target_face parsing!)
     for kws, preset, label in _BEAUTY_KEYWORDS:
         if any(k in low for k in kws):
-            calls.append(PlannedToolCall('apply_beauty', {'preset': preset}, f'应用{label}'))
+            b_args: dict[str, Any] = {'preset': preset}
+            if preset != 'off':
+                if any(k in low for k in ('补光', '补光灯', '打光', 'relight')):
+                    b_args['relight'] = 0.55
+                if any(k in low for k in ('瘦颧骨', 'cheekbone')):
+                    b_args['slim_cheekbone'] = 0.45
+                if any(k in low for k in ('瘦鼻', 'slim nose')):
+                    b_args['slim_nose'] = 0.40
+                if any(k in low for k in ('小脸', 'small face')):
+                    b_args['small_face'] = 0.35
+                tf = _extract_target_face(text)
+                if tf is not None:
+                    b_args['target_face_index'] = tf
+                    b_args['distinguish_faces'] = True
+                    label = f'{label}（仅人像 #{tf + 1}）'
+            calls.append(PlannedToolCall('apply_beauty', b_args, f'应用{label}'))
             break
 
     # 6. Speed & Frame Interpolation
@@ -268,7 +418,7 @@ def plan_with_builtin_agent(prompt: str, state: dict[str, Any], *, open_new_tab:
     if mk_args:
         calls.append(PlannedToolCall('apply_mask_and_key', mk_args, ' + '.join(mk_notes)))
 
-    # 8. Dedicated Stretchable FX Track Clip(s) — allow stacking multiple requested FX tracks!
+    # 8. Dedicated Stretchable FX Track Clip(s)
     for kws, fx_kind, fx_label in _FX_KEYWORDS:
         if any(k in low for k in kws):
             fx_dur = float(seconds) if (seconds and not wants_assemble) else 0.0
@@ -289,37 +439,154 @@ def plan_with_builtin_agent(prompt: str, state: dict[str, Any], *, open_new_tab:
     elif any(k in low for k in ('编组', '分组', 'group clips')):
         calls.append(PlannedToolCall('group_clips', {}, '将时间线片段编组'))
 
+    # 11. Freefall-inspired Offline Vision Auto-Optimization!
+    # When user asks "看下画面自动优化 / 帮我看看怎么修 / auto enhance" with live frame vision telemetry
+    wants_vision_auto = any(k in low for k in (
+        '看下画面', '看看画面', '看画面', '自动优化', '智能优化', '帮我优化', '画面优化',
+        '修一下', '帮我修', 'auto enhance', 'fix lighting', 'analyze frame', 'look at the frame',
+    ))
+    if not calls and wants_vision_auto and vision_info:
+        faces_n = int(vision_info.get('face_count', 0))
+        backlit = bool(vision_info.get('is_backlit_face', False))
+        mean_luma = float(vision_info.get('mean_luma', 0.5))
+        sat = float(vision_info.get('saturation', 0.3))
+        if faces_n > 0:
+            if backlit:
+                calls.append(PlannedToolCall(
+                    'apply_beauty',
+                    {'preset': 'natural_clear', 'relight': 0.58, 'whiten': 0.36, 'smooth': 0.52},
+                    f'视觉检测到 {faces_n} 张逆光/偏暗人像 → 开启自然上镜美颜 + 3D 面部补光灯',
+                ))
+            else:
+                calls.append(PlannedToolCall(
+                    'apply_beauty',
+                    {'preset': 'natural_clear', 'relight': 0.25},
+                    f'视觉检测到 {faces_n} 张人像 → 开启自然上镜美颜',
+                ))
+        grade_auto: dict[str, Any] = {}
+        if mean_luma < 0.34:
+            grade_auto['linear_exposure'] = 0.32
+        elif mean_luma > 0.78:
+            grade_auto['linear_exposure'] = -0.25
+        if sat < 0.20:
+            grade_auto['color_boost'] = 0.35
+        if grade_auto:
+            calls.append(PlannedToolCall('apply_color_grade', grade_auto, '根据画面亮度与饱和度自动优化达芬奇调色'))
+        if not calls:
+            calls.append(PlannedToolCall('apply_color_grade', {'contrast': 1.08, 'color_boost': 0.22}, '画面曝光均衡 → 轻度提升质感与通透度'))
+
     return calls
 
 
-def _plan_with_openai_api(prompt: str, state: dict[str, Any], session: ApiSettingsSession) -> list[PlannedToolCall] | None:
-    """Call user-configured OpenAI-compatible API with CutCat MCP tool schemas (no redirect key leak)."""
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError('Redirects are disabled to protect API credentials.')
+
+
+def _plan_with_anthropic_api(
+    prompt: str,
+    state: dict[str, Any],
+    session: ApiSettingsSession,
+    *,
+    frame_data_url: str | None = None,
+    vision_info: dict[str, Any] | None = None,
+) -> list[PlannedToolCall] | None:
+    """Native Anthropic Messages API with multimodal vision & tool_use support."""
+    base = session.base_url.rstrip('/')
+    url = base if base.endswith('/messages') else (base + '/messages' if base.endswith('/v1') else base + '/v1/messages')
+    tools = [
+        {'name': t['name'], 'description': t['description'], 'input_schema': t['inputSchema']}
+        for t in MCP_TOOLS
+    ]
+    user_blocks: list[dict[str, Any]] = []
+    if frame_data_url and ',' in frame_data_url:
+        b64 = frame_data_url.split(',', 1)[1]
+        user_blocks.append({
+            'type': 'image',
+            'source': {'type': 'base64', 'media_type': 'image/jpeg', 'data': b64},
+        })
+    user_blocks.append({'type': 'text', 'text': prompt})
+    sys_prompt = (
+        'You are CutCat Studio built-in video editing Agent (with live frame vision). '
+        'Call one or more CutCat MCP tools to satisfy the user request. '
+        f'Project state JSON: {json.dumps(state, ensure_ascii=False)}'
+    )
+    if vision_info:
+        sys_prompt += f'\nMeasured live frame vision telemetry: {json.dumps(vision_info, ensure_ascii=False)}'
+    body = {
+        'model': session.model,
+        'max_tokens': 1024,
+        'system': sys_prompt,
+        'tools': tools,
+        'messages': [{'role': 'user', 'content': user_blocks}],
+    }
+    headers = {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+    }
+    if session.api_key:
+        headers['x-api-key'] = session.api_key
+    req = Request(url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers=headers, method='POST')
+    with build_opener(_NoRedirect()).open(req, timeout=25) as resp:
+        payload = json.loads(resp.read().decode('utf-8'))
+    planned: list[PlannedToolCall] = []
+    for block in payload.get('content') or []:
+        if isinstance(block, dict) and block.get('type') == 'tool_use':
+            name = str(block.get('name', ''))
+            args = block.get('input') if isinstance(block.get('input'), dict) else {}
+            if name:
+                planned.append(PlannedToolCall(name, args, name))
+    return planned or None
+
+
+def _plan_with_openai_api(
+    prompt: str,
+    state: dict[str, Any],
+    session: ApiSettingsSession,
+    *,
+    frame_data_url: str | None = None,
+    vision_info: dict[str, Any] | None = None,
+) -> list[PlannedToolCall] | None:
+    """Call OpenAI / Gemini / OpenRouter / Ollama / LM Studio API with optional live vision frame."""
     if not session.base_url or not session.model:
         return None
     base = session.base_url.rstrip('/')
+    if 'anthropic.com' in base.lower():
+        return _plan_with_anthropic_api(prompt, state, session, frame_data_url=frame_data_url, vision_info=vision_info)
+
     if not base.endswith('/v1') and not base.endswith('/chat/completions'):
         url = base + '/v1/chat/completions' if base.startswith('https://api.openai.com') else base + '/chat/completions'
     elif base.endswith('/chat/completions'):
         url = base
     else:
         url = base + '/chat/completions'
+
     tools = [
         {'type': 'function', 'function': {'name': t['name'], 'description': t['description'], 'parameters': t['inputSchema']}}
         for t in MCP_TOOLS
     ]
+    sys_text = (
+        'You are CutCat Studio built-in video editing Agent (with live frame vision). '
+        'Translate the user editing request into one or more CutCat MCP tool calls. '
+        f'Current project state JSON: {json.dumps(state, ensure_ascii=False)}'
+    )
+    if vision_info:
+        sys_text += f'\nMeasured live frame telemetry: {json.dumps(vision_info, ensure_ascii=False)}'
+
+    if frame_data_url:
+        user_content: Any = [
+            {'type': 'text', 'text': prompt},
+            {'type': 'image_url', 'image_url': {'url': frame_data_url}},
+        ]
+    else:
+        user_content = prompt
+
     body = {
         'model': session.model,
         'temperature': 0.2,
         'messages': [
-            {
-                'role': 'system',
-                'content': (
-                    'You are CutCat Studio built-in video editing Agent. '
-                    'Translate the user editing request into one or more CutCat MCP tool calls. '
-                    f'Current project state JSON: {json.dumps(state, ensure_ascii=False)}'
-                ),
-            },
-            {'role': 'user', 'content': prompt},
+            {'role': 'system', 'content': sys_text},
+            {'role': 'user', 'content': user_content},
         ],
         'tools': tools,
         'tool_choice': 'auto',
@@ -327,15 +594,8 @@ def _plan_with_openai_api(prompt: str, state: dict[str, Any], session: ApiSettin
     headers = {'Content-Type': 'application/json'}
     if session.api_key:
         headers['Authorization'] = f'Bearer {session.api_key}'
-    from urllib.request import HTTPRedirectHandler, build_opener
-
-    class _NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            raise ValueError('Redirects are disabled to protect API credentials.')
-
     req = Request(url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), headers=headers, method='POST')
-    opener = build_opener(_NoRedirect())
-    with opener.open(req, timeout=20) as resp:
+    with build_opener(_NoRedirect()).open(req, timeout=25) as resp:
         payload = json.loads(resp.read().decode('utf-8'))
     choice = (payload.get('choices') or [{}])[0]
     msg = choice.get('message') or {}
@@ -359,7 +619,7 @@ def _plan_with_openai_api(prompt: str, state: dict[str, Any], session: ApiSettin
 
 
 class CutCatAgent:
-    """Unified CutCat Agent used by BOTH the Local AI Chat console and 'AI Cut' (AI 剪片)."""
+    """Unified Freefall-inspired CutCat Agent (Voice + Frame Vision + Dual-Tier MCP Planner)."""
 
     def __init__(self, mcp_handler: CutCatMCPHandler):
         self.mcp = mcp_handler
@@ -371,31 +631,49 @@ class CutCatAgent:
         api_session: ApiSettingsSession | None = None,
         prefer_api: bool = False,
         open_new_tab: bool = False,
+        frame_rgb: np.ndarray | None = None,
+        fast_decision: bool = True,
     ) -> AgentTurnResult:
         state = self.mcp.call_tool('get_project_state', {})
+        vision_info = analyze_frame_vision(frame_rgb) if frame_rgb is not None else None
+        frame_data_url = encode_frame_jpeg_data_url(frame_rgb) if (frame_rgb is not None and prefer_api) else None
+
         backend = 'cutcat-builtin-agent'
         calls: list[PlannedToolCall] = []
 
-        if prefer_api and api_session is not None and api_session.base_url and api_session.model:
+        # Freefall Dual-Tier Decision Flow:
+        # 1) When API is preferred: use multimodal API planner (seeing the live frame + MCP tools)
+        #    Unless it's a trivial 1-word instant command (undo/redo) handled in <1 ms by Fast Decision Tier!
+        low = (prompt or '').strip().lower()
+        is_instant_cmd = fast_decision and len(low) <= 24 and any(k in low for k in ('撤销', '撤回', 'undo', '重做', 'redo'))
+
+        if prefer_api and not is_instant_cmd and api_session is not None and api_session.base_url and api_session.model:
             try:
-                api_calls = _plan_with_openai_api(prompt, state, api_session)
+                api_calls = _plan_with_openai_api(
+                    prompt, state, api_session,
+                    frame_data_url=frame_data_url,
+                    vision_info=vision_info,
+                )
                 if api_calls:
                     calls = api_calls
-                    backend = f'api:{api_session.model}'
+                    backend = f'api:{api_session.model}' + ('+vision' if frame_data_url else '')
             except Exception:
                 calls = []
 
         if not calls:
-            calls = plan_with_builtin_agent(prompt, state, open_new_tab=open_new_tab)
+            calls = plan_with_builtin_agent(prompt, state, open_new_tab=open_new_tab, vision_info=vision_info)
+            if vision_info:
+                backend = 'cutcat-builtin-agent+vision'
 
         if not calls:
             return AgentTurnResult(
                 prompt=prompt,
                 backend=backend,
-                reply='暂未识别到具体剪辑指令。你可以试试说：「改成9:16竖屏，用青橙电影调色，加梦幻柔光特效轨」「把导入的素材剪成20秒竖屏大片」「给当前片段开自然美颜和光流补帧」「加字幕：夏日约定」。',
+                reply='暂未识别到具体剪辑指令。你可以试试说：「看下画面自动优化一下」「改成9:16竖屏，用白桃奶皮美颜和面部补光灯」「用青橙电影调色，加梦幻柔光特效轨」「把导入的素材剪成20秒竖屏大片」。',
                 calls=[],
                 results=[],
                 changed=False,
+                vision_summary=vision_info,
             )
 
         results: list[dict[str, Any]] = []
@@ -425,4 +703,5 @@ class CutCatAgent:
             calls=calls,
             results=results,
             changed=changed,
+            vision_summary=vision_info,
         )

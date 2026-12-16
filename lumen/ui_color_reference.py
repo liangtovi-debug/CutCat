@@ -11,7 +11,7 @@ from fractions import Fraction
 from pathlib import Path
 import math
 
-from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, QRect, QRectF, QSize, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import Q_ARG, QCoreApplication, QEvent, QMetaObject, QObject, QPointF, QRect, QRectF, QSize, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSizePolicy, QStyle, QStyleOptionComboBox
@@ -313,9 +313,65 @@ class VideoViewer(QWidget):
         self._gizmo_snap_guides = ()
         self._gizmo_hover_handle = None
         self._gizmo_hid_gpu = False
+        self._beauty_face_boxes: tuple = ()
+        self._beauty_face_click_cb = None
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
+
+    def set_beauty_face_boxes(self, boxes, on_click=None) -> None:
+        """Display Wink-style corner-bracket face detection boxes over the viewer (overlay only)."""
+        self._beauty_face_boxes = tuple(boxes or ())
+        self._beauty_face_click_cb = on_click
+        self.update()
+
+    def clear_beauty_face_boxes(self) -> None:
+        if self._beauty_face_boxes or self._beauty_face_click_cb is not None:
+            self._beauty_face_boxes = ()
+            self._beauty_face_click_cb = None
+            self.update()
+
+    def _paint_beauty_face_boxes(self, painter: QPainter, image_rect: QRectF) -> None:
+        if not self._beauty_face_boxes or image_rect.width() < 16 or image_rect.height() < 16:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        multi = len(self._beauty_face_boxes) > 1
+        for face_idx, nx, ny, nw, nh, selected in self._beauty_face_boxes:
+            x = image_rect.left() + nx * image_rect.width()
+            y = image_rect.top() + ny * image_rect.height()
+            w = max(14.0, nw * image_rect.width())
+            h = max(14.0, nh * image_rect.height())
+            arm = max(8.0, min(22.0, min(w, h) * 0.24))
+            color = QColor('#a98bff') if selected else QColor(148, 134, 194, 175)
+            pen = QPen(color, 2.2 if selected else 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Four crisp Wink-style corner brackets [ ]
+            # Top-left
+            painter.drawLine(QPointF(x, y + arm), QPointF(x, y))
+            painter.drawLine(QPointF(x, y), QPointF(x + arm, y))
+            # Top-right
+            painter.drawLine(QPointF(x + w - arm, y), QPointF(x + w, y))
+            painter.drawLine(QPointF(x + w, y), QPointF(x + w, y + arm))
+            # Bottom-left
+            painter.drawLine(QPointF(x, y + h - arm), QPointF(x, y + h))
+            painter.drawLine(QPointF(x, y + h), QPointF(x + arm, y + h))
+            # Bottom-right
+            painter.drawLine(QPointF(x + w - arm, y + h), QPointF(x + w, y + h))
+            painter.drawLine(QPointF(x + w, y + h - arm), QPointF(x + w, y + h))
+            if multi:
+                badge = QRectF(x, max(image_rect.top() + 2, y - 18), 22, 16)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(22, 18, 38, 215))
+                painter.drawRoundedRect(badge, 4, 4)
+                painter.setPen(color)
+                fnt = painter.font()
+                fnt.setPixelSize(10)
+                fnt.setBold(True)
+                painter.setFont(fnt)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, f'#{face_idx + 1}')
+        painter.restore()
 
     def _active_gizmo_rect(self) -> QRectF:
         bounds = QRectF(self.rect())
@@ -497,6 +553,22 @@ class VideoViewer(QWidget):
                             self.setCursor(cur)
                         self.setFocus(Qt.FocusReason.MouseFocusReason)
                         self.update()
+                        event.accept()
+                        return
+        if (event.button() == Qt.MouseButton.LeftButton and self._beauty_face_boxes
+                and callable(self._beauty_face_click_cb) and not self.is_color_picking()):
+            img_rect = self._active_gizmo_rect()
+            if img_rect.width() > 8 and img_rect.height() > 8:
+                pos = event.position()
+                for face_idx, nx, ny, nw, nh, _sel in self._beauty_face_boxes:
+                    box = QRectF(
+                        img_rect.left() + nx * img_rect.width(),
+                        img_rect.top() + ny * img_rect.height(),
+                        nw * img_rect.width(),
+                        nh * img_rect.height(),
+                    ).adjusted(-6, -6, 6, 6)
+                    if box.contains(pos):
+                        self._beauty_face_click_cb(int(face_idx))
                         event.accept()
                         return
         super().mousePressEvent(event)
@@ -707,6 +779,8 @@ class VideoViewer(QWidget):
                 self._draw_image(painter, self.proxy_image, bounds)
             if self._gizmo_visible():
                 self._paint_gizmo_overlay(painter)
+            if self._beauty_face_boxes and not self.proxy_image.isNull():
+                self._paint_beauty_face_boxes(painter, fitted_rect(self.proxy_image.width(), self.proxy_image.height(), bounds))
             label = 'Rendered range · f{frame}' if self.proxy_is_rendered else 'Quick proxy · f{frame}'
             self._label(painter, bounds, tr(label, frame=self.proxy_frame))
             if self._color_pick_callback is not None:
@@ -748,6 +822,8 @@ class VideoViewer(QWidget):
                 self._draw_image(painter, self.image, current_bounds)
         if self._gizmo_visible():
             self._paint_gizmo_overlay(painter)
+        if self._beauty_face_boxes and not self.image.isNull() and not comparing:
+            self._paint_beauty_face_boxes(painter, fitted_rect(self.image.width(), self.image.height(), current_bounds))
         if comparing:
             p = self.reference.provenance
             self._label(painter, reference_bounds, tr('Reference · f{frame}', frame=p.timeline_frame))

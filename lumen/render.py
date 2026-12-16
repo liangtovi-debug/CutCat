@@ -342,9 +342,11 @@ class RenderEngine:
                         clip.restoration, active_size, project.width, project.height,
                         cancel, RenderCancelled)
                 if beauty_active:
+                    from .face_detect import FaceTrackSmoother
                     beauty_spec = deepcopy(clip.beauty)
+                    beauty_tracker = FaceTrackSmoother(alpha=0.60, hold_frames=3)
                     bridge_options['post_grade_transform'] = (
-                        lambda frame_rgb, s=beauty_spec: apply_beauty_rgb(frame_rgb, s)
+                        lambda frame_rgb, s=beauty_spec, trk=beauty_tracker: apply_beauty_rgb(frame_rgb, s, tracker=trk)
                     )
                 try:
                     grade_segment(source, temporary, clip.grade, project.width, project.height,

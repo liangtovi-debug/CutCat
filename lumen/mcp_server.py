@@ -164,12 +164,27 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'apply_beauty',
-        'description': 'Apply Wink-style Portrait Beauty preset to target or all video clips.',
+        'description': 'Apply Wink v3 Portrait Beauty preset and optional fine controls (relight, smooth, whiten, slim_face, big_eyes, lip_tint, master_strength, target_face_index) to target or all video clips.',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'clip_id': {'type': 'string'},
-                'preset': {'type': 'string', 'enum': ['natural_clear', 'korean_porcelain', 'peach_glow', 'editorial_sculpt', 'anime_radiance', 'off']},
+                'preset': {'type': 'string', 'enum': ['natural_clear', 'korean_porcelain', 'peach_glow', 'pure_allure', 'editorial_sculpt', 'anime_radiance', 'off']},
+                'master_strength': {'type': 'number'},
+                'relight': {'type': 'number'},
+                'smooth': {'type': 'number'},
+                'whiten': {'type': 'number'},
+                'slim_face': {'type': 'number'},
+                'slim_cheekbone': {'type': 'number'},
+                'small_face': {'type': 'number'},
+                'big_eyes': {'type': 'number'},
+                'bright_eyes': {'type': 'number'},
+                'slim_nose': {'type': 'number'},
+                'rosy': {'type': 'number'},
+                'lip_tint': {'type': 'number'},
+                'glow': {'type': 'number'},
+                'target_face_index': {'type': 'integer'},
+                'distinguish_faces': {'type': 'boolean'},
             },
             'required': ['preset'],
         },
@@ -487,6 +502,7 @@ class CutCatMCPHandler:
             return {'ok': True, 'updated_clips': len(updates)}
 
         if name == 'apply_beauty':
+            from .beauty import BEAUTY_FIELDS, validate_beauty_settings
             targets = self._target_video_clips(proj, args.get('clip_id'))
             if not targets:
                 raise ValueError('No video clip available on timeline.')
@@ -494,13 +510,26 @@ class CutCatMCPHandler:
             alias = {
                 'korean_porcelain': 'korean_cool',
                 'peach_glow': 'peach_vitality',
+                'peach_milk': 'peach_vitality',
                 'anime_radiance': 'anime_glow',
                 'off': 'reset',
             }.get(preset, preset)
             if alias not in WINK_BEAUTY_PRESETS:
                 raise ValueError(f'Unknown beauty preset: {preset}')
-            spec = WINK_BEAUTY_PRESETS[alias]
+            spec = dict(WINK_BEAUTY_PRESETS[alias])
+            for fld in BEAUTY_FIELDS:
+                if fld in args:
+                    spec[fld] = max(0.0, min(1.0, float(args[fld])))
+                    if spec[fld] > 0.0:
+                        spec['enabled'] = True
+            if 'master_strength' in args:
+                spec['master_strength'] = max(0.0, min(1.0, float(args['master_strength'])))
+            if 'distinguish_faces' in args:
+                spec['distinguish_faces'] = bool(args['distinguish_faces'])
+            if 'target_face_index' in args:
+                spec['target_face_index'] = max(-1, min(15, int(args['target_face_index'])))
             beauty = BeautySettings(**spec)
+            validate_beauty_settings(beauty)
             updates = {c.id: {'beauty': copy.deepcopy(beauty)} for c in targets}
             if len(updates) == 1:
                 cid, props = next(iter(updates.items()))

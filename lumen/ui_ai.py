@@ -140,20 +140,26 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         locale_events.changed.connect(self._populate_ai_quick_tools)
         layout.addWidget(self.ai_quick_tools)
 
-        # ── Built-in CutCat Editing Agent Chat (unified with AI Cut) ─────────
+        # ── Built-in CutCat Editing Agent Chat (Voice + Frame Vision + MCP) ──
         agent_box = QGroupBox(tr('CutCat Built-in Agent'))
-        agent_box.setToolTip(tr('Chat directly with CutCat built-in Agent to edit clips, color, masks, beauty, FX tracks, portrait 9:16 layout, subtitles and compounds. Shares the exact same Agent engine as AI Cut.'))
+        agent_box.setToolTip(tr('Chat or speak directly with CutCat built-in Agent (with live frame vision) to edit clips, color, masks, beauty, FX tracks, portrait 9:16 layout, subtitles and compounds. Shares the exact same Agent engine as AI Cut.'))
         agent_v = QVBoxLayout(agent_box); agent_v.setSpacing(5)
         self.agent_status_label = QLabel('')
         self.agent_status_label.setObjectName('sectionHint')
         self.agent_status_label.setWordWrap(True)
         agent_v.addWidget(self.agent_status_label)
+        self.agent_vision_toggle = QCheckBox(tr('Attach live frame vision (see current shot)'))
+        self.agent_vision_toggle.setChecked(True)
+        self.agent_vision_toggle.setMinimumWidth(0)
+        self.agent_vision_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.agent_vision_toggle.setToolTip(tr('Inspect the live monitor frame locally (face/lighting detection) and send it to multimodal API models when API mode is active.'))
+        agent_v.addWidget(self.agent_vision_toggle)
         self.agent_chat_log = QPlainTextEdit()
         self.agent_chat_log.setObjectName('agentChatLog')
         self.agent_chat_log.setReadOnly(True)
         self.agent_chat_log.setMinimumHeight(96)
         self.agent_chat_log.setMaximumHeight(150)
-        self.agent_chat_log.setPlaceholderText(tr('Tell CutCat Agent what to edit, e.g.:\n• "Switch to 9:16 portrait, apply Teal & Orange look, add Dream Glow FX track"\n• "Enable Natural Clear beauty + Optical Flow interpolation"'))
+        self.agent_chat_log.setPlaceholderText(tr('Tell or speak to CutCat Agent what to edit, e.g.:\n• "Look at this shot and auto-enhance lighting & beauty"\n• "Switch to 9:16 portrait, apply Peach Milk beauty + Face Relight"'))
         agent_v.addWidget(self.agent_chat_log)
         self.agent_prompt_input = QLineEdit()
         self.agent_prompt_input.setObjectName('agentPromptInput')
@@ -161,16 +167,21 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_prompt_input.returnPressed.connect(self.send_agent_chat_prompt)
         agent_v.addWidget(self.agent_prompt_input)
         ag_btns = QHBoxLayout(); ag_btns.setContentsMargins(0, 0, 0, 0); ag_btns.setSpacing(4)
+        self.agent_voice_button = self._button(tr('Voice Cut'), self.toggle_agent_voice_command)
+        self.agent_voice_button.setObjectName('soundCatChip')
+        self.agent_voice_button.setToolTip(tr('Click to speak an editing command (Freefall-style Talk-to-Edit via local Whisper or configured API), click again to execute.'))
         self.agent_send_button = self._button(tr('Run Agent'), self.send_agent_chat_prompt, True)
-        self.agent_clear_button = self._button(tr('Clear chat'), self.clear_agent_chat)
+        self.agent_clear_button = self._button(tr('Clear'), self.clear_agent_chat)
         self.agent_undo_button = self._button(tr('Undo'), self.undo)
-        for btn in (self.agent_send_button, self.agent_clear_button, self.agent_undo_button):
+        for btn in (self.agent_voice_button, self.agent_send_button, self.agent_clear_button, self.agent_undo_button):
             btn.setMinimumWidth(0)
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        ag_btns.addWidget(self.agent_voice_button, 2)
         ag_btns.addWidget(self.agent_send_button, 2)
         ag_btns.addWidget(self.agent_clear_button, 1)
         ag_btns.addWidget(self.agent_undo_button, 1)
         agent_v.addLayout(ag_btns)
+        self._voice_recorder = None
         layout.addWidget(agent_box)
 
         # ── Local MCP Interface Card ─────────────────────────────────────────
@@ -377,6 +388,74 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         QApplication.clipboard().setText(srv.client_config_json())
         self.statusBar().showMessage(tr('Copied CutCat MCP server config JSON to clipboard.'), 5000)
 
+    def _capture_current_agent_frame_rgb(self):
+        """Grab the live monitor QImage as an `(H, W, 3)` uint8 RGB array for frame vision."""
+        if not hasattr(self, 'video'):
+            return None
+        img = self.video.proxy_image if (self.video.proxy_frame is not None and not self.video.proxy_image.isNull()) else self.video.image
+        if img is None or img.isNull() or img.width() < 16 or img.height() < 16:
+            return None
+        import numpy as np
+        from PySide6.QtGui import QImage
+        rgb = img.convertToFormat(QImage.Format.Format_RGB888)
+        stride = rgb.bytesPerLine()
+        raw = bytes(rgb.constBits())
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape(rgb.height(), stride)[:, :rgb.width() * 3]
+        return np.ascontiguousarray(arr.reshape(rgb.height(), rgb.width(), 3))
+
+    def toggle_agent_voice_command(self):
+        """Freefall-style Talk-to-Edit: click to record voice command, click again to transcribe & run."""
+        from .voice_capture import VoiceCaptureError, VoiceCommandRecorder, transcribe_voice_command
+        if self._voice_recorder is None:
+            self._voice_recorder = VoiceCommandRecorder(self)
+            self._voice_recorder.autoStopped.connect(self._finish_agent_voice_recording)
+        if not self._voice_recorder.is_recording():
+            try:
+                self._voice_recorder.start()
+            except VoiceCaptureError as exc:
+                self.statusBar().showMessage(tr_error(exc), 6000)
+                if hasattr(self, 'agent_chat_log'):
+                    self.agent_chat_log.appendPlainText(f'🎙 {tr_error(exc)}\n')
+                return
+            self.agent_voice_button.setText(tr('Stop & Run'))
+            self.statusBar().showMessage(tr('Listening… Speak your editing request, then click Stop & Run.'), 8000)
+        else:
+            self._finish_agent_voice_recording()
+
+    def _finish_agent_voice_recording(self):
+        if self._voice_recorder is None or not self._voice_recorder.is_recording():
+            return
+        from .voice_capture import VoiceCaptureError, transcribe_voice_command
+        wav_path = self._voice_recorder.stop_to_wav()
+        self.agent_voice_button.setText(tr('Voice Cut'))
+        if wav_path is None:
+            self.statusBar().showMessage(tr('Voice recording was too short.'), 4000)
+            return
+        session = copy.deepcopy(self.api_settings_session)
+
+        def operation(cancel, progress):
+            try:
+                return transcribe_voice_command(wav_path, api_session=session)
+            finally:
+                try:
+                    wav_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        def success(res):
+            transcript, backend = res
+            if hasattr(self, 'agent_chat_log'):
+                self.agent_chat_log.appendPlainText(f'🎙 [{backend}] {transcript}')
+            self.send_agent_chat_prompt(transcript)
+
+        def failure(err):
+            msg = tr_error(err)
+            self.statusBar().showMessage(msg, 6000)
+            if hasattr(self, 'agent_chat_log'):
+                self.agent_chat_log.appendPlainText(f'🎙 {msg}\n')
+
+        self.start_job(tr('Transcribing voice editing command…'), operation, success, 'voice_agent', failure=failure)
+
     def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool = False):
         text = (prompt_override if prompt_override is not None else self.agent_prompt_input.text()).strip()
         if not text:
@@ -389,14 +468,27 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             and self.api_settings_session.base_url
             and self.api_settings_session.model
         )
+        use_vision = bool(hasattr(self, 'agent_vision_toggle') and self.agent_vision_toggle.isChecked())
+        frame_rgb = self._capture_current_agent_frame_rgb() if use_vision else None
         result = self.cutcat_agent.run_prompt(
             text,
             api_session=self.api_settings_session,
             prefer_api=prefer_api,
             open_new_tab=open_new_tab,
+            frame_rgb=frame_rgb,
         )
         if hasattr(self, 'agent_chat_log'):
             self.agent_chat_log.appendPlainText(f'▶ {text}')
+            if result.vision_summary:
+                vs = result.vision_summary
+                self.agent_chat_log.appendPlainText(tr(
+                    '👁 Vision: {w}×{h} · faces={faces} · luma={luma:.2f}{backlit}',
+                    w=vs.get('width', 0),
+                    h=vs.get('height', 0),
+                    faces=vs.get('face_count', 0),
+                    luma=float(vs.get('mean_luma', 0.0)),
+                    backlit=tr(' · backlit face') if vs.get('is_backlit_face') else '',
+                ))
             self.agent_chat_log.appendPlainText(result.reply + '\n')
         self.statusBar().showMessage(result.reply.splitlines()[0], 6000)
         return result

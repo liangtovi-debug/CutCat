@@ -314,10 +314,17 @@ class QuickMonitor(QObject):
                     return
             self._queue('scrub', (frame, self.window.preview_mode == 'bypass'), delay=.025)
 
-    def refresh_live_frame(self, frame: int | None = None, *, beauty_override=None, beauty_clip_id=None) -> bool:
+    def refresh_live_frame(
+        self,
+        frame: int | None = None,
+        *,
+        beauty_override=None,
+        beauty_clip_id=None,
+        force_bypass: bool = False,
+    ) -> bool:
         """Synchronously push a RAM-cached live-graded & beautified frame to monitor & scopes."""
         w = self.window
-        if beauty_override is not None:
+        if beauty_override is not None or force_bypass:
             if self.closed or w.closing or w.jobs:
                 return False
         elif not self.enabled():
@@ -331,7 +338,7 @@ class QuickMonitor(QObject):
                 target,
                 beauty_override=beauty_override,
                 beauty_clip_id=beauty_clip_id,
-                bypass_adjustments=(w.preview_mode == 'bypass'),
+                bypass_adjustments=bool(force_bypass or w.preview_mode == 'bypass'),
             )
             img = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
             w.video.set_proxy(img, target)

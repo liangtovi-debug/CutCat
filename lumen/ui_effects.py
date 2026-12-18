@@ -987,6 +987,8 @@ class EffectsPanelMixin:
             self.overlay_asset_label.setToolTip('')
         self.timeline.overlay_selection = self.overlay_selection if self.active_selection_type == 'overlay' else ''
         self.timeline.update()
+        if hasattr(self, 'video'):
+            self.video.update()
 
     def select_overlay(self, overlay_id):
         self.overlay_selection = overlay_id

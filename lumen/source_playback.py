@@ -20,10 +20,31 @@ _SCRUB_FRAME_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
 _SCRUB_CACHE_MAX = 256
 _SCRUB_BURST_FRAMES = 8
 
+_CRISP_CACHE_LOCK = threading.Lock()
+_CRISP_FRAME_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
+_CRISP_CACHE_MAX = 16
+_CRISP_MAX_LONG_EDGE = 3840
+
 _PROXY_CACHE_LOCK = threading.Lock()
 _PROXY_CACHE_DIR: TemporaryDirectory | None = None
 _MUSIC_PROXY_CACHE: OrderedDict[tuple, tuple[Path, tuple]] = OrderedDict()
 _MUSIC_PROXY_CACHE_MAX = 12
+
+
+def _crisp_cache_get(key: tuple) -> bytes | None:
+    with _CRISP_CACHE_LOCK:
+        val = _CRISP_FRAME_CACHE.get(key)
+        if val is not None:
+            _CRISP_FRAME_CACHE.move_to_end(key)
+        return val
+
+
+def _crisp_cache_put(key: tuple, data: bytes) -> None:
+    with _CRISP_CACHE_LOCK:
+        _CRISP_FRAME_CACHE[key] = data
+        _CRISP_FRAME_CACHE.move_to_end(key)
+        while len(_CRISP_FRAME_CACHE) > _CRISP_CACHE_MAX:
+            _CRISP_FRAME_CACHE.popitem(last=False)
 
 
 def _scrub_cache_get(key: tuple) -> bytes | None:
@@ -45,6 +66,8 @@ def _scrub_cache_put(key: tuple, data: bytes) -> None:
 def clear_realtime_caches() -> None:
     with _SCRUB_CACHE_LOCK:
         _SCRUB_FRAME_CACHE.clear()
+    with _CRISP_CACHE_LOCK:
+        _CRISP_FRAME_CACHE.clear()
     with _PROXY_CACHE_LOCK:
         _MUSIC_PROXY_CACHE.clear()
 
@@ -71,6 +94,89 @@ def _apply_live_beauty_rgb24(pixels: bytes, width: int, height: int, beauty) -> 
     """Apply real CutCat Wink portrait beauty onto a scrub RGB24 frame."""
     from .beauty import apply_beauty_rgb24
     return apply_beauty_rgb24(pixels, width, height, beauty)
+
+
+def _apply_live_transform_rgb24(pixels: bytes, width: int, height: int, transform, project_width: int, project_height: int) -> bytes:
+    """Apply ClipTransform (mirror -> scale -> rotation -> translation) onto a preview RGB24 frame."""
+    if transform is None or transform.is_identity():
+        return pixels
+    import math
+    import numpy as np
+    arr = np.frombuffer(pixels, dtype=np.uint8).reshape((height, width, 3))
+    if transform.mirror_x:
+        arr = np.ascontiguousarray(arr[:, ::-1, :])
+    if transform.mirror_y:
+        arr = np.ascontiguousarray(arr[::-1, :, :])
+    sx = width / max(1.0, float(project_width))
+    sy = height / max(1.0, float(project_height))
+    tx = float(transform.x) * sx
+    ty = float(transform.y) * sy
+    scale = float(transform.scale)
+    rot_deg = float(transform.rotation)
+    if abs(tx) < 1e-3 and abs(ty) < 1e-3 and abs(scale - 1.0) < 1e-4 and abs(rot_deg) < 1e-3:
+        return arr.tobytes()
+    try:
+        import cv2
+        cx, cy = width * 0.5, height * 0.5
+        # Positive ClipTransform.rotation is clockwise in Qt/FFmpeg; cv2 positive is CCW.
+        mat = cv2.getRotationMatrix2D((cx, cy), -rot_deg, scale)
+        mat[0, 2] += tx
+        mat[1, 2] += ty
+        warped = cv2.warpAffine(
+            arr, mat, (width, height),
+            flags=cv2.INTER_LANCZOS4,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(0, 0, 0),
+        )
+        return warped.tobytes()
+    except Exception:
+        from PIL import Image
+        im = Image.fromarray(arr, mode='RGB')
+        rad = math.radians(rot_deg)
+        c, s = math.cos(rad) / max(1e-4, scale), math.sin(rad) / max(1e-4, scale)
+        cx, cy = width * 0.5, height * 0.5
+        dx, dy = cx + tx, cy + ty
+        a, b = c, s
+        d, e = -s, c
+        cc = cx - a * dx - b * dy
+        ff = cy - d * dx - e * dy
+        out = im.transform((width, height), Image.Transform.AFFINE, (a, b, cc, d, e, ff), resample=Image.Resampling.BICUBIC)
+        return out.tobytes()
+
+
+def _crisp_geometry(project, max_long_edge: int = _CRISP_MAX_LONG_EDGE):
+    """Full native project resolution (capped safely at 4K) using high-precision Lanczos scaling."""
+    pw, ph = max(2, int(project.width)), max(2, int(project.height))
+    longest = max(pw, ph)
+    if longest > max_long_edge:
+        factor = Fraction(max_long_edge, longest)
+        width = max(2, int(pw * factor) // 2 * 2)
+        height = max(2, int(ph * factor) // 2 * 2)
+    else:
+        width = max(2, pw // 2 * 2)
+        height = max(2, ph // 2 * 2)
+    fitted_w = f"'max(2,trunc(min({width},{height}*dar)/2)*2)'"
+    fitted_h = f"'max(2,trunc(min({height},{width}/dar)/2)*2)'"
+    spatial = (
+        f'scale=w={fitted_w}:h={fitted_h}:flags=lanczos+accurate_rnd+full_chroma_int,'
+        f'setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2'
+    )
+    return width, height, spatial
+
+
+def crisp_still_cached(project, frame, *, max_long_edge: int = _CRISP_MAX_LONG_EDGE) -> bool:
+    """Return True if the full-resolution crisp raw frame for `frame` is already cached in RAM."""
+    from .color_picker_source import _source_identity
+    span = _scrub_video_span(project, frame)
+    if span is None:
+        return False
+    try:
+        identity = _source_identity(span.media.path)
+    except Exception:
+        return False
+    offset, _ = _scrub_sampling(project, span, frame)
+    width, height, _ = _crisp_geometry(project, max_long_edge)
+    return _crisp_cache_get((identity, offset, (width, height))) is not None
 
 
 def _scrub_sampling(project, span, frame):
@@ -196,7 +302,7 @@ def quick_frame_available(project, frame):
 def _scrub_video_span(project, frame):
     """Find the topmost video clip at ``frame`` for fast visual scrubbing."""
     fps = project.fps
-    if type(frame) is not int or frame < 0 or not 1 <= fps <= 60:
+    if type(frame) is not int or frame < 0 or not 1 <= fps <= 120:
         return None
     media_by_id = {m.id: m for m in project.media}
     candidates = [
@@ -602,6 +708,86 @@ def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, be
         if active_beauty is not None and active_beauty.is_active():
             try:
                 pixels = _apply_live_beauty_rgb24(pixels, width, height, active_beauty)
+            except Exception:
+                pass
+        if not span.clip.transform.is_identity():
+            try:
+                pixels = _apply_live_transform_rgb24(pixels, width, height, span.clip.transform, project.width, project.height)
+            except Exception:
+                pass
+    return width, height, pixels
+
+
+def capture_crisp_still_frame(
+    project,
+    frame,
+    *,
+    cancel=None,
+    beauty_override=None,
+    beauty_clip_id=None,
+    bypass_adjustments: bool = False,
+    max_long_edge: int = _CRISP_MAX_LONG_EDGE,
+):
+    """Decode and process a full-resolution crisp still frame for paused inspection, grading & beauty."""
+    from .range_preview import RangePreviewError, _guard
+    from .color_picker_source import _run, _source_identity
+    from .media import ffmpeg_binary
+    from .render import _n
+    from .source_viewer import SAFE_INPUT_FORMATS
+
+    guard = _guard(cancel, 12)
+    span = _scrub_video_span(project, frame)
+    if span is None:
+        raise RangePreviewError(_UNSUPPORTED)
+    identity = _source_identity(span.media.path)
+    offset, _ = _scrub_sampling(project, span, frame)
+    width, height, spatial = _crisp_geometry(project, max_long_edge)
+    size = (width, height)
+    length = width * height * 3
+
+    cache_key = (identity, offset, size)
+    pixels = _crisp_cache_get(cache_key)
+    if pixels is None:
+        hdr_chain = ''
+        trc = getattr(span.media, 'color_transfer', '')
+        if trc in ('arib-std-b67', 'smpte2084'):
+            from .color_source import MATRICES, PRIMARIES_ZSCALE
+            p = PRIMARIES_ZSCALE.get(getattr(span.media, 'color_primaries', ''), '2020')
+            m = MATRICES.get(getattr(span.media, 'color_space', ''), '2020_ncl')
+            r = 'full' if getattr(span.media, 'color_range', '') == 'pc' else 'limited'
+            hdr_chain = (
+                f'zscale=t=linear:npl=100:pin={p}:tin={trc}:min={m}:rin={r}:p={p}:m=gbr:r=full,'
+                'format=gbrpf32le,tonemap=tonemap=hable:desat=0.0,'
+                f'zscale=pin={p}:tin=linear:min=gbr:rin=full:p=709:t=709:m=gbr:r=full,'
+            )
+        vf = f'{hdr_chain}{spatial}'
+        raw = _run([ffmpeg_binary(), '-v', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe',
+            '-format_whitelist', SAFE_INPUT_FORMATS, '-threads', '4', '-ss', _n(offset), '-i', identity[0],
+            '-map', '0:V:0', '-an', '-filter_threads', '2', '-vf', vf, '-frames:v', '1',
+            '-c:v', 'rawvideo', '-pix_fmt', 'rgb24', '-threads:v', '1', '-f', 'rawvideo', 'pipe:1'],
+            length, guard, guard.deadline)
+        guard.check()
+        if len(raw) < length or _source_identity(span.media.path) != identity:
+            raise RangePreviewError('The crisp still frame is unavailable or its source changed.')
+        pixels = raw[:length]
+        _crisp_cache_put(cache_key, pixels)
+
+    if not bypass_adjustments:
+        if _is_grade_active(span.clip.grade):
+            try:
+                pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
+            except Exception:
+                pass
+        use_override = beauty_override is not None and (beauty_clip_id is None or span.clip.id == beauty_clip_id)
+        active_beauty = beauty_override if use_override else getattr(span.clip, 'beauty', None)
+        if active_beauty is not None and active_beauty.is_active():
+            try:
+                pixels = _apply_live_beauty_rgb24(pixels, width, height, active_beauty)
+            except Exception:
+                pass
+        if not span.clip.transform.is_identity():
+            try:
+                pixels = _apply_live_transform_rgb24(pixels, width, height, span.clip.transform, project.width, project.height)
             except Exception:
                 pass
     return width, height, pixels

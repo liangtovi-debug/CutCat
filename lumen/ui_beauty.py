@@ -573,7 +573,7 @@ class BeautyPanelMixin:
         self._beauty_comparing_before = True
         qm = getattr(self, 'quick_monitor', None)
         if qm is not None:
-            qm.refresh_live_frame(force_bypass=True)
+            qm.refresh_live_frame(force_bypass=True, prefer_crisp=True)
 
     def _on_beauty_compare_released(self) -> None:
         if not self._beauty_comparing_before:
@@ -581,7 +581,7 @@ class BeautyPanelMixin:
         self._beauty_comparing_before = False
         qm = getattr(self, 'quick_monitor', None)
         if qm is not None:
-            qm.refresh_live_frame(force_bypass=False)
+            qm.refresh_live_frame(force_bypass=False, prefer_crisp=True)
 
     def refresh_beauty_controls(self) -> None:
         if not hasattr(self, 'beauty_sliders'):

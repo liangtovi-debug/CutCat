@@ -280,6 +280,9 @@ class ResponsiveMonitorBar(QWidget):
 class VideoViewer(QWidget):
     """GUI-thread CPU painting, with a frozen reference separate from current."""
     frameChanged = Signal(object)
+    zoomChanged = Signal(str, float)
+
+    _ZOOM_STEPS = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -287,6 +290,7 @@ class VideoViewer(QWidget):
         self.proxy_image = QImage()
         self.proxy_frame = None
         self.proxy_is_rendered = False
+        self.proxy_is_crisp = False
         self.color_error = None
         self.frame_provenance: FrameProvenance | None = None
         self.reference: ReferenceStill | None = None
@@ -297,6 +301,13 @@ class VideoViewer(QWidget):
         self._color_pick_callback = None
         self._color_pick_hid_gpu = False
         self._painted_pick_source = None
+        self._view_zoom_mode = 'fit'
+        self._view_zoom = 1.0
+        self._view_pan = QPointF(0.0, 0.0)
+        self._pan_dragging = False
+        self._pan_start_pos = QPointF()
+        self._pan_start_offset = QPointF()
+        self._zoom_hid_gpu = False
         self._gizmo_enabled = False
         self._gizmo_transform = None
         self._gizmo_project_size = (1280, 720)
@@ -315,9 +326,127 @@ class VideoViewer(QWidget):
         self._gizmo_hid_gpu = False
         self._beauty_face_boxes: tuple = ()
         self._beauty_face_click_cb = None
+        self._canvas_items_controller = None
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
+
+    def set_canvas_items_controller(self, controller) -> None:
+        self._canvas_items_controller = controller
+        self.update()
+
+    def is_zoomed(self) -> bool:
+        return self._view_zoom_mode != 'fit'
+
+    def view_zoom(self) -> float:
+        return 1.0 if self._view_zoom_mode == 'fit' else float(self._view_zoom)
+
+    def _displayed_source_size(self) -> tuple[int, int]:
+        if self.proxy_frame is not None and not self.proxy_image.isNull():
+            return max(1, self.proxy_image.width()), max(1, self.proxy_image.height())
+        if not self.image.isNull():
+            return max(1, self.image.width()), max(1, self.image.height())
+        pw, ph = self._gizmo_project_size
+        return max(1, pw), max(1, ph)
+
+    def _clamp_pan(self, pan: QPointF, base: QRectF, zoom: float, bounds: QRectF) -> QPointF:
+        if base.isEmpty() or bounds.isEmpty():
+            return QPointF(0.0, 0.0)
+        w, h = base.width() * zoom, base.height() * zoom
+        max_dx = max(0.0, (w - bounds.width()) * 0.5 + min(48.0, w * 0.25))
+        max_dy = max(0.0, (h - bounds.height()) * 0.5 + min(48.0, h * 0.25))
+        if w <= bounds.width():
+            max_dx = min(max_dx, bounds.width() * 0.35)
+        if h <= bounds.height():
+            max_dy = min(max_dy, bounds.height() * 0.35)
+        return QPointF(
+            max(-max_dx, min(max_dx, float(pan.x()))),
+            max(-max_dy, min(max_dy, float(pan.y()))),
+        )
+
+    def _zoomed_target_rect(self, img_w: int, img_h: int, bounds: QRectF) -> QRectF:
+        base = fitted_rect(img_w, img_h, bounds)
+        if base.isEmpty():
+            return base
+        if self._view_zoom_mode == 'fit':
+            return base
+        z = max(0.25, min(8.0, float(self._view_zoom)))
+        pan = self._clamp_pan(self._view_pan, base, z, bounds)
+        w, h = base.width() * z, base.height() * z
+        cx = bounds.center().x() + pan.x()
+        cy = bounds.center().y() + pan.y()
+        return QRectF(cx - w * 0.5, cy - h * 0.5, w, h)
+
+    def _sync_zoom_gpu_visibility(self):
+        if self._view_zoom_mode != 'fit':
+            if self._gpu_overlay is not None and self._gpu_overlay.isVisible():
+                self._gpu_overlay.hide()
+                self._zoom_hid_gpu = True
+        else:
+            if (self._zoom_hid_gpu and self._gpu_overlay is not None
+                    and not self.is_color_picking() and not self._gizmo_visible()):
+                self._gpu_overlay.show()
+            self._zoom_hid_gpu = False
+
+    def reset_view_zoom(self):
+        changed = (self._view_zoom_mode != 'fit' or self._view_zoom != 1.0 or not self._view_pan.isNull())
+        self._view_zoom_mode = 'fit'
+        self._view_zoom = 1.0
+        self._view_pan = QPointF(0.0, 0.0)
+        self._pan_dragging = False
+        self._sync_zoom_gpu_visibility()
+        if changed:
+            self.zoomChanged.emit('fit', 1.0)
+        self.update()
+
+    def set_view_zoom(self, value: float | str, anchor: QPointF | None = None):
+        if value == 'fit':
+            self.reset_view_zoom()
+            return
+        bounds = QRectF(self.rect())
+        img_w, img_h = self._displayed_source_size()
+        base = fitted_rect(img_w, img_h, bounds)
+        if value == '1:1':
+            if base.width() > 1.0:
+                dpr = max(1.0, float(self.devicePixelRatioF()))
+                factor = (float(img_w) / dpr) / base.width()
+            else:
+                factor = 1.0
+        else:
+            factor = float(value)
+        factor = max(0.25, min(8.0, factor))
+        if anchor is not None and not base.isEmpty():
+            old_rect = self._zoomed_target_rect(img_w, img_h, bounds)
+            if old_rect.width() > 1.0 and old_rect.height() > 1.0:
+                nx = (anchor.x() - old_rect.left()) / old_rect.width()
+                ny = (anchor.y() - old_rect.top()) / old_rect.height()
+                new_w, new_h = base.width() * factor, base.height() * factor
+                new_cx = anchor.x() - (nx - 0.5) * new_w
+                new_cy = anchor.y() - (ny - 0.5) * new_h
+                self._view_pan = self._clamp_pan(
+                    QPointF(new_cx - bounds.center().x(), new_cy - bounds.center().y()),
+                    base, factor, bounds,
+                )
+        else:
+            self._view_pan = self._clamp_pan(self._view_pan, base, factor, bounds)
+        self._view_zoom_mode = 'manual'
+        self._view_zoom = round(factor, 4)
+        self._sync_zoom_gpu_visibility()
+        self.zoomChanged.emit('manual', self._view_zoom)
+        self.update()
+
+    def step_view_zoom(self, direction: int, anchor: QPointF | None = None):
+        cur = self.view_zoom()
+        if direction > 0:
+            nxt = next((s for s in self._ZOOM_STEPS if s > cur + 0.02), self._ZOOM_STEPS[-1])
+            self.set_view_zoom(nxt, anchor=anchor)
+        elif direction < 0:
+            prevs = [s for s in self._ZOOM_STEPS if s < cur - 0.02]
+            nxt = prevs[-1] if prevs else self._ZOOM_STEPS[0]
+            if abs(nxt - 1.0) < 0.01 and self._view_zoom_mode == 'manual' and cur > 1.0:
+                self.reset_view_zoom()
+            else:
+                self.set_view_zoom(nxt, anchor=anchor)
 
     def set_beauty_face_boxes(self, boxes, on_click=None) -> None:
         """Display Wink-style corner-bracket face detection boxes over the viewer (overlay only)."""
@@ -376,12 +505,12 @@ class VideoViewer(QWidget):
     def _active_gizmo_rect(self) -> QRectF:
         bounds = QRectF(self.rect())
         if self.proxy_frame is not None and not self.proxy_image.isNull():
-            return fitted_rect(self.proxy_image.width(), self.proxy_image.height(), bounds)
+            return self._zoomed_target_rect(self.proxy_image.width(), self.proxy_image.height(), bounds)
         if not self.image.isNull():
             _, current_bounds = self.comparison_rects()
-            return fitted_rect(self.image.width(), self.image.height(), current_bounds)
+            return self._zoomed_target_rect(self.image.width(), self.image.height(), current_bounds)
         pw, ph = self._gizmo_project_size
-        return fitted_rect(max(1, pw), max(1, ph), bounds)
+        return self._zoomed_target_rect(max(1, pw), max(1, ph), bounds)
 
     def _gizmo_visible(self) -> bool:
         comparing = self.reference is not None and self.comparison_mode != 'off'
@@ -505,13 +634,26 @@ class VideoViewer(QWidget):
         # that area without rescaling the current picture's coordinates.
         if reference_edge is not None and pos.x() <= reference_edge:
             return None
-        target = fitted_rect(image.width(), image.height(), bounds)
+        target = self._zoomed_target_rect(image.width(), image.height(), bounds)
         if not target.contains(pos.x(), pos.y()) or target.width() <= 0 or target.height() <= 0:
             return None
         px = min(image.width() - 1, max(0, int((pos.x() - target.left()) * image.width() / target.width())))
         py = min(image.height() - 1, max(0, int((pos.y() - target.top()) * image.height() / target.height())))
         color = image.pixelColor(px, py)
         return color.name().lower() if color.isValid() else None
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
+        cur = self.view_zoom()
+        factor = cur * (1.2 if delta > 0 else (1.0 / 1.2))
+        if delta < 0 and self._view_zoom_mode == 'manual' and cur > 1.0 and factor <= 1.03:
+            self.reset_view_zoom()
+        else:
+            self.set_view_zoom(factor, anchor=event.position())
+        event.accept()
 
     def mousePressEvent(self, event):
         if self._color_pick_callback is not None:
@@ -527,6 +669,13 @@ class VideoViewer(QWidget):
                     callback(sampled)
                 event.accept()
                 return
+        if event.button() == Qt.MouseButton.MiddleButton and self.is_zoomed():
+            self._pan_dragging = True
+            self._pan_start_pos = event.position()
+            self._pan_start_offset = QPointF(self._view_pan)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         if self._gizmo_visible() and not self._gizmo_read_only:
             if event.button() == Qt.MouseButton.RightButton and self._gizmo_drag_mode is not None:
                 self.cancel_gizmo_drag(notify=True)
@@ -555,6 +704,14 @@ class VideoViewer(QWidget):
                         self.update()
                         event.accept()
                         return
+        comparing = self.reference is not None and self.comparison_mode != 'off'
+        if self._canvas_items_controller is not None and not comparing:
+            img_rect = self._active_gizmo_rect()
+            if self._canvas_items_controller.handle_press(event, img_rect):
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                self.update()
+                event.accept()
+                return
         if (event.button() == Qt.MouseButton.LeftButton and self._beauty_face_boxes
                 and callable(self._beauty_face_click_cb) and not self.is_color_picking()):
             img_rect = self._active_gizmo_rect()
@@ -571,9 +728,25 @@ class VideoViewer(QWidget):
                         self._beauty_face_click_cb(int(face_idx))
                         event.accept()
                         return
+        if event.button() == Qt.MouseButton.LeftButton and self.is_zoomed():
+            self._pan_dragging = True
+            self._pan_start_pos = event.position()
+            self._pan_start_offset = QPointF(self._view_pan)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._pan_dragging:
+            bounds = QRectF(self.rect())
+            img_w, img_h = self._displayed_source_size()
+            base = fitted_rect(img_w, img_h, bounds)
+            delta = event.position() - self._pan_start_pos
+            self._view_pan = self._clamp_pan(self._pan_start_offset + delta, base, self._view_zoom, bounds)
+            self.update()
+            event.accept()
+            return
         if self._gizmo_drag_mode is not None and self._gizmo_drag_start_geom is not None:
             from .ui_canvas_gizmo import compute_drag_transform
             mods = event.modifiers()
@@ -593,6 +766,13 @@ class VideoViewer(QWidget):
             self.update()
             event.accept()
             return
+        comparing = self.reference is not None and self.comparison_mode != 'off'
+        if self._canvas_items_controller is not None and not comparing and not self.is_color_picking():
+            img_rect = self._active_gizmo_rect()
+            if self._canvas_items_controller.handle_move(event, img_rect):
+                self.update()
+                event.accept()
+                return
         if self._gizmo_visible() and not self._gizmo_read_only:
             geom = self._gizmo_geometry()
             if geom is not None:
@@ -607,12 +787,30 @@ class VideoViewer(QWidget):
                     cur = self._cursor_for_gizmo_handle(handle, dragging=False)
                     if cur is not None:
                         self.setCursor(cur)
+                    elif self.is_zoomed():
+                        self.setCursor(Qt.CursorShape.OpenHandCursor)
                     else:
                         self.unsetCursor()
                     self.update()
+        elif self.is_zoomed() and not self.is_color_picking():
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._pan_dragging and event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+            self._pan_dragging = False
+            if self.is_zoomed() and not self.is_color_picking():
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            elif not self.is_color_picking():
+                self.unsetCursor()
+            event.accept()
+            return
+        if self._canvas_items_controller is not None and self._canvas_items_controller.is_dragging():
+            img_rect = self._active_gizmo_rect()
+            if self._canvas_items_controller.handle_release(event, img_rect):
+                self.update()
+                event.accept()
+                return
         if self._gizmo_drag_mode is not None and event.button() == Qt.MouseButton.LeftButton:
             live = self._gizmo_live_transform
             start = self._gizmo_drag_start_transform
@@ -648,11 +846,20 @@ class VideoViewer(QWidget):
                     self._gizmo_on_reset()
                     event.accept()
                     return
+        if event.button() == Qt.MouseButton.LeftButton and self.is_zoomed():
+            self.reset_view_zoom()
+            event.accept()
+            return
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event):
         if self._color_pick_callback is not None and event.key() == Qt.Key.Key_Escape:
             self.cancel_color_pick()
+            event.accept()
+            return
+        if self._canvas_items_controller is not None and self._canvas_items_controller.is_dragging() and event.key() == Qt.Key.Key_Escape:
+            self._canvas_items_controller.cancel_drag()
+            self.update()
             event.accept()
             return
         if self._gizmo_drag_mode is not None and event.key() == Qt.Key.Key_Escape:
@@ -690,9 +897,10 @@ class VideoViewer(QWidget):
     def clear_current(self):
         self.set_image(QImage())
 
-    def set_proxy(self, image, frame, *, rendered=False):
+    def set_proxy(self, image, frame, *, rendered=False, crisp=False):
         self.proxy_image, self.proxy_frame = image, frame
-        self.proxy_is_rendered = rendered
+        self.proxy_is_rendered = bool(rendered)
+        self.proxy_is_crisp = bool(crisp)
         if frame is not None and not self.proxy_image.isNull():
             self.frameChanged.emit(self.proxy_image)
         elif not self.image.isNull():
@@ -701,7 +909,7 @@ class VideoViewer(QWidget):
 
     def clear_proxy(self):
         if self.proxy_frame is not None:
-            self.set_proxy(QImage(), None)
+            self.set_proxy(QImage(), None, rendered=False, crisp=False)
 
     def set_comparison_mode(self, mode):
         if mode not in ('off', 'side_by_side', 'wipe'):
@@ -727,18 +935,44 @@ class VideoViewer(QWidget):
 
     def _draw_image(self, painter, image, bounds):
         if not image.isNull():
-            target = fitted_rect(image.width(), image.height(), bounds)
+            target = self._zoomed_target_rect(image.width(), image.height(), bounds)
+            painter.save()
+            painter.setClipRect(bounds)
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            pixel_ratio = (target.width() * dpr) / max(1.0, float(image.width()))
+            # Smooth high-quality resampling for crisp downscaling & normal zoom;
+            # crisp native pixel edges when pixel-peeping past 2.5x native pixels.
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, pixel_ratio <= 2.5)
             painter.drawImage(target, image)
             # Subtle rule-of-thirds composition guide matching CutCat monitor style
             if target.width() >= 90 and target.height() >= 60:
-                painter.save()
                 painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
                 for step in (1 / 3, 2 / 3):
                     gx = target.left() + target.width() * step
                     gy = target.top() + target.height() * step
                     painter.drawLine(round(gx), round(target.top()), round(gx), round(target.bottom()))
                     painter.drawLine(round(target.left()), round(gy), round(target.right()), round(gy))
-                painter.restore()
+            painter.restore()
+            return target
+        return QRectF()
+
+    def _draw_zoom_pill(self, painter, bounds):
+        if not self.is_zoomed() or bounds.width() < 80:
+            return
+        pct = int(round(self.view_zoom() * 100.0))
+        text = tr('{pct}% · Drag pan · Double-click fit', pct=pct)
+        pad = 8
+        w = min(bounds.width() - 12, painter.fontMetrics().horizontalAdvance(text) + 2 * pad + 4)
+        h = painter.fontMetrics().height() + 6
+        rect = QRectF(bounds.right() - w - 6, bounds.bottom() - h - 6, w, h)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(18, 16, 30, 218))
+        painter.setPen(QPen(QColor('#7d63d9'), 1))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor('#e9e4ff'))
+        painter.drawText(rect.adjusted(pad, 0, -pad, 0), Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
 
     def _label(self, painter, bounds, text, *, right=False):
         if bounds.width() < 20:
@@ -767,22 +1001,41 @@ class VideoViewer(QWidget):
         if self.proxy_frame is not None:
             bounds = QRectF(self.rect())
             self._record_painted_pick_source(self.proxy_image, bounds)
+            target = QRectF()
             if self._gizmo_drag_mode is not None and self._gizmo_live_transform is not None and not self.proxy_image.isNull():
                 from .ui_canvas_gizmo import paint_live_transformed_frame
-                target = fitted_rect(self.proxy_image.width(), self.proxy_image.height(), bounds)
+                target = self._zoomed_target_rect(self.proxy_image.width(), self.proxy_image.height(), bounds)
+                painter.save()
+                painter.setClipRect(bounds)
                 paint_live_transformed_frame(
                     painter, self.proxy_image, target,
                     self._gizmo_drag_start_transform, self._gizmo_live_transform,
                     *self._gizmo_project_size,
                 )
+                painter.restore()
             else:
-                self._draw_image(painter, self.proxy_image, bounds)
+                target = self._draw_image(painter, self.proxy_image, bounds)
+            if self._canvas_items_controller is not None and not target.isEmpty():
+                painter.save()
+                painter.setClipRect(bounds)
+                self._canvas_items_controller.paint(painter, target, draw_content=not self.proxy_is_rendered)
+                painter.restore()
             if self._gizmo_visible():
                 self._paint_gizmo_overlay(painter)
-            if self._beauty_face_boxes and not self.proxy_image.isNull():
-                self._paint_beauty_face_boxes(painter, fitted_rect(self.proxy_image.width(), self.proxy_image.height(), bounds))
-            label = 'Rendered range · f{frame}' if self.proxy_is_rendered else 'Quick proxy · f{frame}'
-            self._label(painter, bounds, tr(label, frame=self.proxy_frame))
+            if self._beauty_face_boxes and not target.isEmpty():
+                painter.save()
+                painter.setClipRect(bounds)
+                self._paint_beauty_face_boxes(painter, target)
+                painter.restore()
+            if self.proxy_is_rendered:
+                label_text = tr('Rendered range · f{frame}', frame=self.proxy_frame)
+            elif self.proxy_is_crisp and not self.proxy_image.isNull():
+                label_text = tr('Full-res still · {w}×{h} · f{frame}',
+                                w=self.proxy_image.width(), h=self.proxy_image.height(), frame=self.proxy_frame)
+            else:
+                label_text = tr('Quick proxy · f{frame}', frame=self.proxy_frame)
+            self._label(painter, bounds, label_text)
+            self._draw_zoom_pill(painter, bounds)
             if self._color_pick_callback is not None:
                 self._draw_pick_banner(painter, bounds)
             painter.setPen(QPen(QColor('#282840'), 1))
@@ -794,11 +1047,12 @@ class VideoViewer(QWidget):
         edge = (current_bounds.left() + current_bounds.width() * self.wipe_position
                 if comparing and self.comparison_mode == 'wipe' else None)
         self._record_painted_pick_source(self.image, current_bounds, reference_edge=edge)
+        cur_target = QRectF()
         if comparing and self.comparison_mode == 'side_by_side':
             self._draw_image(painter, self.reference._paint_image(), reference_bounds)
-            self._draw_image(painter, self.image, current_bounds)
+            cur_target = self._draw_image(painter, self.image, current_bounds)
         elif edge is not None:
-            self._draw_image(painter, self.image, current_bounds)
+            cur_target = self._draw_image(painter, self.image, current_bounds)
             painter.save()
             painter.setClipRect(QRectF(current_bounds.left(), current_bounds.top(),
                                       current_bounds.width() * self.wipe_position, current_bounds.height()))
@@ -812,18 +1066,33 @@ class VideoViewer(QWidget):
         else:
             if self._gizmo_drag_mode is not None and self._gizmo_live_transform is not None and not self.image.isNull():
                 from .ui_canvas_gizmo import paint_live_transformed_frame
-                target = fitted_rect(self.image.width(), self.image.height(), current_bounds)
+                cur_target = self._zoomed_target_rect(self.image.width(), self.image.height(), current_bounds)
+                painter.save()
+                painter.setClipRect(current_bounds)
                 paint_live_transformed_frame(
-                    painter, self.image, target,
+                    painter, self.image, cur_target,
                     self._gizmo_drag_start_transform, self._gizmo_live_transform,
                     *self._gizmo_project_size,
                 )
+                painter.restore()
             else:
-                self._draw_image(painter, self.image, current_bounds)
+                cur_target = self._draw_image(painter, self.image, current_bounds)
+        if self._canvas_items_controller is not None and not comparing:
+            overlay_target = cur_target if not cur_target.isEmpty() else self._active_gizmo_rect()
+            if not overlay_target.isEmpty():
+                painter.save()
+                painter.setClipRect(current_bounds)
+                # When full preview is already displayed, stickers/captions are burned in,
+                # so draw crisp interactive selection handles & live drag previews!
+                self._canvas_items_controller.paint(painter, overlay_target, draw_content=self.image.isNull())
+                painter.restore()
         if self._gizmo_visible():
             self._paint_gizmo_overlay(painter)
-        if self._beauty_face_boxes and not self.image.isNull() and not comparing:
-            self._paint_beauty_face_boxes(painter, fitted_rect(self.image.width(), self.image.height(), current_bounds))
+        if self._beauty_face_boxes and not cur_target.isEmpty() and not comparing:
+            painter.save()
+            painter.setClipRect(current_bounds)
+            self._paint_beauty_face_boxes(painter, cur_target)
+            painter.restore()
         if comparing:
             p = self.reference.provenance
             self._label(painter, reference_bounds, tr('Reference · f{frame}', frame=p.timeline_frame))
@@ -831,6 +1100,7 @@ class VideoViewer(QWidget):
         text = (tr('Current · f{frame}', frame=p.timeline_frame) if p is not None
                 else tr('Preview color unavailable') if self.color_error else tr('Current unavailable'))
         self._label(painter, current_bounds, text, right=comparing and self.comparison_mode == 'wipe')
+        self._draw_zoom_pill(painter, current_bounds)
         if self._color_pick_callback is not None:
             self._draw_pick_banner(painter, current_bounds)
         painter.setPen(QPen(QColor('#282840'), 1))

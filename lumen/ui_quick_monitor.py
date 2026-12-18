@@ -42,6 +42,11 @@ def _decode(project, kind, argument, cancel):
             frame, bypass = argument
             return backend.capture_scrub_frame(project, frame, cancel=cancel, bypass_adjustments=bool(bypass))
         return backend.capture_scrub_frame(project, argument, cancel=cancel)
+    if kind == 'crisp_still':
+        if isinstance(argument, tuple):
+            frame, bypass = argument
+            return backend.capture_crisp_still_frame(project, frame, cancel=cancel, bypass_adjustments=bool(bypass))
+        return backend.capture_crisp_still_frame(project, argument, cancel=cancel)
     if kind == 'proxy_first':
         return backend.capture_music_proxy_playback(project, *argument, cancel=cancel)
     if kind == 'music_next':
@@ -107,6 +112,7 @@ class QuickMonitor(QObject):
         self.anchor = None
         self.detached = None
         self.pending = self.work = None
+        self.pending_crisp = None
         self.player = self.sink = None
         self._video_widget = None
         self._settle_frame = None
@@ -184,6 +190,8 @@ class QuickMonitor(QObject):
         app = QApplication.instance()
         if app is None or app.platformName().lower() in ('offscreen', 'minimal'):
             return False
+        if getattr(self.window.video, 'is_zoomed', lambda: False)():
+            return False
         return self.window.video.comparison_mode == 'off'
 
     def _ensure_video_widget(self):
@@ -215,7 +223,7 @@ class QuickMonitor(QObject):
         if frame is not None:
             video_frame, at = frame
             try:
-                image = preview_frame_image(video_frame, max_preview_width=max(640, self.window.video.width()))
+                image = preview_frame_image(video_frame, max_preview_width=None)
             except (ValueError, MemoryError):
                 # Qt can drop color metadata or return a GPU texture that the
                 # custom SDR converter cannot map. Freeze the same Qt picture
@@ -260,6 +268,7 @@ class QuickMonitor(QObject):
         self.generation += 1
         self.active = self.paused = False
         self.pending = None
+        self.pending_crisp = None
         self.next_bounds = None
         if self.work is not None:
             self.work.cancel.set()
@@ -306,13 +315,39 @@ class QuickMonitor(QObject):
         elif was_playing:
             self.window.preview_label.setText(tr('Seeking · quick proxy only'))
         self.context, self.anchor = anchor[0], anchor
-        if not prefer_scrub and backend.quick_frame_available(self.window.project, frame):
-            self._queue('still', frame, delay=.025)
-        elif backend.scrub_frame_available(self.window.project, frame):
-            if backend.scrub_frame_cached(self.window.project, frame):
-                if self.refresh_live_frame(frame):
+        bypass = self.window.preview_mode == 'bypass'
+        if backend.scrub_frame_available(self.window.project, frame):
+            if backend.crisp_still_cached(self.window.project, frame) and not moved:
+                if self.refresh_live_frame(frame, prefer_crisp=True):
                     return
-            self._queue('scrub', (frame, self.window.preview_mode == 'bypass'), delay=.025)
+            if backend.scrub_frame_cached(self.window.project, frame):
+                self.refresh_live_frame(frame)
+            elif not prefer_scrub and backend.quick_frame_available(self.window.project, frame):
+                self._queue('still', frame, delay=.02)
+            else:
+                self._queue('scrub', (frame, bypass), delay=.02)
+            # Once scrubbing settles (paused / idle), always upgrade to full native resolution.
+            self._schedule_crisp_still(frame, bypass=bypass, delay=.12)
+        elif not prefer_scrub and backend.quick_frame_available(self.window.project, frame):
+            self._queue('still', frame, delay=.025)
+
+    def _schedule_crisp_still(self, frame: int, *, bypass: bool | None = None, delay: float = .12):
+        if self.closed or not self.enabled():
+            return
+        if not backend.scrub_frame_available(self.window.project, frame):
+            return
+        use_bypass = (self.window.preview_mode == 'bypass') if bypass is None else bool(bypass)
+        self.context = self._context()
+        self.pending_crisp = ((int(frame), use_bypass), monotonic() + max(0.0, float(delay)))
+        if not self.timer.isActive():
+            self.timer.start()
+
+    def request_crisp_still(self, frame: int | None = None, *, delay: float = .08):
+        """Explicitly schedule a full-resolution paused still refresh (e.g. after slider release)."""
+        if self.active:
+            return
+        target = self.window.timeline.playhead if frame is None else int(frame)
+        self._schedule_crisp_still(target, delay=delay)
 
     def refresh_live_frame(
         self,
@@ -321,6 +356,7 @@ class QuickMonitor(QObject):
         beauty_override=None,
         beauty_clip_id=None,
         force_bypass: bool = False,
+        prefer_crisp: bool = False,
     ) -> bool:
         """Synchronously push a RAM-cached live-graded & beautified frame to monitor & scopes."""
         w = self.window
@@ -330,18 +366,31 @@ class QuickMonitor(QObject):
         elif not self.enabled():
             return False
         target = w.timeline.playhead if frame is None else int(frame)
-        if not backend.scrub_frame_cached(w.project, target):
+        use_crisp = (
+            (prefer_crisp or (force_bypass and beauty_override is None))
+            and backend.crisp_still_cached(w.project, target)
+        )
+        if not use_crisp and not backend.scrub_frame_cached(w.project, target):
             return False
         try:
-            width, height, pixels = backend.capture_scrub_frame(
-                w.project,
-                target,
-                beauty_override=beauty_override,
-                beauty_clip_id=beauty_clip_id,
-                bypass_adjustments=bool(force_bypass or w.preview_mode == 'bypass'),
-            )
+            if use_crisp:
+                width, height, pixels = backend.capture_crisp_still_frame(
+                    w.project,
+                    target,
+                    beauty_override=beauty_override,
+                    beauty_clip_id=beauty_clip_id,
+                    bypass_adjustments=bool(force_bypass or w.preview_mode == 'bypass'),
+                )
+            else:
+                width, height, pixels = backend.capture_scrub_frame(
+                    w.project,
+                    target,
+                    beauty_override=beauty_override,
+                    beauty_clip_id=beauty_clip_id,
+                    bypass_adjustments=bool(force_bypass or w.preview_mode == 'bypass'),
+                )
             img = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
-            w.video.set_proxy(img, target)
+            w.video.set_proxy(img, target, crisp=use_crisp)
             self._push_scope_image(img)
             return True
         except Exception:
@@ -358,16 +407,35 @@ class QuickMonitor(QObject):
                 self.player.pause()
                 if self._settle_frame is not None:
                     self._settle_frame()
+                # Hide the lower-res GPU proxy widget while paused so the crisp full-res still
+                # and interactive canvas overlays (zoom/pan, stickers, subtitles) stay sharp.
+                if self._video_widget is not None:
+                    if self._held_native_frame is not None:
+                        vf, at = self._held_native_frame
+                        try:
+                            snap = preview_frame_image(vf, max_preview_width=None)
+                        except (ValueError, MemoryError):
+                            snap = vf.toImage()
+                        if not snap.isNull():
+                            self.window.video.set_proxy(snap, at, rendered=self.local)
+                            self._push_scope_image(snap)
+                    self._video_widget.hide()
                 self.active, self.paused = False, True
                 self.window.play_button.setText(tr('Play'))
-                label = 'Range playback paused.' if self.local else 'Quick preview paused · proxy only'
+                label = 'Range playback paused.' if self.local else 'Quick preview paused · full-res still'
+                if not self.local:
+                    self._schedule_crisp_still(self.window.timeline.playhead, delay=.02)
             self.window.preview_label.setText(tr(label))
             return
         if not self.enabled():
             return
         if self.paused and self.current is not None and self._audit():
+            self.pending_crisp = None
             self.active, self.paused = True, False
             self.window.play_button.setText(tr('Pause'))
+            if self._video_widget is not None and self._use_gpu_video_widget():
+                self._video_widget.show()
+                self._video_widget.raise_()
             self._queue('local_resume' if self.local else 'resume', self.current)
             return
         plan = self.play_plan(self.window.timeline.playhead)
@@ -409,7 +477,7 @@ class QuickMonitor(QObject):
                 except Exception as error:
                     if work.kind == 'ahead' and self.current is not None:
                         self.next_bounds = None  # finish the already verified proxy
-                    elif work.kind not in ('still', 'scrub'):
+                    elif work.kind not in ('still', 'scrub', 'crisp_still'):
                         self._fail(error, keep_picture=work.kind == 'music_next')
         if self.work is None and self.pending is not None and self._audit():
             kind, argument, due = self.pending
@@ -420,18 +488,28 @@ class QuickMonitor(QObject):
                 cancel = Event()
                 future = self.pool.submit(_decode, self.detached, kind, argument, cancel)
                 self.work = _Work(kind, argument, self.generation, cancel, future)
+        elif (self.work is None and not self.active and self.pending_crisp is not None and self._audit()):
+            argument, due = self.pending_crisp
+            if monotonic() >= due:
+                self.pending_crisp = None
+                if self.detached is None:
+                    self.detached = deepcopy(self.window.project)
+                cancel = Event()
+                future = self.pool.submit(_decode, self.detached, 'crisp_still', argument, cancel)
+                self.work = _Work('crisp_still', argument, self.generation, cancel, future)
         elif (self.active and self.current is not None and self.work is None
               and monotonic() >= self.check_at):
             self._queue('local_check' if self.local else 'check', self.current)
-        if not self.active and self.work is None and self.pending is None:
+        if not self.active and self.work is None and self.pending is None and self.pending_crisp is None:
             self.timer.stop()
 
     def _accept(self, work, result):
-        if work.kind in ('still', 'scrub'):
+        if work.kind in ('still', 'scrub', 'crisp_still'):
             width, height, pixels = result
             frame_idx = work.argument[0] if isinstance(work.argument, tuple) else work.argument
             image = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
-            self.window.video.set_proxy(image, frame_idx)
+            is_crisp = (work.kind == 'crisp_still')
+            self.window.video.set_proxy(image, frame_idx, crisp=is_crisp)
             self._push_scope_image(image)
         elif work.kind == 'ahead':
             if self.current is not None:
@@ -538,7 +616,7 @@ class QuickMonitor(QObject):
                         self._held_native_frame = frame, at
                         if force:
                             try:
-                                snap = preview_frame_image(frame, max_preview_width=max(640, self.window.video.width()))
+                                snap = preview_frame_image(frame, max_preview_width=None)
                             except (ValueError, MemoryError):
                                 snap = frame.toImage()
                             self._push_scope_image(snap)
@@ -615,6 +693,7 @@ class QuickMonitor(QObject):
                 label = 'Range finished · use Build and play for the remaining edits.'
             self.window.preview_label.setText(tr(label))
             self.window.update_preview_play_button()
+            self._schedule_crisp_still(self.window.timeline.playhead, delay=.04)
             return
         previous = self.current
         self._retire_current(keep_picture=True)
@@ -643,6 +722,7 @@ class QuickMonitor(QObject):
                 label = 'Quick preview ended · build preview for remaining edits'
             self.window.preview_label.setText(tr(label))
             self.window.update_preview_play_button()
+            self._schedule_crisp_still(self.window.timeline.playhead, delay=.04)
 
     def _fail(self, error, *, keep_picture=False):
         label = ('Range preview unavailable · {error} Use Build full timeline preview.' if self.local else

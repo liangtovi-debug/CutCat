@@ -815,6 +815,8 @@ class Caption:
     duration: int
     text: str
     language: str = "und"
+    pos_x: float | None = None
+    pos_y: float | None = None
 
     def __post_init__(self):
         self.text = normalize_caption_text(self.text)
@@ -826,8 +828,8 @@ class Caption:
 
 CAPTION_ANIMATIONS = (
     "none", "fade", "slide_up", "slide_down",
-    "slide_left", "slide_right", "pop_in", "zoom_in",
-    "typewriter", "glitch_in",
+    "pop_in", "typewriter",
+    "slide_left", "slide_right", "zoom_in", "glitch_in",
 )
 
 
@@ -847,6 +849,8 @@ class CaptionStyle:
     # Render-only entrance/exit animation settings; legacy styles default to static.
     animation: str = "none"
     animation_frames: int = 8
+    # Horizontal offset in project pixels from horizontal center (0 = centered).
+    offset_x: int = 0
 
 
 def validate_captions(captions: list[Caption]) -> None:
@@ -869,6 +873,10 @@ def validate_captions(captions: list[Caption]) -> None:
         _text(caption.language, "caption language", True)
         if not re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", caption.language):
             raise ValueError("Caption language must be a language tag such as und or en-US")
+        if caption.pos_x is not None:
+            _number(caption.pos_x, "caption pos_x", 0.0, 1.0)
+        if caption.pos_y is not None:
+            _number(caption.pos_y, "caption pos_y", 0.0, 1.0)
     ordered = sorted(captions, key=lambda c: c.start)
     if any(a.end > b.start for a, b in zip(ordered, ordered[1:])):
         raise ValueError("Captions on the subtitle track may not overlap")
@@ -883,6 +891,7 @@ def validate_caption_style(style: CaptionStyle) -> None:
     _integer(style.font_size, "caption font size", 1, 1000)
     _integer(style.outline_width, "caption outline width", 0, 100)
     _integer(style.margin_bottom, "caption bottom margin", 0, 16384)
+    _integer(style.offset_x, "caption horizontal offset", -16384, 16384)
     _integer(style.safe_margin_percent, "caption safe horizontal margin", 0, 20)
     _integer(style.max_lines, "caption maximum lines", 1, 20)
     if not isinstance(style.animation, str) or style.animation not in CAPTION_ANIMATIONS:
@@ -921,6 +930,7 @@ class Project:
     solo_original_mutes: dict[str, bool] = field(default_factory=dict, kw_only=True)
     effect_clips: list[EffectTrackClip] = field(default_factory=list, kw_only=True)
     compounds: list[CompoundClipSpec] = field(default_factory=list, kw_only=True)
+    auto_match_first_clip: bool = field(default=False, kw_only=True)
 
     @property
     def fx_track_indices(self) -> list[int]:
@@ -1020,6 +1030,7 @@ class Project:
                 raise ValueError("Track edit locks must be a list of exactly four booleans")
             raise ValueError("Track edit locks must match the project track count")
         _text(self.name, "project name")
+        _boolean(self.auto_match_first_clip, "auto_match_first_clip")
         _number(self.master_gain_db, "master output gain", -96, 24)
         # Canonical float and positive zero keep saved state and cache keys stable.
         self.master_gain_db = float(self.master_gain_db) if self.master_gain_db else 0.0
@@ -1225,6 +1236,15 @@ class Project:
             data.pop("effect_clips", None)
         if not self.compounds:
             data.pop("compounds", None)
+        if not self.auto_match_first_clip:
+            data.pop("auto_match_first_clip", None)
+        if self.caption_style.offset_x == 0:
+            data["caption_style"].pop("offset_x", None)
+        for cap, ser_cap in zip(self.captions, data["captions"]):
+            if cap.pos_x is None:
+                ser_cap.pop("pos_x", None)
+            if cap.pos_y is None:
+                ser_cap.pop("pos_y", None)
         for media_item, ser_m in zip(self.media, data["media"]):
             if not media_item.compound_id:
                 ser_m.pop("compound_id", None)
@@ -1577,6 +1597,8 @@ class Project:
             if not isinstance(raw_compounds, list):
                 raise ValueError("Compounds must be a list")
             data["compounds"] = [CompoundClipSpec.from_dict(item) for item in raw_compounds]
+            if "auto_match_first_clip" in data:
+                _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
             project = cls(**data)
             project.validate()
             if version == SPLIT_SCREEN_VERSION and not any(clip.composite.split_side for clip in clips):
@@ -2412,13 +2434,62 @@ class Editor:
                 or width < 2 or height < 2 or width % 2 or height % 2
                 or width > 7680 or height > 7680):
             raise ValueError("Canvas width and height must be even integers between 2 and 7680")
-        if (self.project.width, self.project.height) == (width, height):
+        if (self.project.width, self.project.height) == (width, height) and not self.project.auto_match_first_clip:
             return
         def change():
             self.project.width = width
             self.project.height = height
+            self.project.auto_match_first_clip = False
             self.project.validate()
         self._commit(change)
+
+    def set_project_format(
+        self,
+        width: int,
+        height: int,
+        fps_num: int,
+        fps_den: int,
+        *,
+        auto_match_first_clip: bool = False,
+    ) -> None:
+        if (type(width) is not int or type(height) is not int
+                or width < 2 or height < 2 or width % 2 or height % 2
+                or width > 7680 or height > 7680):
+            raise ValueError("Canvas width and height must be even integers between 2 and 7680")
+        _integer(fps_num, "fps_num", 1, 1000000)
+        _integer(fps_den, "fps_den", 1, 1000000)
+        fps = Fraction(fps_num, fps_den)
+        if not Fraction(1, 1) <= fps <= Fraction(120, 1):
+            raise ValueError("Project frame rate must be between 1 and 120 fps")
+        _boolean(auto_match_first_clip, "auto_match_first_clip")
+        if (self.project.width, self.project.height, self.project.fps_num,
+                self.project.fps_den, self.project.auto_match_first_clip) == (
+                    width, height, fps_num, fps_den, auto_match_first_clip):
+            return
+        def change():
+            self.project.width = width
+            self.project.height = height
+            self.project.fps_num = fps_num
+            self.project.fps_den = fps_den
+            self.project.auto_match_first_clip = auto_match_first_clip
+            self.project.validate()
+        self._commit(change)
+
+    def _maybe_auto_match_first_clip(self, source: Media) -> bool:
+        """If this project is in default auto-match mode and empty, adopt the first video clip's spec."""
+        if (not self.project.auto_match_first_clip or self.project.clips
+                or not source.has_video or getattr(source, 'compound_id', '')
+                or source.width <= 0 or source.height <= 0):
+            return False
+        from .project_specs import normalize_media_fps, snap_media_dimensions
+        w, h = snap_media_dimensions(source.width, source.height)
+        fn, fd = normalize_media_fps(source.fps_num, source.fps_den)
+        self.project.width = w
+        self.project.height = h
+        self.project.fps_num = fn
+        self.project.fps_den = fd
+        self.project.auto_match_first_clip = False
+        return True
 
     def add_video_track(self) -> int:
         """Append a new unlimited video track (V3, V4, ...) in one atomic Undo step."""
@@ -2888,6 +2959,8 @@ class Editor:
             source = next((m for m in self.project.media if m.id == media_id), None)
             if source is None:
                 raise ValueError(f"Unknown media: {media_id}")
+            if self.project.is_video_track(track):
+                self._maybe_auto_match_first_clip(source)
             position = max((c.end for c in self.project.clips if c.track == track), default=0) if start is None else start
             clip = Clip(uuid4().hex, media_id, track, position, 0, self.project.media_frames(source))
             if source.input_encoding == "apple_log_bt2020":
@@ -2936,14 +3009,22 @@ class Editor:
         return bool(self.preview_media_run(media_ids, track, start))
 
     def add_media_run(self, media_ids: tuple[str, ...], track: int, start: int) -> tuple[Clip, ...]:
-        clips = []
-        for source, position, length in self._media_run_layout(media_ids, track, start):
-            clip = Clip(uuid4().hex, source.id, track, position, 0, length)
-            if source.input_encoding == "apple_log_bt2020":
-                clip.grade.input_encoding = source.input_encoding
-            clips.append(clip)
+        # Validate run legality before mutating.
+        pre_spans = self._media_run_layout(media_ids, track, start)
 
         def change():
+            first_source = pre_spans[0][0]
+            if self.project.is_video_track(track) and self._maybe_auto_match_first_clip(first_source):
+                # Recompute exact frame durations under the newly matched project FPS.
+                spans = self._media_run_layout(media_ids, track, start)
+            else:
+                spans = pre_spans
+            clips = []
+            for source, position, length in spans:
+                clip = Clip(uuid4().hex, source.id, track, position, 0, length)
+                if source.input_encoding == "apple_log_bt2020":
+                    clip.grade.input_encoding = source.input_encoding
+                clips.append(clip)
             self.project.clips.extend(clips)
             return tuple(clips)
         return self._commit(change)
@@ -4345,6 +4426,17 @@ class Editor:
         def change():
             for key, value in kwargs.items():
                 setattr(self.project.caption_style, key, deepcopy(value))
+            return self.project.caption_style
+        return self._commit(change)
+
+    def apply_caption_position_to_all(self, offset_x: int, margin_bottom: int) -> CaptionStyle:
+        """Apply one horizontal offset + bottom margin to global style and clear per-caption overrides atomically."""
+        def change():
+            self.project.caption_style.offset_x = int(offset_x)
+            self.project.caption_style.margin_bottom = int(margin_bottom)
+            for item in self.project.captions:
+                item.pos_x = None
+                item.pos_y = None
             return self.project.caption_style
         return self._commit(change)
 

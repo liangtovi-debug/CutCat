@@ -16,6 +16,7 @@ import shutil
 from typing import Any
 
 from .model import CaptionStyle, Project
+from .project_specs import format_fps_short, infer_aspect_label
 
 
 @dataclass
@@ -33,6 +34,7 @@ class ProjectLibraryEntry:
     last_opened_at: float = 0.0
     starred: bool = False
     thumbnail_path: str = ''
+    auto_match_first_clip: bool = False
 
     @property
     def fps(self) -> float:
@@ -40,15 +42,13 @@ class ProjectLibraryEntry:
 
     @property
     def aspect_label(self) -> str:
-        if self.height > self.width:
-            return '9:16'
-        if self.width == self.height:
-            return '1:1'
-        return '16:9'
+        return infer_aspect_label(self.width, self.height)
 
     @property
     def resolution_label(self) -> str:
-        fps_str = f'{self.fps:.2f}'.rstrip('0').rstrip('.')
+        fps_str = format_fps_short(self.fps_num, self.fps_den)
+        if self.auto_match_first_clip and self.clip_count == 0:
+            return f'Auto · {self.width}×{self.height} · {fps_str}fps'
         return f'{self.width}×{self.height} · {fps_str}fps'
 
     @property
@@ -129,6 +129,7 @@ def _inspect_lumen_file(path: Path) -> dict[str, Any] | None:
             'media_count': len(media),
             'duration_seconds': round(max_end / max(1.0, fps), 2),
             'updated_at': stat.st_mtime,
+            'auto_match_first_clip': bool(raw.get('auto_match_first_clip', False)),
         }
     except (OSError, ValueError, TypeError):
         return None
@@ -252,7 +253,10 @@ class ProjectLibraryStore:
                     or raw.get('clip_count') != meta['clip_count']
                     or raw.get('name') != meta['name']
                     or raw.get('width') != meta['width']
-                    or raw.get('height') != meta['height']):
+                    or raw.get('height') != meta['height']
+                    or raw.get('fps_num') != meta['fps_num']
+                    or raw.get('fps_den') != meta['fps_den']
+                    or raw.get('auto_match_first_clip') != meta['auto_match_first_clip']):
                 raw.update(meta)
                 dirty = True
             thumb = str(raw.get('thumbnail_path') or '')
@@ -274,6 +278,7 @@ class ProjectLibraryStore:
                 last_opened_at=float(raw.get('last_opened_at', 0.0)),
                 starred=bool(raw.get('starred', False)),
                 thumbnail_path=thumb,
+                auto_match_first_clip=bool(raw.get('auto_match_first_clip', False)),
             ))
 
         for k in stale_keys:
@@ -341,6 +346,7 @@ class ProjectLibraryStore:
         fps_num: int = 30,
         fps_den: int = 1,
         caption_font_family: str | None = None,
+        auto_match_first_clip: bool = False,
     ) -> ProjectLibraryEntry:
         clean_name = (name or '').strip() or 'Untitled Project'
         folder = self._ensure_library_dir()
@@ -351,7 +357,8 @@ class ProjectLibraryStore:
             candidate = folder / f'{stem} ({suffix}).lumen'
             suffix += 1
         kwargs: dict[str, Any] = dict(name=clean_name, width=int(width), height=int(height),
-                                      fps_num=int(fps_num), fps_den=int(fps_den))
+                                      fps_num=int(fps_num), fps_den=int(fps_den),
+                                      auto_match_first_clip=bool(auto_match_first_clip))
         if caption_font_family:
             kwargs['caption_style'] = CaptionStyle(font_family=caption_font_family)
         proj = Project(**kwargs)

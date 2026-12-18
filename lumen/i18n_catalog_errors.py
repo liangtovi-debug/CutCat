@@ -981,4 +981,5 @@ ZH_CN.update({
     'clip_ids must be a non-empty list of clip IDs.': 'clip_ids 必须为非空的片段 ID 列表。',
     'group_clips requires at least 2 clip IDs.': 'group_clips 至少需要提供 2 个片段 ID。',
     'Redirects are disabled to protect API credentials.': '为保护 API 密钥安全，已禁止网络重定向。',
+    'Project frame rate must be between 1 and 120 fps': '工程帧率必须在 1 到 120 fps 之间。',
 })

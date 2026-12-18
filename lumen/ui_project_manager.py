@@ -24,6 +24,17 @@ from .project_manager import (
     ProjectLibraryStore,
     default_project_library_config_dir,
 )
+from .project_specs import (
+    PROJECT_ASPECT_RATIOS,
+    PROJECT_FRAME_RATES,
+    PROJECT_RESOLUTION_TIERS,
+    format_fps_short,
+    infer_aspect_label,
+    infer_fps_key,
+    infer_resolution_key,
+    resolve_project_dimensions,
+    resolve_project_fps,
+)
 
 
 PROJECT_FORMAT_PRESETS: tuple[tuple[str, int, int, int, int], ...] = (
@@ -409,19 +420,40 @@ class ProjectCardWidget(QFrame):
 
 
 class _NewProjectDialog(QDialog):
-    """Clean DaVinci-style modal for naming and picking canvas/FPS of a new project."""
+    """DaVinci-style modal for naming a project and combining Aspect Ratio, Resolution, and FPS,
+    or choosing Default Auto-Match (automatically adopts the first video clip added to timeline)."""
 
-    def __init__(self, default_name: str, preset_index: int = 0, parent=None):
+    def __init__(
+        self,
+        default_name: str = 'Untitled Project',
+        preset_index: int = 0,
+        parent=None,
+        *,
+        auto_match: bool = False,
+        show_name: bool = True,
+        title_text: str | None = None,
+        accept_text: str | None = None,
+        initial_width: int | None = None,
+        initial_height: int | None = None,
+        initial_fps_num: int | None = None,
+        initial_fps_den: int | None = None,
+        allow_fps_change: bool = True,
+    ):
         super().__init__(parent)
         self.setObjectName('newManagedProjectDialog')
-        self.setWindowTitle(tr('New Project'))
-        self.setMinimumWidth(420)
+        self.setWindowTitle(title_text or tr('New Project'))
+        self.setMinimumWidth(470)
+        self._allow_fps_change = bool(allow_fps_change)
         self.setStyleSheet(
             'QDialog { background: #12121c; color: #f0eef9; }'
             'QLabel { color: #dad7ec; background: transparent; }'
+            'QCheckBox { color: #ece8ff; spacing: 8px; padding: 4px 2px; }'
             'QLineEdit, QComboBox { background: #1b1b2b; border: 1px solid #34334e; border-radius: 7px;'
             ' padding: 6px 10px; color: #ffffff; min-height: 26px; }'
+            'QComboBox:disabled { background: #151520; color: #7a7694; border-color: #26253a; }'
             'QLineEdit:focus, QComboBox:focus { border-color: #8a6bff; }'
+            'QComboBox QAbstractItemView { background: #181826; border: 1px solid #3c3a5c;'
+            ' color: #f0eef9; selection-background-color: #6b4cd8; }'
             'QPushButton { background: #212132; border: 1px solid #373652; border-radius: 7px;'
             ' padding: 6px 14px; color: #eceaf7; min-height: 26px; }'
             'QPushButton#primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #7957eb,stop:1 #9c7dff);'
@@ -431,27 +463,115 @@ class _NewProjectDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
 
-        head = QLabel(tr('Create New Project'))
+        head = QLabel(title_text or tr('Create New Project'))
         head.setStyleSheet('font-size: 12pt; font-weight: 700; color: #f4f1ff;')
         root.addWidget(head)
 
-        root.addWidget(QLabel(tr('Project name')))
         self.name_edit = QLineEdit(default_name)
-        self.name_edit.selectAll()
-        root.addWidget(self.name_edit)
+        if show_name:
+            root.addWidget(QLabel(tr('Project name')))
+            self.name_edit.selectAll()
+            root.addWidget(self.name_edit)
+        else:
+            self.name_edit.hide()
 
-        root.addWidget(QLabel(tr('Timeline format & aspect ratio')))
-        self.format_combo = QComboBox()
-        for label, w, h, fn, fd in PROJECT_FORMAT_PRESETS:
-            self.format_combo.addItem(label, (w, h, fn, fd))
-        self.format_combo.setCurrentIndex(max(0, min(preset_index, len(PROJECT_FORMAT_PRESETS) - 1)))
-        root.addWidget(self.format_combo)
+        # Default mode toggle: auto-match first clip added to the timeline
+        self.auto_match_check = QCheckBox(
+            tr('Default: auto-match aspect ratio, resolution & FPS from first clip added to timeline')
+        )
+        self.auto_match_check.setChecked(bool(auto_match))
+        self.auto_match_check.setToolTip(
+            tr('When checked, the first video clip added to an empty timeline sets the project ratio, resolution, and frame rate automatically.')
+        )
+        root.addWidget(self.auto_match_check)
+
+        # Three independent selectors: Aspect Ratio + Resolution + Frame Rate
+        spec_frame = QFrame(self)
+        spec_frame.setObjectName('projectSpecBox')
+        spec_frame.setStyleSheet(
+            'QFrame#projectSpecBox { background: #161624; border: 1px solid #2b2944; border-radius: 10px; }'
+        )
+        spec_grid = QGridLayout(spec_frame)
+        spec_grid.setContentsMargins(12, 12, 12, 12)
+        spec_grid.setHorizontalSpacing(10)
+        spec_grid.setVerticalSpacing(8)
+
+        lbl_aspect = QLabel(tr('Aspect ratio'))
+        lbl_res = QLabel(tr('Resolution'))
+        lbl_fps = QLabel(tr('Frame rate'))
+        for lbl in (lbl_aspect, lbl_res, lbl_fps):
+            lbl.setStyleSheet('color: #b7b2d4; font-size: 8.6pt; font-weight: 600;')
+
+        self.aspect_combo = QComboBox(spec_frame)
+        self.aspect_combo.setObjectName('projectAspectCombo')
+        for key, label, _wr, _hr in PROJECT_ASPECT_RATIOS:
+            self.aspect_combo.addItem(tr(label), key)
+
+        self.resolution_combo = QComboBox(spec_frame)
+        self.resolution_combo.setObjectName('projectResolutionCombo')
+        for key, label, _se in PROJECT_RESOLUTION_TIERS:
+            self.resolution_combo.addItem(tr(label), key)
+
+        self.fps_combo = QComboBox(spec_frame)
+        self.fps_combo.setObjectName('projectFpsCombo')
+        for key, label, fn, fd in PROJECT_FRAME_RATES:
+            self.fps_combo.addItem(tr(label), (fn, fd))
+
+        spec_grid.addWidget(lbl_aspect, 0, 0)
+        spec_grid.addWidget(self.aspect_combo, 0, 1)
+        spec_grid.addWidget(lbl_res, 1, 0)
+        spec_grid.addWidget(self.resolution_combo, 1, 1)
+        spec_grid.addWidget(lbl_fps, 2, 0)
+        spec_grid.addWidget(self.fps_combo, 2, 1)
+        spec_grid.setColumnStretch(1, 1)
+        root.addWidget(spec_frame)
+
+        # Resolve initial preset / custom values
+        if initial_width and initial_height:
+            init_w, init_h = int(initial_width), int(initial_height)
+            init_fn = int(initial_fps_num or 30)
+            init_fd = max(1, int(initial_fps_den or 1))
+        else:
+            pidx = max(0, min(preset_index, len(PROJECT_FORMAT_PRESETS) - 1))
+            _, init_w, init_h, init_fn, init_fd = PROJECT_FORMAT_PRESETS[pidx]
+
+        ak = infer_aspect_label(init_w, init_h)
+        rk = infer_resolution_key(init_w, init_h)
+        fk = infer_fps_key(init_fn, init_fd)
+        ai = self.aspect_combo.findData(ak)
+        if ai >= 0:
+            self.aspect_combo.setCurrentIndex(ai)
+        ri = self.resolution_combo.findData(rk)
+        if ri >= 0:
+            self.resolution_combo.setCurrentIndex(ri)
+        for i in range(self.fps_combo.count()):
+            fn_i, fd_i = self.fps_combo.itemData(i)
+            if (fn_i, fd_i) == resolve_project_fps(fk):
+                self.fps_combo.setCurrentIndex(i)
+                break
+
+        self.spec_summary_label = QLabel('')
+        self.spec_summary_label.setObjectName('projectSpecSummary')
+        self.spec_summary_label.setWordWrap(True)
+        self.spec_summary_label.setStyleSheet(
+            'background: #1b1830; border: 1px solid #3c3168; border-radius: 8px;'
+            ' color: #d8ceff; padding: 8px 10px; font-size: 8.6pt;'
+        )
+        root.addWidget(self.spec_summary_label)
+
+        self.aspect_combo.currentIndexChanged.connect(self._refresh_resolution_labels)
+        self.resolution_combo.currentIndexChanged.connect(self._update_summary)
+        self.fps_combo.currentIndexChanged.connect(self._update_summary)
+        self.auto_match_check.toggled.connect(self._sync_auto_mode)
+
+        self._refresh_resolution_labels()
+        self._sync_auto_mode()
 
         btns = QHBoxLayout()
         btns.addStretch()
         cancel = QPushButton(tr('Cancel'))
         cancel.clicked.connect(self.reject)
-        create = QPushButton(tr('Create & Open'))
+        create = QPushButton(accept_text or tr('Create & Open'))
         create.setObjectName('primary')
         create.setDefault(True)
         create.clicked.connect(self.accept)
@@ -459,9 +579,57 @@ class _NewProjectDialog(QDialog):
         btns.addWidget(create)
         root.addLayout(btns)
 
-    def values(self) -> tuple[str, int, int, int, int]:
-        w, h, fn, fd = self.format_combo.currentData()
-        return self.name_edit.text().strip() or 'Untitled Project', w, h, fn, fd
+    def _refresh_resolution_labels(self, *_):
+        aspect_key = str(self.aspect_combo.currentData() or '16:9')
+        cur_idx = self.resolution_combo.currentIndex()
+        self.resolution_combo.blockSignals(True)
+        for idx, (res_key, res_label, _se) in enumerate(PROJECT_RESOLUTION_TIERS):
+            w, h = resolve_project_dimensions(aspect_key, res_key)
+            self.resolution_combo.setItemText(idx, f'{tr(res_label)}  ·  {w}×{h}')
+        self.resolution_combo.setCurrentIndex(max(0, cur_idx))
+        self.resolution_combo.blockSignals(False)
+        self._update_summary()
+
+    def _sync_auto_mode(self, *_):
+        auto = self.auto_match_check.isChecked()
+        self.aspect_combo.setEnabled(not auto)
+        self.resolution_combo.setEnabled(not auto)
+        self.fps_combo.setEnabled((not auto) and self._allow_fps_change)
+        self._update_summary()
+
+    def _update_summary(self, *_):
+        aspect_key = str(self.aspect_combo.currentData() or '16:9')
+        res_key = str(self.resolution_combo.currentData() or '1080p')
+        w, h = resolve_project_dimensions(aspect_key, res_key)
+        fn, fd = self.fps_combo.currentData() or (30, 1)
+        fps_str = format_fps_short(fn, fd)
+        if self.auto_match_check.isChecked():
+            self.spec_summary_label.setText(
+                tr('Auto-match mode: adopts ratio, resolution & FPS from the first video clip added to timeline (fallback {w}×{h} · {fps} fps).',
+                   w=w, h=h, fps=fps_str)
+            )
+        else:
+            self.spec_summary_label.setText(
+                tr('Selected timeline spec: {aspect} · {w} × {h} px · {fps} fps',
+                   aspect=aspect_key, w=w, h=h, fps=fps_str)
+            )
+
+    def values(self) -> tuple[str, int, int, int, int, bool]:
+        aspect_key = str(self.aspect_combo.currentData() or '16:9')
+        res_key = str(self.resolution_combo.currentData() or '1080p')
+        w, h = resolve_project_dimensions(aspect_key, res_key)
+        fn, fd = self.fps_combo.currentData() or (30, 1)
+        return (
+            self.name_edit.text().strip() or 'Untitled Project',
+            w,
+            h,
+            int(fn),
+            int(fd),
+            bool(self.auto_match_check.isChecked()),
+        )
+
+
+ProjectSpecDialog = _NewProjectDialog
 
 
 class ProjectManagerDialog(QDialog):
@@ -565,7 +733,7 @@ class ProjectManagerDialog(QDialog):
 
         self.new_btn = QPushButton(tr('+ New Project'))
         self.new_btn.setObjectName('pmPrimaryBtn')
-        self.new_btn.clicked.connect(lambda: self._prompt_new_project(0))
+        self.new_btn.clicked.connect(lambda: self._prompt_new_project(0, auto_match=True))
         hl.addWidget(self.new_btn)
 
         root.addWidget(header)
@@ -605,15 +773,16 @@ class ProjectManagerDialog(QDialog):
         tpl_heading.setObjectName('pmSectionLabel')
         sl.addWidget(tpl_heading)
 
-        for label, preset_idx in (
-            (tr('16:9 Landscape · 1080p'), 0),
-            (tr('9:16 Portrait · 1080p'), 1),
-            (tr('4K UHD · 60 fps'), 4),
-            (tr('1:1 Square · 1080'), 5),
+        for label, preset_idx, is_auto in (
+            (tr('Default · Match First Clip'), 0, True),
+            (tr('16:9 Landscape · 1080p'), 0, False),
+            (tr('9:16 Portrait · 1080p'), 1, False),
+            (tr('4K UHD · 60 fps'), 4, False),
+            (tr('1:1 Square · 1080'), 5, False),
         ):
             tbtn = QPushButton('+ ' + label)
             tbtn.setObjectName('pmTemplateBtn')
-            tbtn.clicked.connect(lambda _=False, idx=preset_idx: self._prompt_new_project(idx))
+            tbtn.clicked.connect(lambda _=False, idx=preset_idx, am=is_auto: self._prompt_new_project(idx, auto_match=am))
             sl.addWidget(tbtn)
 
         sl.addStretch()
@@ -701,7 +870,7 @@ class ProjectManagerDialog(QDialog):
         empty_btns.setAlignment(Qt.AlignmentFlag.AlignCenter)
         e_new = QPushButton(tr('+ New Project'))
         e_new.setObjectName('pmPrimaryBtn')
-        e_new.clicked.connect(lambda: self._prompt_new_project(0))
+        e_new.clicked.connect(lambda: self._prompt_new_project(0, auto_match=True))
         e_open = QPushButton(tr('Open .lumen…'))
         e_open.setObjectName('pmSecondaryBtn')
         e_open.clicked.connect(self._browse_external_project)
@@ -922,13 +1091,13 @@ class ProjectManagerDialog(QDialog):
         if self._on_browse_open():
             self.accept()
 
-    def _prompt_new_project(self, preset_index: int = 0):
+    def _prompt_new_project(self, preset_index: int = 0, *, auto_match: bool = True):
         default_name = tr('Project {n}', n=len(self._entries) + 1)
-        dlg = _NewProjectDialog(default_name, preset_index=preset_index, parent=self)
+        dlg = _NewProjectDialog(default_name, preset_index=preset_index, auto_match=auto_match, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        name, w, h, fn, fd = dlg.values()
-        if self._on_create_project(name, w, h, fn, fd):
+        name, w, h, fn, fd, is_auto = dlg.values()
+        if self._on_create_project(name, w, h, fn, fd, is_auto):
             self.accept()
 
     def _toggle_star(self, path: str):
@@ -1072,7 +1241,15 @@ class ProjectManagerMixin:
                 thumb = self.video.proxy_image
         store.record_project(path, self.project, mark_opened=mark_opened, thumbnail_image=thumb)
 
-    def create_managed_project(self, name: str, width: int, height: int, fps_num: int, fps_den: int) -> bool:
+    def create_managed_project(
+        self,
+        name: str,
+        width: int,
+        height: int,
+        fps_num: int,
+        fps_den: int,
+        auto_match_first_clip: bool = False,
+    ) -> bool:
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.'))
             return False
@@ -1087,12 +1264,13 @@ class ProjectManagerMixin:
                 fps_num=fps_num,
                 fps_den=fps_den,
                 caption_font_family=_default_caption_font_family(),
+                auto_match_first_clip=bool(auto_match_first_clip),
             )
         except Exception as exc:
             QMessageBox.warning(self, tr('Could not create project'), tr_error(exc))
             return False
         ok = self.open_project_path(entry.path, confirm_discard=False)
-        if ok and height > width and hasattr(self, 'apply_layout_mode'):
+        if ok and not auto_match_first_clip and height > width and hasattr(self, 'apply_layout_mode'):
             self.apply_layout_mode('portrait', persist=False)
         return ok
 

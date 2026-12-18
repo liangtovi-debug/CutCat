@@ -512,13 +512,18 @@ def _deform_face_roi(
     cv2 = _get_cv2()
     patch = img[y0:y1, x0:x1]
     if cv2 is not None:
-        dx_full = cv2.resize(dx, (rw, rh), interpolation=cv2.INTER_LINEAR)
-        dy_full = cv2.resize(dy, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        dx_full = cv2.resize(dx, (rw, rh), interpolation=cv2.INTER_CUBIC)
+        dy_full = cv2.resize(dy, (rw, rh), interpolation=cv2.INTER_CUBIC)
         base_x = np.arange(rw, dtype=np.float32)[None, :]
         base_y = np.arange(rh, dtype=np.float32)[:, None]
         map_x = np.clip(base_x + dx_full, 0.0, float(rw - 1))
         map_y = np.clip(base_y + dy_full, 0.0, float(rh - 1))
-        warped = cv2.remap(patch, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT101)
+        # Catmull-Rom / bicubic 4x4 resampling keeps eyelashes, eyes & jawline crisp
+        warped = np.clip(
+            cv2.remap(patch, map_x, map_y, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT101),
+            0.0,
+            1.0,
+        )
     else:
         dx_full = np.asarray(Image.fromarray(dx, mode='F').resize((rw, rh), Image.Resampling.BILINEAR), dtype=np.float32)
         dy_full = np.asarray(Image.fromarray(dy, mode='F').resize((rw, rh), Image.Resampling.BILINEAR), dtype=np.float32)
@@ -779,26 +784,31 @@ def apply_beauty_rgb(
         ep_dn = np.float32(1.0) / (np.float32(1.0) + (diff_dn / sig_dn) ** 2)
         out = out + (dn_blur - out) * (ep_dn * dn * np.float32(0.75))[..., None]
 
-    # 5. Wink Skin Pass: Bilateral + Normalized Skin Blur (Protected Feature Holes!) + LAB Even Tone
+    # 5. Wink v3.1 Skin Pass: 2-Scale Bilateral Pyramid + Normalized Skin Blur + Dual-Frequency Blend
     pre_skin = out.copy() if (s_smooth > 1e-5 or s_clarity > 1e-5) else None
     smooth_eff = min(1.0, s_smooth + s_dark_c * 0.22)
     smoothed_skin_mask = np.zeros((h, w), dtype=np.float32)
     cv2 = _get_cv2()
     if smooth_eff > 1e-5:
         sm = np.float32(smooth_eff)
-        # Step 5a: Fast bounded OpenCV C++ bilateral filter (<=384px, fixed d=7 -> ~2 ms!)
+        # Step 5a: 2-level multi-scale OpenCV C++ bilateral pyramid (fine pores + wide patches)
         if cv2 is not None:
-            b_scale = min(1.0, 384.0 / max(h, w))
+            b_scale = min(1.0, 448.0 / max(h, w))
             u8_cur = np.clip(out * np.float32(255.0), 0.0, 255.0).astype(np.uint8)
             small_u8 = (
                 cv2.resize(u8_cur, (max(8, int(round(w * b_scale))), max(8, int(round(h * b_scale)))),
                            interpolation=cv2.INTER_AREA)
                 if b_scale < 1.0 else u8_cur
             )
-            bilat_u8 = cv2.bilateralFilter(small_u8, 7, 26.0 + 36.0 * smooth_eff, 8.0 + 10.0 * smooth_eff)
+            bilat_fine = cv2.bilateralFilter(small_u8, 5, 20.0 + 26.0 * smooth_eff, 6.0 + 7.0 * smooth_eff)
+            bilat_wide = cv2.bilateralFilter(bilat_fine, 9, 30.0 + 38.0 * smooth_eff, 10.0 + 12.0 * smooth_eff)
             if b_scale < 1.0:
-                bilat_u8 = cv2.resize(bilat_u8, (w, h), interpolation=cv2.INTER_LINEAR)
-            bilat_f = bilat_u8.astype(np.float32) * np.float32(1.0 / 255.0)
+                bilat_fine = cv2.resize(bilat_fine, (w, h), interpolation=cv2.INTER_LINEAR)
+                bilat_wide = cv2.resize(bilat_wide, (w, h), interpolation=cv2.INTER_LINEAR)
+            bilat_f = (
+                bilat_fine.astype(np.float32) * np.float32(0.42 / 255.0)
+                + bilat_wide.astype(np.float32) * np.float32(0.58 / 255.0)
+            )
         else:
             bilat_f = None
 
@@ -812,12 +822,24 @@ def apply_beauty_rgb(
         den_m = np.maximum(_blur_gray(protected_skin, r_med, downscale=ds_mid), np.float32(1e-3))[..., None]
         blur_m = np.clip(_blur_rgb(weighted_in, r_med, downscale=ds_mid) / den_m, 0.0, 1.0)
         norm_skin = blur_f * np.float32(0.42) + blur_m * np.float32(0.58)
-        smooth_target = (bilat_f * np.float32(0.50) + norm_skin * np.float32(0.50)) if bilat_f is not None else norm_skin
+        smooth_target = (bilat_f * np.float32(0.55) + norm_skin * np.float32(0.45)) if bilat_f is not None else norm_skin
 
+        # Luminance-adaptive edge-preserving dual-frequency blend (avoids muddy shadows & waxy skin)
         diff_l1 = np.mean(np.abs(out - smooth_target), axis=-1)
         range_sigma = np.float32(0.11 + 0.16 * smooth_eff)
         ep = np.float32(1.0) / (np.float32(1.0) + (diff_l1 / range_sigma) ** 2)
-        w_sm = protected_skin * ep * (np.float32(0.95) * sm)
+        # Dual-Light inspired scalar tonal modulation (strongest in skin midtones, gentle in deep shadows)
+        r_ch, g_ch, b_ch = smooth_target[..., 0], smooth_target[..., 1], smooth_target[..., 2]
+        dl_scalar = np.clip(
+            np.maximum.reduce([
+                r_ch * np.float32(0.95) * (np.float32(1.0) - b_ch * np.float32(0.35)),
+                g_ch * np.float32(0.92),
+                np.float32(0.55) + midtone_mask * np.float32(0.45),
+            ]),
+            0.55,
+            1.0,
+        )
+        w_sm = protected_skin * ep * dl_scalar * (np.float32(0.95) * sm)
         smoothed_skin_mask = w_sm
         out = out + (smooth_target - out) * w_sm[..., None]
 
@@ -857,7 +879,7 @@ def apply_beauty_rgb(
         o_roi[..., 1] = np.clip(o_roi[..., 1] + lift * np.float32(1.02), 0.0, 1.0)
         o_roi[..., 2] = np.clip(o_roi[..., 2] + lift * np.float32(0.94), 0.0, 1.0)
 
-    # Step 5d: LAB L-Channel Local Luminance Compression (Even Tone — Wink/Codex method!)
+    # Step 5d: LAB L-Channel Local Luminance Compression + Oil-Shine Suppression (Even Tone)
     if s_even > 1e-5:
         et = np.float32(s_even)
         w_et = protected_skin * et
@@ -868,6 +890,11 @@ def apply_beauty_rgb(
             local_l = _blur_gray(lab[..., 0], max(1.0, rad / 3.0), downscale=ds_mid)
             target_l = _blur_gray(lab[..., 0], rad, downscale=ds_low)
             even_l = local_l + (target_l - local_l) * np.float32(0.45 * s_even)
+            # Soft-luma-gated oil-shine suppression on harsh T-zone/forehead specular hotspots
+            l_norm = lab[..., 0] * np.float32(1.0 / 255.0)
+            shine_excess = np.maximum(lab[..., 0] - target_l - np.float32(14.0), np.float32(0.0))
+            shine_gate = np.clip((l_norm - np.float32(0.62)) * np.float32(3.5), 0.0, 1.0) * (l_norm / (l_norm + np.float32(0.10)))
+            even_l = even_l - shine_excess * shine_gate * np.float32(0.45 * s_even)
             lab[..., 0] = lab[..., 0] * (np.float32(1.0) - w_et) + even_l * w_et
             # Gently neutralize yellow excess in LAB b-channel (>128 is warm/yellow)
             yellow_b = np.maximum(lab[..., 2] - np.float32(134.0), np.float32(0.0))
@@ -991,9 +1018,19 @@ def apply_beauty_rgb(
             be = np.float32(s_bright_eyes)
             eye_brow = np.clip(masks['eyes'] * np.float32(1.0) + masks['brows'] * np.float32(0.45), 0.0, 1.0)
             out = np.clip(out + high_pass * (be * np.float32(1.55) * eye_brow)[..., None], 0.0, 1.0)
-            # Subtle luminous iris lift & specular catchlight boost strictly inside detected eyes!
-            iris_lift = masks['eyes'] * be * luma_guard
-            out = np.clip(out + (out * np.float32(0.14) + np.float32(0.035)) * iris_lift[..., None], 0.0, 1.0)
+            # Contrast-preserving dual quadratic tone curve strictly inside detected eyes:
+            # deepens dark lashes/pupils (never milky gray) while lifting bright iris & catchlights!
+            eye_luma = (
+                np.float32(0.299) * out[..., 0]
+                + np.float32(0.587) * out[..., 1]
+                + np.float32(0.114) * out[..., 2]
+            )
+            bright_curve = np.clip(out * (np.float32(1.34) - np.float32(0.34) * out), 0.0, 1.0)
+            dark_curve = np.clip(out * (np.float32(0.72) + np.float32(0.28) * out), 0.0, 1.0)
+            bright_mix = np.clip((eye_luma - np.float32(0.18)) * np.float32(4.2), 0.0, 1.0)[..., None]
+            eye_toned = dark_curve * (np.float32(1.0) - bright_mix) + bright_curve * bright_mix
+            eye_w = (masks['eyes'] * be * np.float32(0.78))[..., None]
+            out = np.clip(out + (eye_toned - out) * eye_w, 0.0, 1.0)
 
     # 14. Pearlescent Water-Gloss Skin Radiance (glow)
     if s_glow > 1e-5:

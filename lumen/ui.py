@@ -2022,6 +2022,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def _build_ui(self):
         self.audio = QAudioOutput(self); self.audio.setVolume(.8)
         self.video = VideoViewer(); self.video.setMinimumSize(280, 64)
+        from .ui_canvas_items import CanvasItemsController
+        self.canvas_items = CanvasItemsController(self)
+        self.video.set_canvas_items_controller(self.canvas_items)
         self.video.frameChanged.connect(self._sync_secondary_monitor_frame)
         self.replace_preview_player()
         root = QWidget(); self.setCentralWidget(root); outer = QVBoxLayout(root); outer.setContentsMargins(6, 3, 6, 3); outer.setSpacing(2)
@@ -2050,10 +2053,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         for label, dims in (
             ('16:9 · 720p', '1280x720'),
             ('16:9 · 1080p', '1920x1080'),
+            ('16:9 · 2K', '2560x1440'),
+            ('16:9 · 4K', '3840x2160'),
             ('9:16 · 1080p', '1080x1920'),
+            ('9:16 · 4K', '2160x3840'),
             ('1:1 · 1080', '1080x1080'),
+            ('4:3 · 1080p', '1440x1080'),
+            ('3:4 · 1080p', '1080x1440'),
+            ('21:9 · 1080p', '2520x1080'),
+            ('2.39:1 · 1080p', '2580x1080'),
         ):
             self.canvas_preset_choice.addItem(label, dims)
+        self.canvas_preset_choice.addItem(tr('Custom ratio / FPS…'), '__custom__')
         self.canvas_preset_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.canvas_preset_choice.setFixedWidth(114)
         self.canvas_preset_choice.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
@@ -2194,6 +2205,39 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.canvas_gizmo_button.setChecked(False)
         self.canvas_gizmo_button.setToolTip(tr('On-canvas transform box: drag to move, corner-scale, or rotate the selected clip. Double-click to reset; hold Alt to bypass snapping.'))
         playback.addWidget(self.canvas_gizmo_button)
+        self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=24)
+        self.monitor_zoom_out_btn.setObjectName('monitorZoomOut')
+        self.monitor_zoom_out_btn.setToolTip(tr('Zoom out preview monitor (mouse wheel also zooms)'))
+        self.monitor_zoom_choice = QComboBox()
+        self.monitor_zoom_choice.setObjectName('monitorZoomChoice')
+        self.monitor_zoom_choice.setProperty('fixedHeaderCombo', True)
+        self.monitor_zoom_choice.setProperty('compactMediaControl', True)
+        self.monitor_zoom_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.monitor_zoom_choice.setMinimumContentsLength(5)
+        self.monitor_zoom_choice.setFixedWidth(84)
+        self.monitor_zoom_choice.setAccessibleName(tr('Preview zoom'))
+        self.monitor_zoom_choice.setToolTip(tr('Zoom preview monitor to inspect color grading, beauty skin details, stickers, and subtitles.'))
+        for zlabel, zval in (
+            (tr('Fit'), 'fit'),
+            ('50%', 0.5),
+            ('75%', 0.75),
+            ('100%', 1.0),
+            ('150%', 1.5),
+            ('200%', 2.0),
+            ('300%', 3.0),
+            ('400%', 4.0),
+            ('600%', 6.0),
+            (tr('1:1 px'), '1:1'),
+        ):
+            self.monitor_zoom_choice.addItem(zlabel, zval)
+        self.monitor_zoom_choice.currentIndexChanged.connect(self._on_monitor_zoom_choice)
+        self.monitor_zoom_in_btn = self._icon_button(tr('Zoom in monitor'), 'icon-zoom-in.svg', lambda: self.video.step_view_zoom(1), width=24)
+        self.monitor_zoom_in_btn.setObjectName('monitorZoomIn')
+        self.monitor_zoom_in_btn.setToolTip(tr('Zoom in preview monitor (drag to pan when zoomed)'))
+        self.video.zoomChanged.connect(self._sync_monitor_zoom_choice)
+        playback.addWidget(self.monitor_zoom_out_btn)
+        playback.addWidget(self.monitor_zoom_choice)
+        playback.addWidget(self.monitor_zoom_in_btn)
         transport_row.addLayout(playback)
         transport_row.addStretch()
         ref_panel = self.build_reference_controls()
@@ -2313,6 +2357,38 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.statusBar().addPermanentWidget(progress_widget)
         self.statusBar().showMessage(tr('Start here: import → add to track → select clip → cut or color → build preview → export'))
 
+    def _on_monitor_zoom_choice(self, *_):
+        val = self.monitor_zoom_choice.currentData()
+        if val is None:
+            return
+        self.video.set_view_zoom(val)
+
+    def _sync_monitor_zoom_choice(self, mode: str, factor: float):
+        combo = getattr(self, 'monitor_zoom_choice', None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        try:
+            for idx in range(combo.count() - 1, -1, -1):
+                if combo.itemData(idx) == '__custom_zoom__':
+                    combo.removeItem(idx)
+            if mode == 'fit':
+                combo.setCurrentIndex(0)
+            else:
+                matched = -1
+                for i in range(combo.count()):
+                    data = combo.itemData(i)
+                    if isinstance(data, (int, float)) and abs(float(data) - factor) < 0.03:
+                        matched = i
+                        break
+                if matched >= 0:
+                    combo.setCurrentIndex(matched)
+                else:
+                    combo.insertItem(1, f'{int(round(factor * 100))}%', '__custom_zoom__')
+                    combo.setCurrentIndex(1)
+        finally:
+            combo.blockSignals(False)
+
     def _step_timeline_zoom(self, delta: int):
         target = max(self.zoom_slider.minimum(), min(self.zoom_slider.maximum(), self.zoom_slider.value() + int(delta)))
         self.zoom_slider.setValue(target)
@@ -2322,9 +2398,29 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return ()
         return self.editor.preview_media_run(ids, track, start)
 
+    def _notify_auto_matched_format(self, was_auto: bool, prev_spec: tuple[int, int, int, int]) -> None:
+        if not was_auto or self.project.auto_match_first_clip:
+            return
+        cur_spec = (self.project.width, self.project.height, self.project.fps_num, self.project.fps_den)
+        if cur_spec != prev_spec or was_auto:
+            from .project_specs import format_fps_short, infer_aspect_label
+            aspect = infer_aspect_label(self.project.width, self.project.height)
+            fps_s = format_fps_short(self.project.fps_num, self.project.fps_den)
+            if self.project.height > self.project.width and getattr(self, '_layout_mode', 'standard') == 'standard':
+                self.apply_layout_mode('portrait', persist=False)
+            elif self.project.width >= self.project.height and getattr(self, '_layout_mode', 'standard') == 'portrait':
+                self.apply_layout_mode('standard', persist=False)
+            self.statusBar().showMessage(
+                tr('Project format auto-matched to first clip: {aspect} · {w}×{h} · {fps} fps',
+                   aspect=aspect, w=self.project.width, h=self.project.height, fps=fps_s),
+                8000,
+            )
+
     def _drop_media_on_timeline(self, ids: tuple[str, ...], track: int, start: int) -> bool:
         if self.closing or not self._preview_tab_is_current():
             return False
+        was_auto = bool(getattr(self.project, 'auto_match_first_clip', False))
+        prev_spec = (self.project.width, self.project.height, self.project.fps_num, self.project.fps_den)
         # A drag is exact placement, not the separate append/insert action.
         try:
             clips = self.editor.add_media_run(ids, track, start)
@@ -2332,17 +2428,73 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.statusBar().showMessage(tr(str(exc)), 8000)
             return False
         self.changed()
+        self._notify_auto_matched_format(was_auto, prev_spec)
         self.select_clip(clips[0].id)
         if len(clips) > 1:
             self._apply_marquee_selection([c.id for c in clips])
         return True
 
+    def _sync_canvas_preset_combo(self):
+        from .project_specs import infer_aspect_label, infer_resolution_key
+        combo = self.canvas_preset_choice
+        combo.blockSignals(True)
+        try:
+            # Remove any previous dynamic custom entry
+            for idx in range(combo.count() - 1, -1, -1):
+                if combo.itemData(idx) == '__current_custom__':
+                    combo.removeItem(idx)
+            key = f'{self.project.width}x{self.project.height}'
+            preset_idx = combo.findData(key)
+            if preset_idx >= 0:
+                combo.setCurrentIndex(preset_idx)
+            else:
+                aspect = infer_aspect_label(self.project.width, self.project.height)
+                res_k = infer_resolution_key(self.project.width, self.project.height)
+                label = f'{aspect} · {self.project.width}×{self.project.height}' if len(f'{self.project.width}×{self.project.height}') <= 9 else f'{aspect} · {res_k.upper()}'
+                insert_at = max(0, combo.count() - 1)
+                combo.insertItem(insert_at, label, '__current_custom__')
+                combo.setCurrentIndex(insert_at)
+        finally:
+            combo.blockSignals(False)
+
+    def _open_custom_project_format_dialog(self):
+        from .ui_project_manager import ProjectSpecDialog
+        dlg = ProjectSpecDialog(
+            self.project.name,
+            auto_match=bool(getattr(self.project, 'auto_match_first_clip', False)) and not self.project.clips,
+            show_name=False,
+            title_text=tr('Project Format & Frame Rate'),
+            accept_text=tr('Apply Format'),
+            initial_width=self.project.width,
+            initial_height=self.project.height,
+            initial_fps_num=self.project.fps_num,
+            initial_fps_den=self.project.fps_den,
+            allow_fps_change=not bool(self.project.clips),
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            self._sync_canvas_preset_combo()
+            return
+        _name, w, h, fn, fd, is_auto = dlg.values()
+        if self.project.clips:
+            fn, fd = self.project.fps_num, self.project.fps_den
+            is_auto = False
+        self.edit(lambda: self.editor.set_project_format(w, h, fn, fd, auto_match_first_clip=is_auto))
+        if not is_auto:
+            if h > w and getattr(self, '_layout_mode', 'standard') == 'standard':
+                self.apply_layout_mode('portrait', persist=False)
+            elif w > h and getattr(self, '_layout_mode', 'standard') == 'portrait':
+                self.apply_layout_mode('standard', persist=False)
+
     def _apply_canvas_preset(self, *_):
         raw = self.canvas_preset_choice.currentData()
+        if raw == '__custom__':
+            self._open_custom_project_format_dialog()
+            return
         if not raw or 'x' not in str(raw):
             return
         w, h = (int(part) for part in str(raw).split('x', 1))
-        if (self.project.width, self.project.height) == (w, h):
+        if (self.project.width, self.project.height) == (w, h) and not self.project.auto_match_first_clip:
             return
         self.edit(lambda: self.editor.set_canvas_size(w, h))
         if h > w and getattr(self, '_layout_mode', 'standard') == 'standard':
@@ -4659,16 +4811,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.transition_selection = transition.id if transition else ""
         self.refresh_media_browser()
         self.timeline.set_project(self.project, self.selection if self.active_selection_type in ("clip", "effect") else "", self.selected_clip_ids)
-        fmt_text = f'{self.project.width} × {self.project.height}  ·  {float(self.project.fps):g} fps  ·  Rec.709 SDR'
+        fmt_prefix = (tr('Auto-match first clip') + ' · ') if getattr(self.project, 'auto_match_first_clip', False) and not self.project.clips else ''
+        fmt_text = f'{fmt_prefix}{self.project.width} × {self.project.height}  ·  {float(self.project.fps):g} fps  ·  Rec.709 SDR'
         self.format_label.setText(fmt_text)
         self.canvas_preset_choice.setToolTip(
             f'{fmt_text}\n{tr("Switch project canvas aspect ratio and resolution (Undo supported).")}'
         )
-        self.canvas_preset_choice.blockSignals(True)
-        preset_idx = self.canvas_preset_choice.findData(f'{self.project.width}x{self.project.height}')
-        if preset_idx >= 0:
-            self.canvas_preset_choice.setCurrentIndex(preset_idx)
-        self.canvas_preset_choice.blockSignals(False)
+        self._sync_canvas_preset_combo()
         self.scrub.blockSignals(True); self.scrub.setRange(0, max(0, self.project.duration_frames - 1)); self.scrub.blockSignals(False)
         self.seek_frame(self.timeline.playhead)
         self.refresh_inspector()
@@ -4977,7 +5126,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.track_choice.setFocus()
                 self.statusBar().showMessage(message, 8000)
                 return
+        was_auto = bool(getattr(self.project, 'auto_match_first_clip', False))
+        prev_spec = (self.project.width, self.project.height, self.project.fps_num, self.project.fps_den)
         c = self.edit(lambda: self.editor.add_clip(mid, int(tid)))
+        self._notify_auto_matched_format(was_auto, prev_spec)
         if c: self.select_clip(c.id)
 
     def split_selected(self):
@@ -5816,6 +5968,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.linked_av_split_dialog is not None: self.linked_av_split_dialog.check_current()
         self.refresh_split_control()
         self.scrub.blockSignals(True); self.scrub.setValue(frame); self.scrub.blockSignals(False)
+        if hasattr(self, 'video'):
+            self.video.update()
 
     def open_source_viewer(self):
         return open_source_viewer(self)
@@ -6272,10 +6426,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.')); return
         if not self.confirm_discard(): return
-        choice, ok = QInputDialog.getItem(self, tr('New project format'), tr('Timeline format'), ['1280 × 720 · 30 fps', '1920 × 1080 · 24 fps', '1920 × 1080 · 25 fps', '1920 × 1080 · 30 fps', '1080 × 1920 · 30 fps', '1920 × 1080 · 29.97 fps'], 0, False)
-        if not ok: return
-        formats = {'1280 × 720 · 30 fps': (1280,720,30,1), '1920 × 1080 · 24 fps': (1920,1080,24,1), '1920 × 1080 · 25 fps': (1920,1080,25,1), '1920 × 1080 · 30 fps': (1920,1080,30,1), '1080 × 1920 · 30 fps': (1080,1920,30,1), '1920 × 1080 · 29.97 fps': (1920,1080,30000,1001)}
-        w,h,n,d = formats[choice]
+        from .ui_project_manager import ProjectSpecDialog
+        dlg = ProjectSpecDialog(
+            tr('Untitled Project'),
+            preset_index=0,
+            auto_match=True,
+            show_name=True,
+            title_text=tr('New Project'),
+            accept_text=tr('Create'),
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        name, w, h, n, d, is_auto = dlg.values()
         invalidate_source_viewer(self, close=True)
         close_audio_analysis(self)
         close_master_gain(self)
@@ -6286,7 +6449,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.finish_recovery_session()
         self.sound_audition.stop()
         self.invalidate_preview_frame(new_source=True, clear_reference=True)
-        self.player.stop(); self.player.setSource(QUrl()); self.editor = Editor(Project(width=w,height=h,fps_num=n,fps_den=d)); self.project_path = None; self.selection = ''; self.dirty = False; self.revision += 1; self.preview_revision = -1; self.timeline.playhead = 0; self.refresh()
+        self.player.stop(); self.player.setSource(QUrl()); self.editor = Editor(Project(name=name, width=w, height=h, fps_num=n, fps_den=d, auto_match_first_clip=is_auto)); self.project_path = None; self.selection = ''; self.dirty = False; self.revision += 1; self.preview_revision = -1; self.timeline.playhead = 0; self.refresh()
+        if not is_auto and h > w and hasattr(self, 'apply_layout_mode'):
+            self.apply_layout_mode('portrait', persist=False)
+        elif not is_auto and w > h and getattr(self, '_layout_mode', 'standard') == 'portrait':
+            self.apply_layout_mode('standard', persist=False)
         self.reset_recovery_session()
         self.preview_paths.clear()
         self.scopes.clear()

@@ -566,17 +566,20 @@ def _fade_alpha_expr(first: int, stop: int, fade_in: int, fade_out: int) -> str:
 
 def _animated_caption_filters(font, layout, style, cache_dir, *,
                               first: int, stop: int, bottom_margin: int,
-                              project_height: int, anim_frames: int) -> list[str]:
+                              project_height: int, anim_frames: int,
+                              base_x: str = '(w-text_w)/2',
+                              base_y: str | None = None) -> list[str]:
     span = stop - first
     anim = getattr(style, 'animation', 'none') or 'none'
     base_textfile = _write_caption_textfile(cache_dir, layout.text)
+    y_default = f'h-text_h-{bottom_margin}' if base_y is None else base_y
     if anim == 'none' or span <= 1:
         return [_drawtext_stage(
             font, base_textfile,
             font_size=style.font_size, color=style.color,
             outline_width=style.outline_width, outline_color=style.outline_color,
             line_spacing=layout.line_spacing,
-            x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+            x_expr=base_x, y_expr=y_default,
             first=first, stop=stop,
         )]
 
@@ -590,7 +593,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
             font_size=style.font_size, color=style.color,
             outline_width=style.outline_width, outline_color=style.outline_color,
             line_spacing=layout.line_spacing,
-            x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+            x_expr=base_x, y_expr=y_default,
             first=first, stop=stop,
             alpha_expr=_fade_alpha_expr(first, stop, fi, fo_sym),
         )]
@@ -598,13 +601,13 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
     if anim in ('slide_up', 'slide_down'):
         travel = max(16, min(project_height // 4, round(style.font_size * 0.85)))
         sign = '+' if anim == 'slide_up' else '-'
-        y_expr = f"'h-text_h-{bottom_margin}{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
+        y_expr = f"'{y_default}{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
         return [_drawtext_stage(
             font, base_textfile,
             font_size=style.font_size, color=style.color,
             outline_width=style.outline_width, outline_color=style.outline_color,
             line_spacing=layout.line_spacing,
-            x_expr='(w-text_w)/2', y_expr=y_expr,
+            x_expr=base_x, y_expr=y_expr,
             first=first, stop=stop,
             alpha_expr=_fade_alpha_expr(first, stop, fi, fo),
         )]
@@ -612,13 +615,13 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
     if anim in ('slide_left', 'slide_right'):
         travel = max(24, min(project_height // 2, round(style.font_size * 2.2)))
         sign = '+' if anim == 'slide_left' else '-'
-        x_expr = f"'(w-text_w)/2{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
+        x_expr = f"'{base_x}{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
         return [_drawtext_stage(
             font, base_textfile,
             font_size=style.font_size, color=style.color,
             outline_width=style.outline_width, outline_color=style.outline_color,
             line_spacing=layout.line_spacing,
-            x_expr=x_expr, y_expr=f'h-text_h-{bottom_margin}',
+            x_expr=x_expr, y_expr=y_default,
             first=first, stop=stop,
             alpha_expr=_fade_alpha_expr(first, stop, fi, fo),
         )]
@@ -632,7 +635,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 font_size=style.font_size, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                x_expr=base_x, y_expr=y_default,
                 first=first, stop=stop,
                 alpha_expr=_fade_alpha_expr(first, stop, 1, 1),
             )]
@@ -651,12 +654,13 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 continue
             dy = round((sz - style.font_size) / 2)
             y_pos = max(0, bottom_margin - dy)
+            y_stage = f'h-text_h-{y_pos}' if base_y is None else base_y
             result.append(_drawtext_stage(
                 font, base_textfile,
                 font_size=sz, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{y_pos}',
+                x_expr=base_x, y_expr=y_stage,
                 first=a, stop=b, alpha_expr=alpha,
             ))
         if t3 < stop:
@@ -667,7 +671,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 font_size=style.font_size, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                x_expr=base_x, y_expr=y_default,
                 first=t3, stop=stop, alpha_expr=tail_alpha,
             ))
         return result
@@ -675,7 +679,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
     if anim == 'glitch_in':
         # Kinetic horizontal jitter + flicker during entrance frames, settling cleanly at center.
         jitter = max(8, min(42, round(style.font_size * 0.45)))
-        x_expr = f"'(w-text_w)/2+if(lt(n-{first},{fi}),{jitter}*sin((n-{first}+1)*9.5)*(1-(n-{first})/{fi}),0)'"
+        x_expr = f"'{base_x}+if(lt(n-{first},{fi}),{jitter}*sin((n-{first}+1)*9.5)*(1-(n-{first})/{fi}),0)'"
         alpha_expr = (
             f'if(lt(n-{first},{fi}),if(eq(mod(n-{first},2),0),0.35,0.95),'
             f'if(gt(n,{stop}-1-{fo}),({stop}-n)/{fo},1))'
@@ -685,7 +689,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
             font_size=style.font_size, color=style.color,
             outline_width=style.outline_width, outline_color=style.outline_color,
             line_spacing=layout.line_spacing,
-            x_expr=x_expr, y_expr=f'h-text_h-{bottom_margin}',
+            x_expr=x_expr, y_expr=y_default,
             first=first, stop=stop,
             alpha_expr=alpha_expr,
         )]
@@ -699,7 +703,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 font_size=style.font_size, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                x_expr=base_x, y_expr=y_default,
                 first=first, stop=stop,
                 alpha_expr=_fade_alpha_expr(first, stop, 1, 1),
             )]
@@ -718,12 +722,13 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 continue
             dy = round((sz - style.font_size) / 2)
             y_pos = max(0, bottom_margin - dy)
+            y_stage = f'h-text_h-{y_pos}' if base_y is None else base_y
             result.append(_drawtext_stage(
                 font, base_textfile,
                 font_size=sz, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{y_pos}',
+                x_expr=base_x, y_expr=y_stage,
                 first=a, stop=b, alpha_expr=alpha,
             ))
         if t3 < stop:
@@ -734,7 +739,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 font_size=style.font_size, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                x_expr=base_x, y_expr=y_default,
                 first=t3, stop=stop, alpha_expr=tail_alpha,
             ))
         return result
@@ -749,7 +754,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 font_size=style.font_size, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                x_expr=base_x, y_expr=y_default,
                 first=first, stop=stop,
             )]
         reveal_span = max(2, min(span - 1, max(anim_frames, round(span * 0.65))))
@@ -781,7 +786,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
                 font_size=style.font_size, color=style.color,
                 outline_width=style.outline_width, outline_color=style.outline_color,
                 line_spacing=layout.line_spacing,
-                x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+                x_expr=base_x, y_expr=y_default,
                 first=seg_start, stop=seg_end, alpha_expr=tail_alpha,
             ))
         return result
@@ -791,7 +796,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
         font_size=style.font_size, color=style.color,
         outline_width=style.outline_width, outline_color=style.outline_color,
         line_spacing=layout.line_spacing,
-        x_expr='(w-text_w)/2', y_expr=f'h-text_h-{bottom_margin}',
+        x_expr=base_x, y_expr=y_default,
         first=first, stop=stop,
     )]
 
@@ -811,19 +816,46 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
     # Leave room for stroke at every output edge, including a requested zero margin.
     horizontal_margin = max(horizontal_margin, style.outline_width + 1)
     bottom_margin = max(style.margin_bottom, style.outline_width + 1)
+    v_pad = style.outline_width + 1
     available_width = project.width - 2 * horizontal_margin
-    available_height = project.height - bottom_margin - style.outline_width - 1
+    default_available_height = project.height - bottom_margin - v_pad
+    custom_available_height = project.height - 2 * v_pad
+    style_offset_x = int(getattr(style, 'offset_x', 0) or 0)
     filters = []
     for caption in sorted(project.captions, key=lambda c: (c.start, c.id)):
         if check is not None: check()
+        has_custom_y = getattr(caption, 'pos_y', None) is not None
+        avail_h = custom_available_height if has_custom_y else default_available_height
         try:
             layout = layout_caption(caption.text, font, style.font_size,
-                                    available_width, available_height,
+                                    available_width, avail_h,
                                     outline_width=style.outline_width, max_lines=style.max_lines,
                                     **({'check': check} if check is not None else {}))
         except CaptionLayoutError as exc:
             raise CaptionRenderError(f'Caption {caption.id} cannot fit safely: {exc}') from exc
         if check is not None: check()
+        pos_x = getattr(caption, 'pos_x', None)
+        pos_y = getattr(caption, 'pos_y', None)
+        if pos_x is not None:
+            cx_px = round(float(pos_x) * project.width)
+            base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},{cx_px}-text_w/2))'"
+        elif style_offset_x != 0:
+            sign_ox = f'+{style_offset_x}' if style_offset_x > 0 else str(style_offset_x)
+            base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},(w-text_w)/2{sign_ox}))'"
+        else:
+            base_x = '(w-text_w)/2'
+        if pos_y is not None:
+            cy_px = round(float(pos_y) * project.height)
+            base_y = f"'max({v_pad},min(h-text_h-{v_pad},{cy_px}-text_h/2))'"
+        else:
+            base_y = None
+        # Strip outer quotes when _animated_caption_filters embeds base_x/base_y into an animated expression.
+        raw_base_x = base_x[1:-1] if base_x.startswith("'") and base_x.endswith("'") else base_x
+        raw_base_y = (base_y[1:-1] if (base_y and base_y.startswith("'") and base_y.endswith("'")) else base_y)
+        # Keep exact quoting for static/fade expressions while passing unquoted inner expressions for slide/glitch.
+        anim = getattr(style, 'animation', 'none') or 'none'
+        eff_base_x = raw_base_x if anim in ('slide_left', 'slide_right', 'glitch_in') else base_x
+        eff_base_y = raw_base_y if anim in ('slide_up', 'slide_down') else base_y
         # The first output-frame start at/after each source endpoint
         # keeps the cue half-open, including fractional delivery ratios.
         first = math.ceil((caption.start - frame_offset) * rate_ratio)
@@ -832,5 +864,6 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
             font, layout, style, cache_dir,
             first=first, stop=stop, bottom_margin=bottom_margin,
             project_height=project.height, anim_frames=anim_frames,
+            base_x=eff_base_x, base_y=eff_base_y,
         ))
     return filters

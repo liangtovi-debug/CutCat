@@ -440,6 +440,8 @@ class CaptionPanelMixin:
         self.caption_font.textChanged.connect(self._update_caption_style_preview)
         self.caption_size.valueChanged.connect(self._update_caption_style_preview)
         self.caption_margin = QSpinBox(); self.caption_margin.setRange(0, 16384)
+        self.caption_offset_x = QSpinBox(); self.caption_offset_x.setRange(-16384, 16384); self.caption_offset_x.setSuffix(' px')
+        self.caption_offset_x.setToolTip(tr('Horizontal offset from canvas center in project pixels (or drag captions directly on the monitor).'))
         self.caption_safe_margin = QSpinBox(); self.caption_safe_margin.setRange(0, 20); self.caption_safe_margin.setValue(5); self.caption_safe_margin.setSuffix(' %')
         self.caption_max_lines = QSpinBox(); self.caption_max_lines.setRange(1, 20); self.caption_max_lines.setValue(6)
         self.caption_animation = QComboBox()
@@ -485,6 +487,19 @@ class CaptionPanelMixin:
         sf.addRow(tr('Animation duration'), self.caption_animation_frames)
         sf.addRow(tr('Font folder'), font_row)
         sf.addRow(tr('Font family'), self.caption_font); sf.addRow(tr('Size · output pixels'), self.caption_size); sf.addRow(tr('Bottom margin'), self.caption_margin)
+        sf.addRow(tr('Horizontal offset'), self.caption_offset_x)
+        pos_row = QHBoxLayout(); pos_row.setSpacing(6)
+        self.caption_pos_label = QLabel(tr('Drag captions directly on the preview monitor to reposition'))
+        self.caption_pos_label.setStyleSheet('color: #a8a2cc; font-size: 8.2pt;')
+        self.caption_pos_label.setWordWrap(True)
+        self.caption_reset_pos_btn = self._button(tr('Reset pos'), self.reset_selected_caption_position)
+        self.caption_reset_pos_btn.setToolTip(tr('Reset selected caption back to global style position'))
+        self.caption_apply_pos_all_btn = self._button(tr('Apply to all'), self.apply_selected_caption_position_to_all)
+        self.caption_apply_pos_all_btn.setToolTip(tr('Apply the dragged caption position to all captions'))
+        pos_row.addWidget(self.caption_reset_pos_btn)
+        pos_row.addWidget(self.caption_apply_pos_all_btn)
+        sf.addRow(self.caption_pos_label)
+        sf.addRow(tr('Monitor position'), pos_row)
         sf.addRow(tr('Safe horizontal margin'), self.caption_safe_margin)
         sf.addRow(tr('Maximum lines'), self.caption_max_lines)
         self.caption_wrap_note = _WrappedCaptionNote(tr('Wrapping affects preview/export only. Original caption/SRT text stays unchanged. Text that cannot fit requires smaller type or shorter cues.'))
@@ -619,6 +634,8 @@ class CaptionPanelMixin:
         self.caption_outline_width.setValue(style.outline_width)
         self.caption_font_directory.setText(style.font_directory)
         self.caption_font.setText(style.font_family); self.caption_size.setValue(style.font_size); self.caption_margin.setValue(style.margin_bottom)
+        if hasattr(self, 'caption_offset_x'):
+            self.caption_offset_x.setValue(int(getattr(style, 'offset_x', 0) or 0))
         self.caption_safe_margin.setValue(style.safe_margin_percent); self.caption_max_lines.setValue(style.max_lines)
         anim_idx = self.caption_animation.findData(getattr(style, 'animation', 'none'))
         self.caption_animation.blockSignals(True)
@@ -766,6 +783,9 @@ class CaptionPanelMixin:
             if previous_cue is not None or (previous_editor is not None and previous_editor is not self.editor):
                 self.caption_start.setValue(0); self.caption_duration.setValue(60)
                 self.caption_text.clear(); self.caption_language.setText('und')
+            self._sync_caption_position_controls(None)
+            if hasattr(self, 'video'):
+                self.video.update()
             return
         # Keep the live widgets (especially the document, cursor and selection)
         # when a refresh leaves this cue's committed values unchanged.
@@ -778,6 +798,39 @@ class CaptionPanelMixin:
         self.timeline.caption_selection = caption.id; self.timeline.update()
         self.update_playback_controls()
         self._update_caption_style_preview()
+        self._sync_caption_position_controls(caption)
+        if hasattr(self, 'video'):
+            self.video.update()
+
+    def _sync_caption_position_controls(self, caption=None):
+        if not hasattr(self, 'caption_pos_label'):
+            return
+        cap = caption if caption is not None else self.selected_caption()
+        has_custom = bool(cap is not None and (cap.pos_x is not None or cap.pos_y is not None))
+        if has_custom:
+            px = int(round((cap.pos_x if cap.pos_x is not None else 0.5) * 100))
+            py = int(round((cap.pos_y if cap.pos_y is not None else 0.85) * 100))
+            self.caption_pos_label.setText(tr('Custom monitor position: X {x}% · Y {y}%', x=px, y=py))
+        else:
+            self.caption_pos_label.setText(tr('Drag captions directly on the preview monitor to reposition'))
+        self.caption_reset_pos_btn.setEnabled(has_custom)
+        self.caption_apply_pos_all_btn.setEnabled(has_custom)
+
+    def reset_selected_caption_position(self):
+        cap = self.selected_caption()
+        if cap is None:
+            return
+        if cap.pos_x is not None or cap.pos_y is not None:
+            self.edit(lambda: self.editor.update_caption(cap.id, pos_x=None, pos_y=None))
+
+    def apply_selected_caption_position_to_all(self):
+        cap = self.selected_caption()
+        if cap is None or (cap.pos_x is None and cap.pos_y is None):
+            return
+        pw, ph = self.project.width, self.project.height
+        new_ox = int(round(((cap.pos_x if cap.pos_x is not None else 0.5) - 0.5) * pw))
+        new_mb = max(0, min(ph - 10, int(round((1.0 - (cap.pos_y if cap.pos_y is not None else 0.85)) * ph - self.project.caption_style.font_size * 0.6))))
+        self.edit(lambda: self.editor.apply_caption_position_to_all(new_ox, new_mb))
 
     def select_caption(self, cid):
         self.side_tabs.setCurrentIndex(1)
@@ -852,7 +905,9 @@ class CaptionPanelMixin:
             font_family=self.caption_font.text().strip(), font_size=self.caption_size.value(),
             color=self._caption_color_value, outline_color=self._caption_outline_color_value,
             outline_width=self.caption_outline_width.value(),
-            margin_bottom=self.caption_margin.value(), font_directory=self.caption_font_directory.text().strip(),
+            margin_bottom=self.caption_margin.value(),
+            offset_x=self.caption_offset_x.value() if hasattr(self, 'caption_offset_x') else 0,
+            font_directory=self.caption_font_directory.text().strip(),
             safe_margin_percent=self.caption_safe_margin.value(), max_lines=self.caption_max_lines.value(),
             animation=self.caption_animation.currentData() or 'none',
             animation_frames=self.caption_animation_frames.value()))

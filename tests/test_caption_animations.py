@@ -36,7 +36,8 @@ def _decode_rgb(path: Path, width: int = 320, height: int = 180) -> np.ndarray:
 
 
 def test_caption_animation_model_defaults_validation_and_roundtrip(tmp_path):
-    assert CAPTION_ANIMATIONS == ('none', 'fade', 'slide_up', 'slide_down', 'pop_in', 'typewriter')
+    assert CAPTION_ANIMATIONS[:6] == ('none', 'fade', 'slide_up', 'slide_down', 'pop_in', 'typewriter')
+    assert len(CAPTION_ANIMATIONS) == 10
     p = Project(captions=[Caption('c1', 0, 30, 'Hello')])
     assert p.caption_style.animation == 'none'
     assert p.caption_style.animation_frames == 8

@@ -894,6 +894,11 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
         except CaptionLayoutError as exc:
             raise CaptionRenderError(f'Caption {caption.id} cannot fit safely: {exc}') from exc
         if check is not None: check()
+        # The first output-frame start at/after each source endpoint keeps the
+        # cue half-open, including fractional delivery ratios. Tracking
+        # expressions use this same local clock.
+        first = math.ceil((caption.start - frame_offset) * rate_ratio)
+        stop = math.ceil((caption.end - frame_offset) * rate_ratio)
         pos_x = getattr(caption, 'pos_x', None)
         pos_y = getattr(caption, 'pos_y', None)
         tracking_x = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='x')
@@ -922,10 +927,6 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
         anim = getattr(style, 'animation', 'none') or 'none'
         eff_base_x = raw_base_x if anim in ('slide_left', 'slide_right', 'glitch_in') else base_x
         eff_base_y = raw_base_y if anim in ('slide_up', 'slide_down') else base_y
-        # The first output-frame start at/after each source endpoint
-        # keeps the cue half-open, including fractional delivery ratios.
-        first = math.ceil((caption.start - frame_offset) * rate_ratio)
-        stop = math.ceil((caption.end - frame_offset) * rate_ratio)
         filters.extend(_animated_caption_filters(
             font, layout, style, cache_dir,
             first=first, stop=stop, bottom_margin=bottom_margin,

@@ -59,12 +59,13 @@ def generate_freeze_frame_asset(
             raise RuntimeError('Could not extract video frame for freeze frame.')
 
         rate = f'{project.fps_num}/{project.fps_den}'
-        vf = (f'scale={project.width}:{project.height}:force_original_aspect_ratio=decrease,'
+        vf = ('sws_flags=lanczos+accurate_rnd+full_chroma_int,'
+              f'scale={project.width}:{project.height}:force_original_aspect_ratio=decrease,'
               f'pad={project.width}:{project.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1')
         encode = [ffmpeg_binary(), '-v', 'error', '-nostdin', '-n',
                   '-loop', '1', '-framerate', rate, '-i', str(still_png),
                   '-frames:v', str(max(1, round(float(duration_seconds) * fps))),
-                  '-vf', vf, '-r', rate, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '14',
+                  '-vf', vf, '-r', rate, '-c:v', 'libx264', '-preset', 'medium', '-crf', '10',
                   '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(out_mp4)]
         result = run(encode, capture_output=True, timeout=timeout)
         if result.returncode or not out_mp4.is_file():

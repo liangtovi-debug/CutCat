@@ -4080,7 +4080,8 @@ class Editor:
                 freeze_clip = Clip(
                     id=uuid4().hex, media_id=freeze_media.id, track=track,
                     start=insert_at, source_in=0, duration=freeze_frames,
-                    grade=deepcopy(clip.grade), transform=deepcopy(clip.transform),
+                    grade=deepcopy(clip.grade), beauty=deepcopy(clip.beauty),
+                    effects=deepcopy(clip.effects), transform=deepcopy(clip.transform),
                 )
                 pos = self.project.clips.index(clip) + 1
                 self.project.clips.insert(pos, freeze_clip)
@@ -4094,7 +4095,8 @@ class Editor:
                 freeze_clip = Clip(
                     id=uuid4().hex, media_id=freeze_media.id, track=track,
                     start=insert_at, source_in=0, duration=freeze_frames,
-                    grade=deepcopy(clip.grade), transform=deepcopy(clip.transform),
+                    grade=deepcopy(clip.grade), beauty=deepcopy(clip.beauty),
+                    effects=deepcopy(clip.effects), transform=deepcopy(clip.transform),
                 )
                 self.project.clips.append(freeze_clip)
                 return freeze_clip

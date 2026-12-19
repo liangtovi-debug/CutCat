@@ -121,10 +121,10 @@ def test_wink_beauty_model_ui_sync_lock_and_real_ffmpeg(app, tmp_path):
         w.side_tabs.setCurrentWidget(w.beauty_panel)
         app.processEvents()
 
-        # Verify all 7 Wink v3 recipes & 19 sliders across 4 sub-tabs exist
+    # Verify all 7 Wink v3 recipes and the expanded anatomical detail sliders exist
         assert w.beauty_preset_gallery.count() == 7
         assert set(w.beauty_sliders.keys()) == set(BEAUTY_FIELDS)
-        assert len(BEAUTY_FIELDS) == 19
+        assert len(BEAUTY_FIELDS) == 35
         assert list(w.beauty_sub_buttons.keys()) == ['skin', 'reshape', 'makeup', 'hd']
 
         # Apply Wink preset -> 1 Undo step

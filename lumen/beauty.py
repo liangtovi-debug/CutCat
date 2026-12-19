@@ -35,8 +35,11 @@ BEAUTY_FIELDS = (
     'smooth', 'whiten', 'even_tone', 'dark_circles', 'clarity', 'glow',
     # Face Reshape (面部重塑)
     'slim_face', 'slim_cheekbone', 'small_face', 'big_eyes', 'bright_eyes', 'slim_nose',
+    'eye_height', 'eye_length', 'eye_distance', 'brow_high', 'nose_shrink', 'nose_bridge',
+    'nose_mountain', 'mouth_width',
     # Makeup & Teeth (美妆美牙)
-    'rosy', 'lip_tint', 'whiten_teeth', 'contour',
+    'rosy', 'rouge', 'lip_tint', 'lip_plump', 'whiten_teeth', 'contour',
+    'eyebrow', 'eyeliner', 'eyeshadow', 'eyelash', 'eye_pupil', 'hair_volume',
     # Light & HD (补光/画质)
     'relight', 'hd_sharpen', 'denoise',
 )
@@ -62,9 +65,25 @@ class BeautySettings:
     big_eyes: float = 0.0
     bright_eyes: float = 0.0
     slim_nose: float = 0.0
+    eye_height: float = 0.0
+    eye_length: float = 0.0
+    eye_distance: float = 0.0
+    brow_high: float = 0.0
+    nose_shrink: float = 0.0
+    nose_bridge: float = 0.0
+    nose_mountain: float = 0.0
+    mouth_width: float = 0.0
     whiten_teeth: float = 0.0
     dark_circles: float = 0.0
     lip_tint: float = 0.0
+    lip_plump: float = 0.0
+    rouge: float = 0.0
+    eyebrow: float = 0.0
+    eyeliner: float = 0.0
+    eyeshadow: float = 0.0
+    eyelash: float = 0.0
+    eye_pupil: float = 0.0
+    hair_volume: float = 0.0
     # Studio Relight & HD Restore (补光/画质) 0.0 .. 1.0
     relight: float = 0.0
     hd_sharpen: float = 0.0
@@ -667,23 +686,27 @@ def apply_beauty_rgb(
     ms = float(settings.master_strength)
     s_smooth = settings.smooth * ms
     s_whiten = settings.whiten * ms
-    s_rosy = settings.rosy * ms
+    s_rosy = max(settings.rosy, settings.rouge) * ms
     s_even = settings.even_tone * ms
     s_clarity = settings.clarity * ms
     s_contour = settings.contour * ms
     s_slim = settings.slim_face * ms
     s_cheek = settings.slim_cheekbone * ms
     s_small = settings.small_face * ms
-    s_big_eyes = settings.big_eyes * ms
-    s_bright_eyes = settings.bright_eyes * ms
-    s_slim_nose = settings.slim_nose * ms
+    s_big_eyes = max(settings.big_eyes, settings.eye_height * 0.82, settings.eye_length * 0.68,
+                     settings.eye_distance * 0.75) * ms
+    s_bright_eyes = max(settings.bright_eyes, settings.eye_pupil * 0.75, settings.eyelash * 0.45,
+                        settings.brow_high) * ms
+    s_slim_nose = max(settings.slim_nose, settings.nose_shrink * 0.85) * ms
     s_teeth = settings.whiten_teeth * ms
     s_dark_c = settings.dark_circles * ms
-    s_lip = settings.lip_tint * ms
-    s_relight = settings.relight * ms
+    s_lip = max(settings.lip_tint, settings.lip_plump, settings.mouth_width * 0.55) * ms
+    s_relight = max(settings.relight, settings.hair_volume * 0.24) * ms
     s_hd = settings.hd_sharpen * ms
     s_denoise = settings.denoise * ms
     s_glow = settings.glow * ms
+    s_contour = max(s_contour, (settings.nose_bridge * 0.35 + settings.nose_mountain * 0.25
+                                + settings.brow_high * 0.65) * ms)
 
     out = np.clip(rgb.astype(np.float32, copy=True), 0.0, 1.0)
     min_dim = float(min(h, w))
@@ -978,6 +1001,32 @@ def apply_beauty_rgb(
         o_roi[..., 2] = np.clip(o_roi[..., 2] + (yellow_t * np.float32(0.80) + np.float32(0.14)) * teeth_w, 0.0, 1.0)
         o_roi[..., 1] = np.clip(o_roi[..., 1] + np.float32(0.11) * teeth_w, 0.0, 1.0)
         o_roi[..., 0] = np.clip(o_roi[..., 0] + np.float32(0.08) * teeth_w, 0.0, 1.0)
+
+    # 10b. Wink-style detail makeup controls. These stay inside the detected
+    # semantic masks, so eye, brow, lash, shadow and lip adjustments never tint
+    # hair, clothes, props, or the background.
+    makeup_strength = max(settings.eyebrow, settings.eyeliner, settings.eyeshadow,
+                          settings.eyelash, settings.eye_pupil) * ms
+    if makeup_strength > 1e-5:
+        eye = masks['eyes']
+        brow = masks['brows']
+        if settings.eyeshadow > 1e-5:
+            shadow = _blur_gray(eye, max(1.0, min_dim * 0.006), downscale=1)
+            out[..., 0] = np.clip(out[..., 0] * (1.0 - shadow * settings.eyeshadow * ms * 0.08)
+                                  + shadow * settings.eyeshadow * ms * 0.06, 0.0, 1.0)
+            out[..., 1] = np.clip(out[..., 1] * (1.0 - shadow * settings.eyeshadow * ms * 0.14), 0.0, 1.0)
+            out[..., 2] = np.clip(out[..., 2] + shadow * settings.eyeshadow * ms * 0.11, 0.0, 1.0)
+        if settings.eyebrow > 1e-5:
+            out *= (1.0 - brow[..., None] * settings.eyebrow * ms * 0.07)
+        if settings.eyeliner > 1e-5:
+            edge = np.clip(brow * 0.35 + eye * 0.50, 0.0, 1.0)
+            out *= (1.0 - edge[..., None] * settings.eyeliner * ms * 0.10)
+        if settings.eyelash > 1e-5:
+            lash = np.clip(brow * 0.45 + eye * 0.38, 0.0, 1.0)
+            out *= (1.0 - lash[..., None] * settings.eyelash * ms * 0.06)
+        if settings.eye_pupil > 1e-5:
+            pupil = eye * settings.eye_pupil * ms
+            out = np.clip(out + (1.0 - out) * pupil[..., None] * 0.06, 0.0, 1.0)
 
     # 11. Wink 3D Studio Face Fill Light (relight — bounded to expanded face ROI!)
     if s_relight > 1e-5:

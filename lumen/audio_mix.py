@@ -80,6 +80,9 @@ class AudioMixBuilder:
         if plan.silent:
             return None
         filters = [*plan.filters, f'volume={_number(clip.gain_db)}dB']
+        if clip.audio_preset:
+            from .audio_presets import audio_preset_filters
+            filters += list(audio_preset_filters(clip.audio_preset))
         filters += compile_audio_gain_filters(clip.audio_gain_keyframes, plan.sample_count)
         if clip.fade_in:
             fade_samples = sample_boundary(clip.start + clip.fade_in, self.fps, SAMPLE_RATE) - plan.start_sample

@@ -5933,6 +5933,26 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.loading_controls or not c: return
         self.edit(lambda: self.editor.update_clip(c.id, gain_db=self.gain.value(), muted=self.mute.isChecked(), fade_in=self.fade_in.value(), fade_out=self.fade_out.value()))
 
+    def apply_audio_preset(self):
+        c = self.selected_parameter_clip()
+        preset = getattr(self, 'audio_voice_preset', None)
+        if c is None or preset is None:
+            return
+        key = str(preset.currentData() or '')
+        if not key:
+            return
+        from .audio_presets import audio_preset_filters
+        try:
+            audio_preset_filters(key)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+            return
+        self.edit(lambda: self.editor.update_clip(c.id, audio_preset=key))
+        preset.blockSignals(True)
+        preset.setCurrentIndex(0)
+        preset.blockSignals(False)
+        self.statusBar().showMessage(tr('Applied audio preset: {name}.', name=key), 5000)
+
     def _restore_history(self, operation):
         self.refresh_source_audio_separation()
         self.refresh_source_audio_reattach()

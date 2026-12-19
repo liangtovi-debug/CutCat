@@ -101,7 +101,8 @@ FORMAT = "lumen-project"
 # Version 42 adds explicit same-source 1:1 A/V links; no legacy inference.
 # Version 43 adds a separately versioned affine source-time A/V relationship.
 # The strict schema42 relationship remains unchanged; loading never promotes it.
-VERSION = 43
+# Version 48 adds a persistent per-clip audio/voice processing preset.
+VERSION = 48
 MAX_PROJECT_BYTES = 32 * 1024 * 1024
 SOUNDTRACK_BEAT_VERSION = 44
 EMBEDDED_BEAT_VERSION = 45
@@ -463,12 +464,16 @@ class Clip:
     audio_mix_anchor: AudioMixAnchor | None = None
     # Appended: older positional Clip construction remains unchanged.
     audio_gain_keyframes: list[AudioGainKeyframe] = field(default_factory=list)
+    audio_preset: str = ""
     frame_interpolation: str = "none"
     beauty: BeautySettings = field(default_factory=BeautySettings)
     mask: ClipMask = field(default_factory=ClipMask)
     spatial_key: SpatialKeySettings = field(default_factory=SpatialKeySettings)
 
     def __post_init__(self) -> None:
+        from .audio_presets import AUDIO_PRESETS
+        if self.audio_preset not in AUDIO_PRESETS and self.audio_preset != '':
+            raise ValueError('Unknown audio preset')
         validate_audio_gain_keyframes(self.audio_gain_keyframes)
         self.audio_gain_keyframes = list(self.audio_gain_keyframes)
         validate_motion_keyframes(self.motion_keyframes)
@@ -603,7 +608,7 @@ def validate_av_links(project: Project) -> None:
 
 
 def av_links_from_dict(value: Any, *, version: int = VERSION) -> list[AVLink]:
-    if type(version) is not int or version not in (42, 43):
+    if type(version) is not int or version < 42:
         raise ValueError("Unsupported A/V link schema version")
     if type(value) is not list or len(value) > MAX_AV_LINKS:
         raise ValueError("A/V links must be a list of at most 10000 entries")
@@ -1273,6 +1278,8 @@ class Project:
             if not media_item.compound_id:
                 ser_m.pop("compound_id", None)
         for clip, serialized in zip(self.clips, data["clips"]):
+            if not clip.audio_preset:
+                serialized.pop("audio_preset", None)
             if clip.composite.split_side is None:
                 serialized["composite"].pop("split_side", None)
             if clip.composite.blend_mode == "normal":
@@ -1475,6 +1482,11 @@ class Project:
                     item["audio_gain_keyframes"] = _audio_gain_keyframes_from_dict(item["audio_gain_keyframes"])
                 elif "audio_gain_keyframes" in item:
                     raise ValueError("Legacy clips cannot contain audio_gain_keyframes")
+                if version >= 48:
+                    item.setdefault("audio_preset", "")
+                elif "audio_preset" in item:
+                    raise ValueError("Legacy clips cannot contain audio_preset")
+                item.setdefault("audio_preset", "")
                 audio_fields = {"source_audio_enabled", "audio_mix_anchor"}
                 if version >= 40:
                     if not audio_fields <= item.keys():

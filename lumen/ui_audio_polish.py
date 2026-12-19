@@ -191,6 +191,15 @@ def build_audio_polish_controls(window, aform):
     window.audio_gain_preset.hide()
     aform.addRow(window.audio_gain_preset)
 
+    window.audio_voice_preset = QComboBox()
+    window.audio_voice_preset.setAccessibleName(tr('Voice and audio processing preset'))
+    window.audio_voice_preset.addItem(tr('Voice / audio preset…'), '')
+    from .audio_presets import AUDIO_PRESET_ORDER, AUDIO_PRESETS
+    for key in AUDIO_PRESET_ORDER:
+        window.audio_voice_preset.addItem(tr(AUDIO_PRESETS[key][0]), key)
+    window.audio_voice_preset.currentIndexChanged.connect(lambda *_: window.apply_audio_preset())
+    aform.addRow(tr('Voice effects'), window.audio_voice_preset)
+
     gain_row = QWidget()
     gl = QHBoxLayout(gain_row)
     gl.setContentsMargins(0, 0, 0, 0)

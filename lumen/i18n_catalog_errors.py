@@ -526,6 +526,13 @@ ZH_CN.update({
     'The replacement audio starts at a different time. Choose the original source to keep its detected beats aligned.': '替换文件的音频起点不同。请选择原始素材，以免已检测的拍点错位。',
     'Replacement media must have matching video/audio stream types.': '替换媒体的视频和音频流类型必须匹配。',
 })
+
+ZH_CN.update({
+    'Caption tracking keyframes must be a list of at most 128 entries': '字幕跟踪关键帧必须是不超过 128 项的列表',
+    'Invalid caption tracking keyframe': '字幕跟踪关键帧无效',
+    'Cannot open the selected video source.': '无法打开所选视频素材。',
+    'No stable face was detected in this caption interval.': '当前字幕区间未检测到稳定人脸。',
+})
 # Worker-protocol and process fallback messages also surface at the UI boundary.
 ZH_CN.update({
     'FFmpeg and ffprobe must be installed and available on PATH.': '必须安装 FFmpeg 和 ffprobe，并确保可通过 PATH 访问。',

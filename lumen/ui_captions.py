@@ -496,10 +496,13 @@ class CaptionPanelMixin:
         self.caption_reset_pos_btn.setToolTip(tr('Reset selected caption back to global style position'))
         self.caption_apply_pos_all_btn = self._button(tr('Apply to all'), self.apply_selected_caption_position_to_all)
         self.caption_apply_pos_all_btn.setToolTip(tr('Apply the dragged caption position to all captions'))
+        self.caption_track_button = self._button(tr('Track caption to face'), self.track_selected_caption_to_face)
+        self.caption_track_button.setToolTip(tr('Detect a local face through this caption cue and save per-frame caption positions.'))
         pos_row.addWidget(self.caption_reset_pos_btn)
         pos_row.addWidget(self.caption_apply_pos_all_btn)
         sf.addRow(self.caption_pos_label)
         sf.addRow(tr('Monitor position'), pos_row)
+        sf.addRow(self.caption_track_button)
         sf.addRow(tr('Safe horizontal margin'), self.caption_safe_margin)
         sf.addRow(tr('Maximum lines'), self.caption_max_lines)
         self.caption_wrap_note = _WrappedCaptionNote(tr('Wrapping affects preview/export only. Original caption/SRT text stays unchanged. Text that cannot fit requires smaller type or shorter cues.'))
@@ -822,6 +825,50 @@ class CaptionPanelMixin:
             return
         if cap.pos_x is not None or cap.pos_y is not None:
             self.edit(lambda: self.editor.update_caption(cap.id, pos_x=None, pos_y=None))
+
+    def track_selected_caption_to_face(self):
+        caption = self.selected_caption()
+        if caption is None:
+            return
+        clip = next((item for item in self.project.clips
+                     if self.project.is_video_track(item.track)
+                     and item.start <= caption.start < item.end), None)
+        media = next((item for item in self.project.media if clip and item.id == clip.media_id), None)
+        if clip is None or media is None or not media.has_video:
+            self.statusBar().showMessage(tr('Select a video-backed caption interval before tracking.'), 5000)
+            return
+        try:
+            import cv2
+            import numpy as np
+            from .face_tracking import track_faces
+            reader = cv2.VideoCapture(str(media.path))
+            if not reader.isOpened():
+                raise RuntimeError('Cannot open the selected video source.')
+            source_start = int(clip.source_in) + max(0, caption.start - clip.start)
+            reader.set(cv2.CAP_PROP_POS_FRAMES, source_start)
+            frames = []
+            for _ in range(caption.duration):
+                ok, bgr = reader.read()
+                if not ok:
+                    break
+                frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            reader.release()
+            tracks = track_faces(frames, max_gap=2)
+            if not tracks:
+                raise RuntimeError('No stable face was detected in this caption interval.')
+            track = max(tracks, key=lambda item: (len(item.points), item.confidence))
+            keyframes = []
+            for point in track.points:
+                keyframes.append({
+                    'frame': int(point.frame),
+                    'x': max(0.0, min(1.0, point.face.cx / max(1, self.project.width))),
+                    'y': max(0.0, min(1.0, (point.face.y + point.face.h * 1.25) / max(1, self.project.height))),
+                    'interpolation': 'linear',
+                })
+            self.edit(lambda: self.editor.update_caption(caption.id, tracking_keyframes=keyframes))
+            self.statusBar().showMessage(tr('Caption face tracking applied to {count} frames.', count=len(keyframes)), 5000)
+        except Exception as exc:
+            self.statusBar().showMessage(tr('Caption face tracking failed: {error}', error=tr_error(exc)), 7000)
 
     def apply_selected_caption_position_to_all(self):
         cap = self.selected_caption()

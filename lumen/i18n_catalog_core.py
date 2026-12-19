@@ -560,4 +560,10 @@ ZH_CN.update({
     'Choose proxy media': '选择代理媒体',
     'Video files (*.mp4 *.mov *.mkv)': '视频文件 (*.mp4 *.mov *.mkv)',
     'AI portrait cutout · no green screen': 'AI 人像抠像 · 无需绿幕',
+    'Track caption to face': '字幕逐帧跟随人脸',
+    'Detect a local face through this caption cue and save per-frame caption positions.': '在当前字幕区间逐帧检测本地人脸，并保存字幕位置关键帧。',
+    'Select a video-backed caption interval before tracking.': '请先选择有视频素材支撑的字幕区间。',
+    'No stable face was detected in this caption interval.': '该字幕区间没有检测到稳定人脸。',
+    'Caption face tracking applied to {count} frames.': '字幕人脸跟踪已应用到 {count} 帧。',
+    'Caption face tracking failed: {error}': '字幕人脸跟踪失败：{error}',
 })

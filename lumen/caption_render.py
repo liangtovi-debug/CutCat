@@ -602,6 +602,26 @@ def _fade_alpha_expr(first: int, stop: int, fade_in: int, fade_out: int) -> str:
     )
 
 
+def _caption_tracking_expr(keys, *, first: int, field: str) -> str | None:
+    if not keys:
+        return None
+    rows = sorted(keys, key=lambda item: int(item['frame']))
+    local = f'(n-{first})'
+    expression = str(float(rows[-1][field]))
+    for index in range(len(rows) - 2, -1, -1):
+        left = rows[index]
+        right = rows[index + 1]
+        lf = int(left['frame']); rf = int(right['frame'])
+        lv = float(left[field]); rv = float(right[field])
+        if right.get('interpolation', 'linear') == 'hold' or rf <= lf:
+            value = str(lv)
+        else:
+            value = f'({lv:.12g}+({rv - lv:.12g})*({local}-{lf})/{rf - lf})'
+        expression = f'if(lt({local},{rf}),{value},{expression})'
+    first_value = float(rows[0][field])
+    return f'if(lt({local},{int(rows[0]["frame"])}),{first_value:.12g},{expression})'
+
+
 def _animated_caption_filters(font, layout, style, cache_dir, *,
                               first: int, stop: int, bottom_margin: int,
                               project_height: int, anim_frames: int,
@@ -876,7 +896,11 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
         if check is not None: check()
         pos_x = getattr(caption, 'pos_x', None)
         pos_y = getattr(caption, 'pos_y', None)
-        if pos_x is not None:
+        tracking_x = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='x')
+        tracking_y = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='y')
+        if tracking_x is not None:
+            base_x = f"'max({horizontal_margin},min(w-text_w-{{margin}},({tracking_x})*w-text_w/2))'".format(margin=horizontal_margin)
+        elif pos_x is not None:
             cx_px = round(float(pos_x) * project.width)
             base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},{cx_px}-text_w/2))'"
         elif style_offset_x != 0:
@@ -884,7 +908,9 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
             base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},(w-text_w)/2{sign_ox}))'"
         else:
             base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},(w-text_w)/2))'"
-        if pos_y is not None:
+        if tracking_y is not None:
+            base_y = f"'max({v_pad},min(h-text_h,({tracking_y})*h-text_h/2))'"
+        elif pos_y is not None:
             cy_px = round(float(pos_y) * project.height)
             base_y = f"'max({v_pad},min(h-text_h-{v_pad},{cy_px}-text_h/2))'"
         else:

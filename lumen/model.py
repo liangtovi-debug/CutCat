@@ -821,6 +821,7 @@ class Caption:
     language: str = "und"
     pos_x: float | None = None
     pos_y: float | None = None
+    tracking_keyframes: list[dict[str, float | int | str]] = field(default_factory=list)
 
     def __post_init__(self):
         self.text = normalize_caption_text(self.text)
@@ -881,6 +882,20 @@ def validate_captions(captions: list[Caption]) -> None:
             _number(caption.pos_x, "caption pos_x", 0.0, 1.0)
         if caption.pos_y is not None:
             _number(caption.pos_y, "caption pos_y", 0.0, 1.0)
+        if not isinstance(caption.tracking_keyframes, list) or len(caption.tracking_keyframes) > 128:
+            raise ValueError("Caption tracking keyframes must be a list of at most 128 entries")
+        previous = -1
+        for key in caption.tracking_keyframes:
+            if (not isinstance(key, dict)
+                    or set(key) != {'frame', 'x', 'y', 'interpolation'}
+                    or type(key['frame']) is not int
+                    or not 0 <= key['frame'] < caption.duration
+                    or key['frame'] <= previous
+                    or key['interpolation'] not in ('hold', 'linear')):
+                raise ValueError('Invalid caption tracking keyframe')
+            _number(key['x'], 'caption tracking x', 0.0, 1.0)
+            _number(key['y'], 'caption tracking y', 0.0, 1.0)
+            previous = key['frame']
     ordered = sorted(captions, key=lambda c: c.start)
     if any(a.end > b.start for a, b in zip(ordered, ordered[1:])):
         raise ValueError("Captions on the subtitle track may not overlap")
@@ -1251,6 +1266,8 @@ class Project:
                 ser_cap.pop("pos_x", None)
             if cap.pos_y is None:
                 ser_cap.pop("pos_y", None)
+            if not cap.tracking_keyframes:
+                ser_cap.pop("tracking_keyframes", None)
         for media_item, ser_m in zip(self.media, data["media"]):
             if not media_item.compound_id:
                 ser_m.pop("compound_id", None)

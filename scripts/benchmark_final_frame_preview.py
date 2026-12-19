@@ -44,17 +44,17 @@ STANDALONE_MODEL_DEPENDENCIES = {
 BASELINE_VISUAL_DEPENDENCIES = {'lumen/audio_components.py': '2ce06aca3ca83fa5aa5f5da6161367227662d7acb9ef1ce11ea1687adca94554',
  'lumen/audio_gain.py': 'd6c6856a19c4759aaa7847dae0f9a0031e4086284f728eae0f2752d4c37f77a0',
  'lumen/audio_mix.py': '0c0f3fdec7f8f6cbfc988b95c3166203ad90df049c7f41588cb9d927d6fcaf77',
- 'lumen/audio_timing.py': 'a638e91c08e4f5d50f5d5747a899f31e93e3bed8d87cba041b526507085fa0e8',
+ 'lumen/audio_timing.py': '33f47da3a449fb2a914ca8cb0d3bc95a05e5ccb0ea410f6351c0a9f0e6197c5b',
  'lumen/caption_layout.py': '7faf13ac9a5f8f4bb28d7da98eef13921c30bd662b118a58a1136fed8ef52cc8',
  'lumen/caption_render.py': 'ddb3f00ceeb1ba5c7da4a0fc10e3d743992fc0b59d78674fe6fbbb1b3a91dabc',
  'lumen/clip_composite.py': 'b0719904446bba16ebe16f578c2c0fff4b908f31be5c4d446da393d86793540b',
  'lumen/clip_motion.py': 'e6d0dc0319a98f3ead3243aaa3ca1090f91f1302433ab1e56fc9a3e34505ac47',
  'lumen/clip_motion_render.py': '2db1e6d88efdd8dd510d9688eb3529b000568f1b47a864778b0145e93824d996',
  'lumen/clip_transform.py': 'bf2a4332cfce114cbee50de30ee781f6d8a8f6741808ed212892e4880b3fcee7',
- 'lumen/color.py': '5fb4fe5b9258990a62c683ad7f06e190086138f96e2027b4ea82312e07589c52',
+ 'lumen/color.py': '775aa70fcfb4df51c994aeba4cc9490bf01ef8c13901a93a181d29438c9e7e82',
  'lumen/color_media.py': 'bb29d198edcd6e04e94df9db67fc780e856a68100c2de206c501093385de8477',
  'lumen/color_output.py': 'f26ac316f7c8070697ca203c1042521057b33de0ab89fab576a500cae01324cb',
- 'lumen/color_source.py': '00b597d8ef997afe170cc76fab12801de9ee9ef0618e586cac86c69772e4a7a3',
+ 'lumen/color_source.py': '8769d165d28250726d6d7d82c983027b5876bb9f89d6777ffd73c906a7a2b892',
  'lumen/file_identity.py': 'bd5c1d024368a8d3be34fc06afeabc781527ee49666fe8639cbd2a0d24b2fc2e',
  'lumen/media.py': 'b8ae8a379d646e3065baf4af0e1957de230c591be190edd62dc11defd4ada1e3',
  'lumen/model.py': 'f0e98c832dbae630d5b21699ac09899a07c6d0281ab83ae1f48ea27179bf355a',
@@ -62,7 +62,7 @@ BASELINE_VISUAL_DEPENDENCIES = {'lumen/audio_components.py': '2ce06aca3ca83fa5aa
  'lumen/qualifier.py': 'd4e2837f3acc7595a0f37b9f80016ccbb78f23a61b789095a0e4bdb2a52b81ad',
  'lumen/restoration.py': '68a46f4939ec403ffb65286ccc05dbe2c99db52f55710ba10739f825ed21e995',
  'lumen/restoration_settings.py': '7609ef3901f1140793dced6331011f625424a087c24f1c0bbd4c09cf107363e9',
- 'lumen/sticker_assets.py': '4eee4600fe9b6fddbf6701f1c898acb0179ebd377cf06b8d81555d77aaa1710e',
+ 'lumen/sticker_assets.py': '2ca22e2f39c858cf495f2b3d232d7fc2603624d07e58cf7bf60425189625b252',
  'lumen/timing.py': '62dfad1e8f4552ad8510eeab9bd19dd0c8f07d9045dddf168496ad9d3dcd27ae',
  'lumen/vignette_shape.py': '5903a8686379bef2e885a2fe79a0b33288114b7e5c2cc80a5fbe77b13671c61e',
  'lumen/window_animation.py': 'bccf59011b76c296f39c790028ed64120fbe16568a656fc53ea5c6d18bb4c9f8'}
@@ -241,6 +241,13 @@ def write_frozen_project(project, path):
     assert type(data['version']) is int and data['version'] == 43
     assert type(data['av_links']) is list and data['av_links'] == []
     assert data.pop('av_links') == []
+    # The accepted schema-41 caption model predates current animation fields.
+    # Final-frame oracle scenes intentionally exclude animation from this
+    # historical transport, matching the range oracle compatibility boundary.
+    style = data.get('caption_style')
+    if isinstance(style, dict):
+        style.pop('animation', None)
+        style.pop('animation_frames', None)
     data['version'] = 41
     Path(path).write_text(json.dumps(data), encoding='utf-8')
 

@@ -1,8 +1,6 @@
 # Licensing and distribution gates
 
-The original project material in this source snapshot is covered by the [CutCat Use, Modification and No-Sale License](../LICENSE). Anyone may use, modify and redistribute it free of charge, but may not sell the software, copies or modified versions. This is not a general commercial-use ban or a restriction on selling works created with CutCat. It is a source-available licence, not an OSI-defined open-source licence. Separately licensed material retains its own terms, including the CC0 sounds/catalogue and Apache-2.0 Apple Log code (including frozen copies). This checklist is not legal advice or a determination that native application packages are ready to distribute. Retained LumenEdit executable/package identifiers do not grant trademark rights.
-
-本次源码发布的项目原创材料适用根目录 [LICENSE](../LICENSE)：允许使用、修改和免费分发，禁止售卖软件、其副本或修改版本；不等于全面禁止商业用途，也不禁止销售使用本软件创作的作品。CC0 音效和目录、Apache-2.0 代码等继续适用各自许可。这是源码可用许可，不是 OSI 定义的开源许可；本说明不表示原生安装包已经完成合规审查。
+This is an engineering checklist, not legal advice or a determination that the application is ready to distribute. **No project-wide distribution license has been selected here.** Do not infer an open-source license from accessible source code. CutCat / 剪辑猫 is the current user-facing name and approved icon; retained LumenEdit executable/package identifiers do not grant trademark rights or establish public-release clearance.
 
 ## Dependency inventory to audit
 
@@ -38,7 +36,7 @@ FFmpeg's license depends on its build and linked components. Consult the [FFmpeg
 
 ## Release checklist
 
-- [x] Record the owner-selected no-sale licence and approved CutCat branding for this source snapshot; preserve independently licensed exceptions.
+- [ ] Decide ownership and project license; approve name and branding.
 - [ ] Freeze and audit a complete dependency/asset inventory and SBOM for each OS/architecture.
 - [ ] Audit exact Qt libraries/plugins collected by PyInstaller, including transitive dependencies.
 - [ ] Select and document the Qt licensing route and fulfill its requirements.
@@ -71,7 +69,7 @@ There are **77 packaged WAVs**, not 77 CutCat originals:
   Birds of Hawaii (4), and Ove Melaa's rain (1). Their recorded asset-specific
   license is CC0-1.0. The original CutCat notice does not speak for these authors.
   `lumen/assets/sounds/THIRD_PARTY_README.md`, `licenses/source-declarations.json`,
-  the four pack-license notices and `licenses/CC0-1.0.txt` preserve source
+  the four original pack-license texts and `licenses/CC0-1.0.txt` preserve source
   URLs, short declaration excerpts, retrieval dates and hashes. This is recorded
   provenance, not a warranty covering every possible right or an independent
   legal determination. No full website HTML or original download archives ship.
@@ -80,9 +78,7 @@ All 77 WAV identities are covered by the catalogs and asset tests. The third-par
 provenance records no human listening acceptance pass; hash/numeric checks are not
 a substitute for one. User-imported sounds are not
 license-verified and must not be redistributed without appropriate rights.
-Neither sound-pack notice changes the licence of other application material;
-conversely, the project no-sale licence does not restrict the CC0 rights already
-granted for these sounds and the original catalogue.
+Neither sound-pack notice changes the private repository/application license.
 
 Other shipped resources and source fixtures:
 
@@ -92,9 +88,9 @@ Other shipped resources and source fixtures:
   not a new application/artwork redistribution license.
 - Ten geometric sticker PNGs and the animation manifest have an included
   procedural generator (`scripts/create_original_stickers.py`). Their
-  `lumen/assets/stickers/LICENSE.txt` references the root project licence for
-  these original assets. The two UI chevron SVGs are simple inline geometric
-  paths, with no external references; they also fall under the root licence.
+  `lumen/assets/stickers/LICENSE.txt` explicitly leaves the distribution license
+  pending. The two UI chevron SVGs are simple inline geometric paths, with no
+  external references; no separate asset license is supplied for them.
 - `lumen/assets/licenses/aces-input-and-colorspaces/ATTRIBUTION.txt` and `LICENSE`
   retain the pinned ACES Apple Log equation reference's Apache-2.0 attribution,
   license text and CutCat modification description. These notices are included
@@ -107,10 +103,10 @@ Other shipped resources and source fixtures:
   They are test-only files outside the packaged `lumen` resources. This is not
   permission to substitute future user-media fixtures into a distributed build.
 
-This source publication does not establish native-binary release clearance.
-Exact packaged binary contents, notices, optional components, signing and
-native behaviour still require the applicable gates above; the source audit
-does not claim that they passed.
+Source/asset inventory and private test preparation are not public-release
+approval. Exact binary contents, notices, optional components, signing and
+native behavior still require the gates above; the current source audit does
+not claim that they passed.
 
 ## Optional controlled-assistant orchestration (2026-10-21)
 
@@ -120,7 +116,3 @@ The implemented adapter uses only a built-in local fake Model and disables remot
 tracing; it does not grant access to hosted models or replace provider terms.
 Upstream license: https://github.com/openai/openai-agents-python/blob/v0.24.0/LICENSE
 See `CONTROLLED_ASSISTANT.md` for integration and privacy limits.
-
-## Public-copy contact redaction
-
-Only the bamboo-swish author contact email has been omitted from its pack notice. Author name, website, source and the full licence statements are retained. The provenance record preserves the original notice hash and records the updated distributed-notice hash and the reason for the change. No sound or application code was changed for this redaction.

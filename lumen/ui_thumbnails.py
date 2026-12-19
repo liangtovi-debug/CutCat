@@ -83,13 +83,11 @@ class ThumbnailController(QObject):
     def get(self, path: str, seconds: float, width: int, height: int) -> QPixmap | None:
         if self._closed or not path or str(path).startswith('compound://'):
             return None
-        try:
-            st = Path(path).stat()
-            stamp = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return None
         bucket = round(max(0.0, float(seconds)) * 4) / 4.0
-        key = (path, stamp, bucket, width, height)
+        # Do not stat user media on the Qt owner thread. The worker owns all
+        # filesystem probing and FFmpeg decoding. A changed source path gets a
+        # new cache key, while stale decorative pixels never affect editing.
+        key = (path, bucket, width, height)
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
@@ -108,7 +106,7 @@ class ThumbnailController(QObject):
         updated = False
         for key in done:
             future = self._inflight.pop(key)
-            _, _, _, width, height = key
+            _, _, width, height = key
             pixmap = None
             try:
                 data = future.result()

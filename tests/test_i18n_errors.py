@@ -68,7 +68,7 @@ def test_backend_static_raise_messages_have_explicit_translations():
                'video_transition', 'video_transition_render', 'video_transition_sources', 'video_transition_preflight')
     for module in modules:
         root = Path(__file__).resolve().parents[1] / 'lumen'
-        for node in ast.walk(ast.parse((root / f'{module}.py').read_text())):
+        for node in ast.walk(ast.parse((root / f'{module}.py').read_text(encoding='utf-8'))):
             if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args):
                 continue
             argument = node.exc.args[0]

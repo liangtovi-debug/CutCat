@@ -342,7 +342,7 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             sess = getattr(self, 'api_settings_session', None)
             if sess is not None and sess.base_url and sess.model:
                 self.agent_status_label.setText(tr(
-                    'Ready · {tools} MCP tools · Auto-saved API: {model}',
+                    'API ready · Agent will use {model} automatically · {tools} MCP tools',
                     tools=len(MCP_TOOLS), model=sess.model,
                 ))
             else:
@@ -462,12 +462,10 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             return None
         if prompt_override is None:
             self.agent_prompt_input.clear()
-        prefer_api = bool(
-            hasattr(self, 'movie_engine_choice')
-            and self.movie_engine_choice.currentData() == 'api'
-            and self.api_settings_session.base_url
-            and self.api_settings_session.model
-        )
+        # Agent Chat is its own workflow. A configured API must be usable here
+        # without first changing the unrelated movie-engine selector. Local
+        # built-in planning remains the fallback when no API session exists.
+        prefer_api = bool(self.api_settings_session.base_url and self.api_settings_session.model)
         use_vision = bool(hasattr(self, 'agent_vision_toggle') and self.agent_vision_toggle.isChecked())
         frame_rgb = self._capture_current_agent_frame_rgb() if use_vision else None
         result = self.cutcat_agent.run_prompt(
@@ -489,6 +487,8 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
                     luma=float(vs.get('mean_luma', 0.0)),
                     backlit=tr(' · backlit face') if vs.get('is_backlit_face') else '',
                 ))
+            if result.backend == 'api-error':
+                self.agent_chat_log.appendPlainText(tr('⚠ API Agent unavailable · local project was not changed'))
             self.agent_chat_log.appendPlainText(result.reply + '\n')
         self.statusBar().showMessage(result.reply.splitlines()[0], 6000)
         return result

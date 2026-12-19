@@ -4151,7 +4151,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.gap_close_action.triggered.connect(lambda: open_gap_close(self))
         menus['Timeline'].addAction(self.gap_close_action)
         self.project_manager_action = QAction(_ui_icon('icon-home.svg'), tr('Project Manager…'), self)
-        self.project_manager_action.setShortcut('Ctrl+Shift+H')
         self.project_manager_action.triggered.connect(lambda: self.open_project_manager(launch_mode=False))
         file_actions = menus['File'].actions()
         if file_actions:
@@ -6596,13 +6595,21 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.preview_label.setText(tr('Import and add a clip to begin.'))
 
     def open_project(self):
+        # Treat opening a project like creating one. Staged editors and pair
+        # dialogs are invalidated before the picker, including when the picker
+        # is cancelled, so no old operation survives navigation.
+        self.cancel_range_preview(close=True)
+        self.cancel_clip_clipboard_work(close=True)
+        self.cancel_source_audio_separation_work(close=True)
+        self.cancel_source_audio_reattach_work(close=True)
+        self.cancel_linked_av_work(close=True)
+        close_ripple_delete(self)
+        close_gap_close(self)
+        self.close_timeline_markers()
+        invalidate_source_viewer(self)
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.')); return
         if not self.confirm_discard(): return
-        # A new/open navigation attempt closes source-viewer drafts before the
-        # file picker, even when the user cancels the picker.
-        invalidate_source_viewer(self)
-        close_gap_close(self)
         path, _ = QFileDialog.getOpenFileName(self, tr('Open project'), '', tr('Lumen project (*.lumen);;JSON (*.json)'))
         if not path: return
         self.open_project_path(path, confirm_discard=False)

@@ -1,6 +1,10 @@
 # Next gate: Windows and macOS validation
 
-Current local candidate (2026-10-26): **schema39 project timeline markers**. This candidate has no native Windows/macOS package acceptance. Exact current source, remote/CI status, packaged executable evidence, signing and physical-device checks must remain separately identified; earlier source/native receipts do not certify schema39. See [current capability inventory](CURRENT_EDITING_CAPABILITIES.zh-CN.md).
+[Current local delivery and validation](../DELIVERY.md#local-validation)
+
+## Earlier native milestones
+
+Historical local candidate (2026-10-26): **schema39 project timeline markers**. This candidate has no native Windows/macOS package acceptance. Exact current source, remote/CI status, packaged executable evidence, signing and physical-device checks must remain separately identified; earlier source/native receipts do not certify schema39. See [current capability inventory](CURRENT_EDITING_CAPABILITIES.zh-CN.md).
 
 ## Historical gate context (2026-10-24)
 
@@ -98,9 +102,9 @@ This completes the initial CI-runner gate, not the physical desktop, additional
 architecture, offline model inference, licensing, signing or release gates above.
 See [native quickstart](NATIVE_TEST_QUICKSTART.zh-CN.md).
 
-## Project compatibility and current frozen coverage
+## Historical schema32 compatibility and frozen coverage
 
-Current projects use schema32. Preserve originals and test with copies: the historical schema9 application cannot open schema32 and downgrade-save is not supported. Expanded smoke must exercise current qualifier/window animation and time editing, experimental Apple Log 1 synthetic input, and high-bit caption/static-sticker output from the extracted frozen executable. Source imports alone do not prove frozen module/resource inclusion. This is not real camera certification, live GPU preview, HDR or automatic tracking.
+This historical candidate used schema32. Preserve originals and test with copies: the historical schema9 application cannot open schema32 and downgrade-save is not supported. Expanded smoke must exercise current qualifier/window animation and time editing, experimental Apple Log 1 synthetic input, and high-bit caption/static-sticker output from the extracted frozen executable. Source imports alone do not prove frozen module/resource inclusion. This is not real camera certification, live GPU preview, HDR or automatic tracking.
 
 ## Additional schema31 static-composite native checks
 

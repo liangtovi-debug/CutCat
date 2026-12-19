@@ -29,7 +29,7 @@ def _remove_render_temporary(path, role):
     last_exc = None
     # On Windows, killed/exited FFmpeg processes can keep file handles open for
     # ~20–200ms after wait(); retry briefly so canceled/failed exports leave no temp files.
-    for attempt in range(25):
+    for attempt in range(75):
         try:
             target.unlink(missing_ok=True)
             return
@@ -265,7 +265,10 @@ class RenderEngine:
         target = Path(self._cache_dir.name) / (digest + '.mkv')
         with self._cache_lock:
             if not target.exists():
-                temporary = target.with_suffix('.partial.mkv')
+                # Keep an interrupted encoder output outside the playable
+                # ``*.mkv`` namespace. Windows may hold the path briefly after
+                # FFmpeg exits, so the cleanup retry remains best effort.
+                temporary = target.with_suffix('.rendering')
                 fps = project.fps_num / project.fps_den
                 rate = f'{project.fps_num}/{project.fps_den}'
                 mapping = clip.timing
@@ -369,7 +372,7 @@ class RenderEngine:
                             raise RenderError('Video transition output has an unexpected frame count.')
                     temporary.replace(target)
                 finally:
-                    temporary.unlink(missing_ok=True)
+                    _remove_render_temporary(temporary, 'graded segment')
         return target
 
     def _verify_overlay_sources(self, project, cancel=None):

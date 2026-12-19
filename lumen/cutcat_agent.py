@@ -551,11 +551,13 @@ def _plan_with_openai_api(
     if not session.base_url or not session.model:
         return None
     base = session.base_url.rstrip('/')
-    if 'anthropic.com' in base.lower():
+    if session.protocol == 'anthropic' or 'anthropic.com' in base.lower():
         return _plan_with_anthropic_api(prompt, state, session, frame_data_url=frame_data_url, vision_info=vision_info)
 
     if not base.endswith('/v1') and not base.endswith('/chat/completions'):
-        url = base + '/v1/chat/completions' if base.startswith('https://api.openai.com') else base + '/chat/completions'
+        # OpenAI-compatible gateways generally expose /v1, while Gemini's
+        # OpenAI bridge already ends in /openai. Keep both forms explicit.
+        url = base + ('/chat/completions' if base.endswith('/openai') else '/v1/chat/completions')
     elif base.endswith('/chat/completions'):
         url = base
     else:
@@ -640,6 +642,7 @@ class CutCatAgent:
 
         backend = 'cutcat-builtin-agent'
         calls: list[PlannedToolCall] = []
+        api_error: str | None = None
 
         # Freefall Dual-Tier Decision Flow:
         # 1) When API is preferred: use multimodal API planner (seeing the live frame + MCP tools)
@@ -657,7 +660,10 @@ class CutCatAgent:
                 if api_calls:
                     calls = api_calls
                     backend = f'api:{api_session.model}' + ('+vision' if frame_data_url else '')
-            except Exception:
+            except Exception as exc:
+                # Keep the exact secret-free transport reason available to the
+                # UI. Silent fallback made a configured Agent look broken.
+                api_error = f'{type(exc).__name__}: {exc}'
                 calls = []
 
         if not calls:
@@ -666,6 +672,13 @@ class CutCatAgent:
                 backend = 'cutcat-builtin-agent+vision'
 
         if not calls:
+            if api_error and prefer_api:
+                return AgentTurnResult(
+                    prompt=prompt,
+                    backend='api-error',
+                    reply='API Agent 请求失败，未执行任何剪辑。请检查 API 地址、模型、密钥和网络连接。\n' + api_error,
+                    calls=[], results=[], changed=False, vision_summary=vision_info,
+                )
             return AgentTurnResult(
                 prompt=prompt,
                 backend=backend,

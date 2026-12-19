@@ -172,11 +172,11 @@ explains the distinction. Keep the shipped assets unchanged when validating a
 new platform: generate into a separate `--output` directory. Native
 Windows/macOS regeneration has not yet been validated.
 
-`lumen/assets/stickers/LICENSE.txt` records original-asset provenance and
-references the repository root [LICENSE](../LICENSE). These original assets
-are covered by the CutCat Use, Modification and No-Sale License; this is not
-a public-domain dedication. No third-party artwork-license obligations are
-introduced. Qt/PySide6 remain separately licensed software dependencies.
+`lumen/assets/stickers/LICENSE.txt` records original-asset provenance. No
+third-party artwork-license obligations are introduced. The project owner's
+redistribution-license decision is still pending; this milestone does not grant
+a public-domain dedication or release license. Qt/PySide6 remain separately
+licensed software dependencies.
 
 ## Verification
 

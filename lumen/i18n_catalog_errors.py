@@ -5,6 +5,8 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Extended sound assets are missing.': '扩展音效素材缺失。',
+    'Extended sound catalog contains duplicate identifiers.': '扩展音效目录包含重复标识。',
     'Could not save frame PNG.': '无法保存这帧的 PNG 图像。',
     'Choose both local transcription files, or clear both fields to use the installed model.': '请同时选择本地转录程序和模型文件，或清空两项以使用已安装的模型。',
     'Could not pause the loaded preview': '无法暂停已加载的预览。',

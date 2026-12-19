@@ -34,7 +34,9 @@ Active stabilization is explicitly unsupported on experimental Log until its imm
 
 Tests generate synthetic FFV1 media, including actual RGB16 and10-bit YUV with full/limited range. Independent scalar BT.2020 YUV decoding is compared with raw decoded RGB16, separately from the Log math. Varying luma and RGB patterns check channel order/range. Chroma subsampling/siting is not a claim of identical reconstructed sharp chroma edges across codecs. The math suite independently checks curve segments, round trips, derived matrices, luminance shoulder and gamut extremes. Integration compares lossless graded RGB16 caches, sampling stages, decoded preview/export and scope inputs within their actual output quantization limits.
 
-No private footage, camera reference captures, new paid services or LUT downloads were used. Synthetic FFV1 testing does not qualify HEVC/ProRes/iPhone container conventions. Native Windows/macOS packages, remote main and publication are not established by these local tests. Final counts and source/archive hashes belong to the frozen delivery record, not this implementation description.
+Separate synthetic QuickTime MOV cases with a ProRes 422 video track and a 10-bit HEVC video track exercise stream and decoded-frame tags, explicit import, grade preview, SDR output and rejection of a known PQ tag. These fixtures are encoded by FFmpeg and do not establish iPhone or Blackmagic Camera capture conventions.
+
+No private footage, camera reference captures, new paid services or LUT downloads were used. Native Windows/macOS packages, remote main and publication are not established by these local tests. Final counts and source/archive hashes belong to the frozen delivery record, not this implementation description.
 
 ## Competitor comparison and remaining gap
 

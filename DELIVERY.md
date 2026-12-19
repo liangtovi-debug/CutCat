@@ -1,4 +1,18 @@
-# Current local candidate: final A/V preview around the playhead
+# CutCat Studio delivery
+
+## Local validation
+
+The local Windows repair series is based on the studio playback source tree at `d2f0d4f1`. Use the commit and tree in the generated package provenance to identify a particular build. Windows regression, packaging, archived-executable smoke and physical-device acceptance are separate checks. macOS packaging requires a native macOS run. Older milestone notes below describe their respective revisions.
+
+### Project files and generated media
+
+An active track Solo records the original manual mutes in project format 46. Turn Solo off before saving for older readers. An ordinary save then uses the earliest supported format for the features actually present.
+
+The native save command checks the serialized 32 MiB reopening limit before replacing the previous project. Keep the `<project>.assets` directory with the project when moving it. It contains managed sounds and the derived clips used by saved freeze frames and reversed footage. Ordinary imported media remain linked to their original locations.
+
+Unsaved edits and recovery snapshots can reference the current user's `CutCat/Generated Media` directory under Local App Data on Windows or Application Support on macOS. These files may still be in use after the application exits. Save and verify the relevant projects and their asset directories before reclaiming that space.
+
+## Historical milestone — final A/V preview around the playhead
 
 Build and play a bounded final SDR range (default ±2 seconds), with loop,
 original clip/global clocks and 48 kHz stereo mixing. No timeline/schema/history
@@ -14,7 +28,7 @@ is part of this round.
 
 > New reconstructed candidate: [exact affine-linked A/V through-split](docs/AFFINE_LINKED_PAIR_SPLIT.md) preserves each role's J/L outer edges and residual tail. No historical validation is transferred to this candidate.
 
-# Current candidate: paired-edge trim for affine-linked J/L pairs (schema43 unchanged)
+## Historical milestone — paired-edge trim for affine-linked J/L pairs (schema43 unchanged)
 
 Select exactly one complete linked V/A pair and drag either member's corresponding edge. One common integer timeline delta moves both own edges while preserving J/L offsets, independent rational tails and source-audio ownership. The preview shows separate canonical V/A durations; left gain keys rebase by each role's own global sample-boundary difference. Fades stay edge-anchored and audio may change. Affine through-split now has a separate bounded candidate; joint roll remains strict-v1-only. [Workflow, exact contract and evidence limits](docs/AFFINE_LINKED_EDGE_TRIM.md).
 
@@ -22,7 +36,7 @@ Baseline: private main `43022004f40fb6d8fede527121a6f16c52fd2b9f`, 1,054 files, 
 
 ## Previous bounded rounds (historical descriptions below)
 
-# Current candidate: source slip for existing affine-linked J/L pairs (schema43 unchanged)
+## Historical milestone — source slip for existing affine-linked J/L pairs (schema43 unchanged)
 
 Use the existing Joint source slip action with the explicitly active V/A role as the requested source-In anchor. One exact common source delta translates both independent source maps while preserving their J/L timeline edges, unequal rational tails, local keys, ownership and historical mix anchors. Preview/Apply retain worker freshness, one Undo and direct/late-result IME/modal/playback/job guards. [Workflow and exact limits](docs/AFFINE_LINKED_SOURCE_SLIP.md).
 
@@ -30,7 +44,7 @@ Baseline: private J/L source `ef7fa394e3f23b2b8276365f66283b24aa0dba81`, 1,049 f
 
 ## Previous bounded rounds (historical descriptions below)
 
-# Current candidate: joint roll of two adjacent linked A/V pairs (schema42 unchanged)
+## Historical milestone — joint roll of two adjacent linked A/V pairs (schema42 unchanged)
 
 Select exactly two complete adjacent strict linked A/V pairs. The existing roll inspector previews all four roles at one shared absolute timeline cut, preserving both outer endpoints and the active role, then commits once. No new IDs or links, ripple, transition, ownership change or silent extra-selection reduction. Exact rational tails and all hidden right-side keys are retained/rebased; non-fitting fades, source/key bounds, locks and changed historical audio order reject atomically. Audio can intentionally change. [Workflow, exact contract, limits and official comparison](docs/LINKED_AV_PAIR_ROLL.md).
 
@@ -38,7 +52,7 @@ Based on accepted R5 linked-pair split source: schema42, 1,028 files, identity `
 
 ## Previous bounded rounds (historical descriptions below)
 
-# Current candidate: qualified joint linked A/V through-split (schema42 unchanged)
+## Historical milestone — qualified joint linked A/V through-split (schema42 unchanged)
 
 Pause playback, select one complete same-source linked pair and choose Split at playhead. Preview and Apply each verify actual CFR timestamps and complete native-resolution RGB16 legacy/global timing sequences before one atomic edit. Left IDs/link remain; the new right pair is selected with the active V/A role preserved. All hidden keys rebase exactly; crossing fades, changed potential mix order and incompatible PCM sample boundaries reject. [Workflow, exact contract, limits and official comparison](docs/LINKED_AV_PAIR_SPLIT.md).
 
@@ -48,7 +62,7 @@ The candidate also scopes queued form reflow when a hidden top-level controller 
 
 ## Previous bounded rounds (historical descriptions below)
 
-# Current candidate: joint non-ripple linked A/V edge trim (schema42 unchanged)
+## Historical milestone — joint non-ripple linked A/V edge trim (schema42 unchanged)
 
 Select exactly one complete same-source linked pair and drag either edge of either member. Both roles preview together and commit in one Undo, preserving exact source-tail residue, rebasing hidden keys correctly and keeping other objects fixed. Fades retain their frame lengths and follow their edges; newly selected audio is not promised to match retained PCM. Partner collisions, locks, key overflow and changed historical mixing order reject atomically. [Workflow, exactness, safeguards and official comparison](docs/LINKED_AV_EDGE_TRIM.md).
 
@@ -56,7 +70,7 @@ Based on accepted linked-A/V schema42 source (1011 files, tree identity `5f81be5
 
 ## Previous bounded rounds (historical descriptions below)
 
-# Current candidate: persistent same-source linked A/V (schema42)
+## Historical milestone — persistent same-source linked A/V (schema42)
 
 Explicitly link one suppressed V clip and one enabled A clip with identical source/timeline maps. Select/move/delete/copy the complete pair, choose an active V/A role for parameters, and preview/apply exact joint source slip in one Undo. Link/Unlink is metadata only and never restores video audio. This earlier round did not include linked edge trim; the current candidate above adds it. Linked split/ripple/J/L/external sync remain unsupported. [Workflow, safeguards, schema and official comparison](docs/LINKED_AV_EDITING.md).
 
@@ -64,13 +78,13 @@ Based on the accepted 994-file final-frame schema41 source. Render/audio compile
 
 ## Previous bounded round (accepted local source; historical text below)
 
-# Current candidate: final composite still preview (schema41 unchanged)
+## Historical milestone — final composite still preview (schema41 unchanged)
 
 Accepted baseline: `2c70ebb1e31733ee4d95fe20a43152ae0d38f5df`, including clip volume keyframes. This candidate adds only bounded final SDR still feedback. [Scope and gates](docs/FINAL_FRAME_PREVIEW.md). Its focused/pixel/UI/performance evidence does not replace matching frozen aggregate/extraction acceptance. No remote/main/CI or Windows/macOS package result is asserted for this candidate. The older delivery/candidate headings below are historical records, not current status.
 
 
 
-# Current bounded round: strict explicit source-audio reattachment
+## Historical milestone — strict explicit source-audio reattachment
 
 Select exactly one source-audio-suppressed V0/V1 clip and one enabled A0/A1 clip. Preview the **two explicit IDs and the deletion of only that audio clip**, then Apply after a second source check. Both must share the same Media record, timeline start/duration and full exact rational source time map. The video retains every visual/source field and receives the selected audio's gain, mute, fades and effective historical mix slot. User-muted audio remains muted. One Undo restores both original records.
 
@@ -80,7 +94,7 @@ This is a local candidate until matching frozen focused/UI, independent review, 
 
 ## Previous bounded round (historical scope)
 
-# Current bounded round: Separate source audio — independent clips
+## Historical milestone — Separate source audio — independent clips
 
 Choose one committed video clip, explicitly choose free A0/A1, verify a staged preview, then Apply once. The new audio shares the original Media and complete timing/gain/mute/fades; the video's picture is unchanged and its source-audio component is structurally disabled. No extraction, clone-and-mute shortcut, automatic link or group. Delete/move/trim/mute are independent; Undo reverses the separation.
 
@@ -88,7 +102,7 @@ Schema **40** adds strict emission state and a historical summation anchor. Only
 
 ## Previous bounded round (historical scope)
 
-# Current bounded round: private whole-clip Copy / Paste
+## Historical milestone — private whole-clip Copy / Paste
 
 Copy committed clips and complete groups, then paste at the captured playhead or an explicitly entered project frame on original tracks with relative gaps. Whole timing/grade/effect/animation/audio parameters are frozen independently; source files are shared, freshly checked and never copied. Collision, locks, transition endpoints and incompatible sample phases reject atomically. One Undo restores the original project.
 
@@ -104,7 +118,7 @@ Schema **39** adds fixed project-frame point/range annotations, names/comments, 
 
 ## Previous bounded round (historical scope)
 
-# Current bounded round: close one captured interior gap
+## Historical milestone — close one captured interior gap
 
 Choose an explicit target track and Capture playhead, preview its real-neighbor gap, then Apply once. **No real clip is deleted.** Optional tracks/captions/stickers translate as whole records; intersections reject and unchecked items remain fixed. Exact local audio and one common sample shift are required even for target-only gap closure.
 
@@ -112,7 +126,7 @@ Schema **38**, renderers/audio compilers, dependencies and old ripple policies u
 
 ## Previous bounded round (historical scope)
 
-# Current bounded round: safe ripple delete with explicit participants
+## Historical milestone — safe ripple delete with explicit participants
 
 Fixes fractional-frame downstream sample/fade corruption in the existing same-track action. A separate per-operation preview can include other Clip tracks, captions and stickers, deleting only the selected committed clip. Any intersecting follower rejects; unchecked items remain fixed and may lose synchronization. Exact local audio and common negative sample displacement are required.
 
@@ -120,7 +134,7 @@ Schema **38**, renderer/audio compilers and dependencies unchanged. [Workflow, e
 
 ## Previous bounded round (historical scope)
 
-# Current bounded round: explicit Source Insert participation
+## Historical milestone — explicit Source Insert participation
 
 Choose additional Clip tracks and independently move downstream captions/stickers for one Insert. Destination-only remains the unchanged default. Crossing followers reject rather than split/stretch; nonparticipants stay fixed. All changed collections commit together, with one Undo. Cross-participant audio additionally requires one common integer sample displacement, not just local compiler equality.
 
@@ -134,7 +148,7 @@ Exact named source selections now persist as metadata and can be freshly verifie
 
 ## Prior delivery records
 
-# Current bounded round: source marks → single-track Insert v1
+## Historical milestone — source marks → single-track Insert v1
 
 The source viewer now offers explicit **Insert / Overwrite**. Insert preserves eligible existing source content, splits at an interior destination and shifts only the chosen track's downstream clips by the selection length. **Other tracks, captions and stickers remain fixed: this is not cross-track synchronization.**
 
@@ -144,7 +158,7 @@ Local candidate only. Matching frozen-source focused/UI, independent review, agg
 
 ## Previous bounded rounds (historical scope)
 
-# Current bounded round: exact source-audio windows
+## Historical milestone — exact source-audio windows
 
 Late AAC/MP3/FLAC and embedded-audio source windows use sparse session-only exact f32 preparation, without input seeking or changing schema37/rendering. The 30-second selected/proof limit remains. [Behavior, resource limits, measured cold/warm costs and paid-editor gaps](docs/EXACT_SOURCE_AUDIO_CACHE.md).
 
@@ -152,7 +166,7 @@ Local candidate only: focused tests are not final aggregate acceptance, and no r
 
 ## Previous bounded rounds
 
-# Current bounded round: non-destructive media bins
+## Historical milestone — non-destructive media bins
 
 Local-only schema35 source. Nested manual bins, scoped text/type/usage filters, explicit media moves, empty-bin deletion and unused project-entry removal. No original media files are moved or deleted. Asynchronous imports validate the captured project/destination and commit accepted files in one undo step. [Scope and limitations](docs/MEDIA_BINS.md).
 
@@ -160,13 +174,13 @@ Acceptance requires matching frozen-source full-suite, independent review, UI an
 
 ## Previous bounded rounds
 
-# Current bounded round: accessible build help
+## Historical milestone — accessible build help
 
 Local source only. Screen-bounded, selectable and scrollable About/help with persistent Close, Tab/Shift-Tab, Enter and Escape access. English/Chinese and large-font high-DPI offscreen checks do not establish native desktop or screen-reader validation. [Scope](docs/HELP_ACCESSIBILITY.md). Matching frozen full-suite, independent review and fresh-extraction receipts are required for acceptance. No remote writes, hosted CI, new native packages, Library publication or dependency changes.
 
 ## Previous bounded rounds
 
-# Current bounded round: measured loudness master-gain proposal
+## Historical milestone — measured loudness master-gain proposal
 
 Local source only, schema34 unchanged. An optional target/estimated-peak ceiling produces a conservative starting gain, followed by actual cancellable detached draft measurement and explicit Apply with fresh source/context verification. Manual gain remains available. No normalization, limiter, compressor or encoded-output guarantee. [Scope and limitations](docs/MEASURED_LOUDNESS_PROPOSAL.md).
 
@@ -174,7 +188,7 @@ Acceptance requires the matching frozen full-suite, independent review, UI and f
 
 ## Previous bounded rounds
 
-# Current bounded round: final mix audio analysis
+## Historical milestone — final mix audio analysis
 
 Local source only. Explicit cancellable pre-encoding stereo analysis uses the export audio builder; adds bounded four-times FIR estimated true peak (dBTP), with no automatic gain changes, live meters or compliance claim. Schema33 unchanged. See [scope and limits](docs/ESTIMATED_TRUE_PEAK.zh-CN.md). Acceptance is conditional on matching frozen full-suite, independent review and extracted archive receipts. No new native Windows/macOS package, remote write, hosted CI or Library publication is included. Historical results below do not establish this round's acceptance.
 

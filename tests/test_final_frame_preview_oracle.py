@@ -51,7 +51,7 @@ def test_exact_full_composite_preencoding_bytes(fixture_source, variant):
 
 def test_frozen_renderer_is_not_candidate_frame_code():
     root = frozen_baseline()
-    assert not (root/'lumen/render.py').read_text().find('capture_final_frame') >= 0
+    assert not (root/'lumen/render.py').read_text(encoding='utf-8').find('capture_final_frame') >= 0
 
 
 def test_composite_fixture_exposes_every_feature_omission(tmp_path):

@@ -1,40 +1,18 @@
-# Simple custom model API settings (configuration preparation only)
+# Custom model API
 
-The AI panel's **Custom model API** button opens a bilingual, three-step dialog:
-1. Add a provider: optional name, HTTPS API base address, and optional key.
-2. Choose a model: enter the exact model ID from that provider.
-3. Start chatting: visibly unavailable until a real transport is implemented.
+Open **Custom model API** in the AI panel to configure a provider for the current session. Enter the provider's HTTPS base address and either type a model ID or choose **Fetch model list**. **Check fields** validates the format locally. **Fetch model list** sends an authenticated HTTPS request to the selected provider. A change of host, scheme or port clears the previous credential from the editor. A path change on the same HTTPS origin retains it.
 
-This follows the supplied visual reference's numbered, plain-language guidance.
-**Check fields** checks local format only. **Test connection** is disabled and its
-reason is shown. **Apply for this session** keeps the entered values only in this
-running application and does not switch the existing offline editor to a remote
-provider. The dialog does not fetch models, call an API, validate the key, spend
-money, or send captions/media. A provider may require `/v1`; the app does not guess
-or append a version. Operation URLs such as `/chat/completions` are rejected in
-favor of the provider's API base address.
+**Apply for this session** replaces the in-memory configuration. Closing or cancelling the dialog preserves the previous session. The editor masks keys by default and keeps credentials out of project files, settings and logs. When a base address contains the entered key, validation rejects it. The client rejects redirects and verifies TLS certificates.
 
-## Privacy and state
+## What is sent
 
-The key is optional for preparation, masked by default, and reveal is explicit.
-No key is prefilled from a conversation or environment variable. Neither the key
-nor other API settings are written to disk, project files, a registry, or logs.
-Session representation and errors omit secrets. Input validation rejects control
-characters; URL validation requires HTTPS and rejects userinfo, query/fragment,
-escaped separators, traversal and obvious operation endpoints. No connection is
-made even for private/local hostnames. These checks are not a claim that a domain
-is trustworthy or reachable, and do not substitute for future outbound consent.
+| User action | Data sent to the selected service |
+| --- | --- |
+| Fetch the model list | Credentials in the protocol's authentication header and the catalog request. |
+| Approve API routing for a movie edit | The reviewed editing request and protocol fields. |
+| Approve a dialogue plan | The reviewed local transcript excerpts and planning context. |
+| Approve a visual plan | The reviewed sample stills, represented as JPEG images, and planning context. |
 
-Cancel/close leaves the existing session unchanged. Unchanged Apply preserves its
-identity. Changed Apply creates a new immutable session and invalidates old
-editing previews; no project or undo mutation occurs. Applying settings is not
-approval to send them to a provider or apply an edit. The controlled proposal
-preview always requires its own exact local confirmation.
+Movie planning presents its own confirmation before the corresponding request. Review the destination and displayed payload each time. The offline editor remains available without credentials. The controlled local Agents preview uses a separate test-model adapter.
 
-This is Python process-memory retention, not a secure enclave or a guarantee of
-memory zeroization. Persistent secure credential storage and any real remote
-adapter are out of scope. The existing optional SDK adapter remains explicitly
-local-fake-only, and default editing still works without that SDK installed.
-
-Validation uses synthetic `.invalid` URLs and synthetic keys only. Linux offscreen
-Qt screenshots and tests do not certify Windows/macOS native behavior.
+Python keeps session data in process memory. Closing a dialog drops its references; the operating system and interpreter determine when memory is reclaimed.

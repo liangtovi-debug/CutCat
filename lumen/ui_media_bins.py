@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QSize, QMimeData, QRect, QRectF
 from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from shiboken6 import isValid
-from PySide6.QtWidgets import QAbstractItemView, QListView, QSizePolicy, QSplitter, QTreeWidget, QTreeWidgetItem, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QListView, QSizePolicy, QSplitter, QTreeWidget, QTreeWidgetItem, QInputDialog, QMessageBox, QFileDialog
 from .i18n import tr, tr_error
 from .i18n_widgets import QWidget, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QLabel
 from .ui_thumbnails import ThumbnailController
@@ -18,6 +18,9 @@ from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout
 # Model IDs are strings; integer virtual scopes cannot collide with user IDs.
 ALL_MEDIA = -1
 UNFILED_MEDIA = -2
+# Virtual scope. It is deliberately not a persisted MediaBin because the
+# audio library must be present in every project and must not affect old files.
+AUDIO_MEDIA = -3
 ROLE = Qt.ItemDataRole.UserRole
 MEDIA_MIME = 'application/x-cutcat-media-id'
 MEDIA_BATCH_MIME = 'application/x-cutcat-media-ids'
@@ -136,6 +139,7 @@ def visible_media(project, scope=ALL_MEDIA, query='', kind='all', usage='all'):
     return [m for m in project.media
             if (scope == ALL_MEDIA or
                 (scope == UNFILED_MEDIA and m.id not in membership) or
+                (scope == AUDIO_MEDIA and m.has_audio and not m.has_video) or
                 membership.get(m.id) == scope)
             and (not needle or needle in m.name.casefold() or needle in m.path.casefold())
             and (kind == 'all' or (kind == 'video' and m.has_video) or
@@ -178,6 +182,8 @@ class MediaBinsMixin:
         for label, icon_name, callback in [
             ('New bin', 'icon-folder-plus.svg', self.create_media_bin_dialog),
             ('Rename bin', 'icon-rename.svg', self.rename_media_bin_dialog),
+            ('Import audio', 'icon-tab-audio.svg', self.import_audio_dialog),
+            ('Import audio from link', 'icon-plus.svg', self.import_audio_url_dialog),
         ]:
             header_bar.addWidget(self._icon_button(tr(label), icon_name, callback, width=28))
         self._media_grid_mode = False
@@ -272,6 +278,10 @@ class MediaBinsMixin:
             if entry.parent_id in nodes: nodes[entry.parent_id].addChild(item)
             else: self.media_tree.addTopLevelItem(item)
             item.setExpanded(entry.id in expanded)
+        # Keep this virtual item after user bins so existing projects retain
+        # their tree order while every project gets a discoverable audio shelf.
+        audio_item = QTreeWidgetItem([tr('Audio library')]); audio_item.setData(0, ROLE, AUDIO_MEDIA); audio_item.setIcon(0, folder_icon)
+        self.media_tree.addTopLevelItem(audio_item); nodes[AUDIO_MEDIA] = audio_item
         self.media_scope = selected if selected in nodes else ALL_MEDIA
         self.media_tree.setCurrentItem(nodes[self.media_scope])
         self.media_tree.blockSignals(False)
@@ -284,6 +294,11 @@ class MediaBinsMixin:
         for index, label in ((0, 'All media'), (1, 'Unfiled media')):
             item = self.media_tree.topLevelItem(index)
             if item is not None: item.setText(0, tr(label))
+        for index in range(self.media_tree.topLevelItemCount()):
+            item = self.media_tree.topLevelItem(index)
+            if item is not None and item.data(0, ROLE) == AUDIO_MEDIA:
+                item.setText(0, tr('Audio library'))
+                break
         media = {m.id: m for m in self.project.media}
         for index in range(self.bin.count()):
             item = self.bin.item(index)
@@ -597,7 +612,7 @@ class MediaBinsMixin:
         self.refresh_media_results()
 
     def _real_media_bin(self):
-        return self.media_scope if self.media_scope not in (ALL_MEDIA, UNFILED_MEDIA) else None
+        return self.media_scope if self.media_scope not in (ALL_MEDIA, UNFILED_MEDIA, AUDIO_MEDIA) else None
 
     def create_media_bin_dialog(self):
         name, ok = QInputDialog.getText(self, tr('New bin'), tr('Bin name'))
@@ -709,6 +724,97 @@ class MediaBinsMixin:
                         self.bin.setCurrentItem(item, QtCoreSelection.NoUpdate); item.setSelected(True)
             if errors: QMessageBox.warning(self, tr('Some media could not be imported'), '\n'.join(errors))
         self.start_job(tr('Inspecting media…'), operation, success, 'import',
+                       before_start=lambda job: lifecycle.update(job=job), is_current=current)
+
+    def import_audio_dialog(self):
+        """Import audio files or videos into the dedicated Audio library."""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, tr('Import audio or extract from video'), '',
+            tr('Audio and video (*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.aif *.aiff *.mp4 *.mov *.mkv *.webm *.avi *.m4v);;All files (*)'),
+        )
+        if paths:
+            self.import_audio_sources(paths)
+
+    def import_audio_url_dialog(self):
+        url, ok = QInputDialog.getText(
+            self, tr('Import audio from link'), tr('Direct audio or video URL'),
+            text='https://',
+        )
+        if ok and url.strip():
+            self.import_audio_sources([url.strip()])
+
+    @staticmethod
+    def _audio_import_cache_dir():
+        # External downloads are copied to a stable application-owned cache so
+        # a project never points at a temporary HTTP response body.
+        return Path.home() / 'CutCat' / 'audio-cache'
+
+    def import_audio_sources(self, sources):
+        if self.import_job or self.closing:
+            return
+        sources = tuple(str(s).strip() for s in sources if str(s).strip())
+        if not sources:
+            return
+        # Importing from the Audio shelf never creates a filesystem bin. It
+        # remains a virtual category and therefore works in legacy projects.
+        destination = self._real_media_bin()
+        editor = self.editor; session = editor.session_id
+        self._media_import_generation += 1
+        generation = self._media_import_generation
+        from . import audio_media_import
+        def operation(cancel, progress):
+            results, errors = [], []
+            seen = set()
+            for index, source in enumerate(sources):
+                if cancel.is_set():
+                    break
+                key = source.casefold() if audio_media_import.is_media_url(source) else os.path.normcase(source)
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    media, _kind = audio_media_import.prepare_audio_media(
+                        source, self._audio_import_cache_dir(), cancel,
+                        lambda p, i=index: progress((i + p) / max(1, len(sources))),
+                    )
+                    results.append(media)
+                except Exception as exc:
+                    errors.append(tr('{name}: {error}', name=Path(source).name or source, error=tr_error(exc)))
+                progress((index + 1) / max(1, len(sources)))
+            return results, errors
+        lifecycle = {}
+        def current():
+            job = lifecycle.get('job')
+            return (job is not None and self.import_job is job and not self.closing
+                    and self.editor is editor and editor.session_id == session
+                    and generation == self._media_import_generation)
+        def success(result):
+            job = lifecycle.get('job')
+            if lifecycle.get('accepted') or not current() or job.cancel.is_set():
+                return
+            lifecycle['accepted'] = True
+            media, errors = result
+            if destination is not None and not any(b.id == destination for b in self.project.media_bins):
+                errors.append(tr('Import discarded: destination bin no longer exists.'))
+                media = []
+            try:
+                added = editor.import_media_batch(media, destination)
+            except Exception as exc:
+                added = []; errors.append(tr_error(exc))
+            if added:
+                self.changed()
+                self.media_scope = AUDIO_MEDIA
+                self.refresh_media_browser()
+                imported = {m.id for m in added}
+                self.bin.clearSelection()
+                for i in range(self.bin.count()):
+                    item = self.bin.item(i)
+                    if item.data(ROLE) in imported:
+                        self.bin.setCurrentItem(item, QtCoreSelection.NoUpdate); item.setSelected(True)
+                self.statusBar().showMessage(tr('Added {count} audio item(s) to Audio library.', count=len(added)), 6000)
+            if errors:
+                QMessageBox.warning(self, tr('Some audio could not be imported'), '\n'.join(errors))
+        self.start_job(tr('Analyzing audio sources…'), operation, success, 'audio_import',
                        before_start=lambda job: lifecycle.update(job=job), is_current=current)
 
 

@@ -40,20 +40,21 @@ def main(argv=None):
     from PySide6.QtWidgets import QApplication, QMessageBox
     from PySide6.QtGui import QIcon
     app = QApplication(argv or sys.argv)
+    # Validate the packaged caption runtime before single-instance routing.
+    # A secondary launch must still report a broken installation instead of
+    # silently returning success because another process owns the lock.
+    from .caption_runtime import CaptionRuntimeError, require_capability
+    try:
+        require_capability()
+    except CaptionRuntimeError as error:
+        QMessageBox.critical(None, display_name(), str(error))
+        return 2
     instance_guard = None
     if os.environ.get('CUTCAT_ALLOW_MULTI_INSTANCE') != '1':
         from .single_instance import SingleInstanceGuard
         instance_guard = SingleInstanceGuard()
         if not instance_guard.acquire(activate_payload={'action': 'activate', 'args': args[1:]}):
             return 0
-    from .caption_runtime import CaptionRuntimeError, require_capability
-    try:
-        require_capability()
-    except CaptionRuntimeError as error:
-        if instance_guard is not None:
-            instance_guard.release()
-        QMessageBox.critical(None, display_name(), str(error))
-        return 2
     from .ui import MainWindow
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / 'assets' / 'app' / 'cutcat.png')))
     app.setApplicationName('Lumen Edit')
@@ -71,7 +72,7 @@ def main(argv=None):
         from PySide6.QtCore import QTimer
         if cli_project:
             QTimer.singleShot(0, lambda p=cli_project: window.original.open_project_path(p, confirm_discard=False))
-        else:
+        elif hasattr(window, 'original'):
             QTimer.singleShot(0, window.original.open_project_manager_on_launch)
     return app.exec()
 

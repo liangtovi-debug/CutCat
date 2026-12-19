@@ -616,7 +616,9 @@
     "tests/test_studio_canvas_specs_hd.py": 3.0,
     "tests/test_update_checker.py": 3.0,
     "tests/test_ux_polish_round82.py": 3.0,
-    "tests/test_wink_v3_and_freefall_agent.py": 3.0
+    "tests/test_wink_v3_and_freefall_agent.py": 3.0,
+    "tests/test_agent_api_fix.py": 3.0,
+    "tests/test_audio_media_import.py": 3.0
   },
   "notes": "Scheduling estimates only, not timeout authorization or a Windows runtime guarantee. Native complete passing-module spans padded 25% + 2s (minimum 4s). Unmeasured nodes use 2s/node (minimum 5s/module), or existing Linux range weights x1.5 when larger. Modified runner/policy test modules use at least 2s/new collected node; measured old spans are not claims for added tests. Known measurements mix a previous two-worker full run and a newer one-worker targeted run. All nodes are collected anew; missing module weights fail closed.",
   "provenance": {

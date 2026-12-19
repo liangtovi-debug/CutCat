@@ -257,7 +257,8 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                 '-color_trc', 'bt709', '-colorspace', 'rgb',
                 '-protocol_whitelist', 'file,pipe', '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3',
                 '-pix_fmt', 'gbrp16le', '-threads', '1', '-color_range', 'pc',
-                '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb', str(target)],
+                '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb',
+                '-f', 'matroska', str(target)],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_log)
             processes.append(encoder)
             watcher = threading.Thread(target=watch, daemon=True)
@@ -349,6 +350,11 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
         except Exception as exc:
             if failures:
                 raise failures[0] from exc
+            # The watcher may kill FFmpeg between the cancellation check and
+            # the next pipe write. Preserve cancellation semantics instead of
+            # leaking a platform-specific BrokenPipe.
+            if cancel is not None and cancel.is_set():
+                raise cancelled_type('Render cancelled.') from exc
             if isinstance(exc, error_type):
                 raise
             raise error_type(f'Float grading failed: {exc}') from exc

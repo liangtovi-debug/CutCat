@@ -2,6 +2,7 @@
 
 ZH_CN = {
     'Import LUT folder': '导入 LUT 文件夹',
+    'Bundled technical · {name}': '内置技术参考 · {name}',
     'Scan a local folder and validate every .cube LUT before adding it to the color library.': '扫描本地文件夹，校验每个 .cube LUT 后加入调色库。',
     'Imported LUT library': '已导入的 LUT 库',
     'Choose an imported LUT…': '选择已导入的 LUT…',

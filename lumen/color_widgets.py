@@ -618,10 +618,10 @@ class CurveEditor(QWidget):
         self._hover_idx = None
         self._channel_color = '#ebe6ff'
         locale_events.changed.connect(self.update)
-        self.setMinimumSize(200, 178)
+        self.setMinimumSize(200, 220)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setToolTip(tr('Drag points. Double-click adds; right-click or Delete removes interior points. Endpoints stay at x=0/1. Output range −1 to 2.'))
+        self.setToolTip(tr('Drag points. Double-click adds; right-click or Delete removes interior points. Endpoints stay at x=0/1. The 0–1 tonal range is enlarged for precision; out-of-range points expand the view.'))
 
     def set_channel_color(self, color_hex: str) -> None:
         if color_hex and color_hex != self._channel_color:
@@ -643,15 +643,24 @@ class CurveEditor(QWidget):
     def plot_rect(self):
         return QRectF(30, 12, self.width() - 45, self.height() - 40)
 
+    def display_y_bounds(self):
+        """Keep the useful 0–1 tonal range large while retaining creative headroom."""
+        values = [float(point[1]) for point in self.points]
+        lo = min(-0.25, min(values, default=0.0) - 0.08)
+        hi = max(1.25, max(values, default=1.0) + 0.08)
+        return max(-1.0, lo), min(2.0, hi)
+
     def to_screen(self, point):
         r = self.plot_rect()
-        return QPointF(r.left() + point[0] * r.width(), r.bottom() - (point[1] + 1) / 3 * r.height())
+        lo, hi = self.display_y_bounds()
+        return QPointF(r.left() + point[0] * r.width(), r.bottom() - (point[1] - lo) / (hi - lo) * r.height())
 
     def from_screen(self, p):
         r = self.plot_rect()
+        lo, hi = self.display_y_bounds()
         return [
             max(0., min(1., (p.x() - r.left()) / r.width())),
-            max(-1., min(2., (r.bottom() - p.y()) / r.height() * 3 - 1)),
+            max(-1., min(2., lo + (r.bottom() - p.y()) / r.height() * (hi - lo))),
         ]
 
     def nearest(self, pos):
@@ -667,8 +676,12 @@ class CurveEditor(QWidget):
         p.setPen(QPen(QColor('#2c2b42'), 1))
         p.drawRect(r)
 
-        # DaVinci-style 4x4 grid with highlighted 0 / 1 unit bounds
-        for y in (-1, 0, .5, 1, 2):
+        # DaVinci-style grid with highlighted 0 / 1 unit bounds. The view
+        # expands only when a curve actually uses values outside the normal
+        # tonal range, so everyday adjustments get more vertical precision.
+        lo, hi = self.display_y_bounds()
+        grid_values = sorted(set([round(lo, 2), 0.0, .5, 1.0, round(hi, 2)]))
+        for y in grid_values:
             sy = self.to_screen([0, y]).y()
             pen_col = '#383654' if y in (0, 1) else '#212034'
             p.setPen(QPen(QColor(pen_col), 1))
@@ -721,7 +734,7 @@ class CurveEditor(QWidget):
             p.drawText(badge, Qt.AlignmentFlag.AlignCenter, f'In {px:.2f} · Out {py:.2f}')
 
         p.setPen(QColor('#8f8ca6'))
-        p.drawText(30, self.height() - 5, tr('Input 0 → 1  ·  output −1 → 2'))
+        p.drawText(30, self.height() - 5, tr('Input 0 → 1  ·  tonal output 0 → 1 enlarged · range −1 → 2'))
 
     def add_point(self, x, y):
         if len(self.points) >= 32 or not 0 < x < 1 or any(abs(x - p[0]) < 1e-5 for p in self.points):

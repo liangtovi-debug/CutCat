@@ -745,10 +745,15 @@ class Timeline(QWidget):
         target_track = anchor.track
         if len(gesture.clip_ids) == 1 and (
                 gesture.horizontal_dragged or abs(pos.y() - gesture.press_y) >= 4):
-            row = max(0, min(self.project.track_count - 1, int((pos.y() - self.video_tracks_top()) / 53)))
-            track = self.project.track_at_row(row)
-            if self.project.is_video_track(anchor.track) == self.project.is_video_track(track):
-                target_track = track
+            relative_y = pos.y() - self.video_tracks_top()
+            # A drag outside the track stack keeps its original lane. Clamping
+            # to the first/last row made clips jump unexpectedly when users
+            # moved through the ruler or below the timeline.
+            if 0 <= relative_y < 53 * self.project.track_count:
+                row = int(relative_y / 53)
+                track = self.project.track_at_row(row)
+                if self.project.is_video_track(anchor.track) == self.project.is_video_track(track):
+                    target_track = track
         gesture.dragged |= gesture.horizontal_dragged or target_track != anchor.track
         # Changing lanes alone must not snap to a different time.
         delta = round(distance / gesture.scale) if gesture.horizontal_dragged else 0
@@ -3733,6 +3738,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.lut_library_choice.setAccessibleName(tr('Imported LUT library'))
         self.lut_library_choice.addItem(tr('Choose an imported LUT…'), '')
         self.lut_library_choice.currentIndexChanged.connect(self._apply_lut_library_item)
+        self._populate_bundled_lut_library()
         colorlayout.addWidget(self.lut_library_choice)
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
@@ -5798,6 +5804,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.statusBar().showMessage(tr('Loaded {count} local LUTs{invalid}.', count=len(found), invalid=tr(' · skipped {count} invalid files', count=failures) if failures else ''), 6000)
         elif failures:
             self.statusBar().showMessage(tr('No valid .cube LUTs found. Skipped {count} invalid files.', count=failures), 6000)
+
+    def _populate_bundled_lut_library(self):
+        """Expose owned technical reference transforms beside imported LUTs."""
+        root = Path(__file__).resolve().parent / 'assets' / 'luts'
+        if not root.is_dir():
+            return
+        from .color import load_cube
+        for path in sorted(root.glob('*.cube')):
+            try:
+                load_cube(path)
+            except (OSError, ValueError, UnicodeError):
+                continue
+            self.lut_library_choice.addItem(tr('Bundled technical · {name}', name=path.stem), str(path))
 
     def _apply_lut_library_item(self, index: int):
         if self.loading_controls or index <= 0:

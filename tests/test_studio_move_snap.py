@@ -126,6 +126,24 @@ def test_vertical_move_keeps_time_and_validates_destination(
         assert spans(w) == before
 
 
+def test_dragging_outside_track_stack_does_not_clamp_to_first_lane(app, make_editor, tmp_path):
+    w = make_editor()
+    project = populate(w, tmp_path / "outside-track.mov", 22)
+    clip = project.clips[0]
+    t = w.timeline
+    t.scale = 2
+    press = t.rect_for(clip).center().toPoint()
+    # The old clamp mapped this pointer to the first track. It now preserves
+    # the source lane until the pointer re-enters the track stack.
+    end = QPoint(press.x() + 10, 0)
+    QTest.mousePress(t, Qt.MouseButton.LeftButton, pos=press)
+    QTest.mouseMove(t, end)
+    assert t.drag is not None and t.drag.target_track == clip.track
+    assert all(candidate.track == clip.track for candidate in t.drag.candidates)
+    QTest.mouseRelease(t, Qt.MouseButton.LeftButton, pos=end)
+    assert project.clips[0].track == clip.track
+
+
 @pytest.mark.parametrize("target,edge_offset", [(26, 0), (106, 80)])
 def test_move_snap_guide_paints_only_while_aligned(app, make_editor, tmp_path, target, edge_offset):
     w = make_editor()

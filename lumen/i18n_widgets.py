@@ -69,6 +69,14 @@ def _widget(base, text_setter=None):
                     self._translation_bindings.pop('setText', None)
             self.textChanged.connect(edited)
     namespace = {'__init__': __init__, '_translation_base': base, '__module__': __name__}
+    if base in (W.QSpinBox, W.QDoubleSpinBox):
+        # Numeric controls should only change by explicit click, keyboard, or
+        # text entry. A passive pointer wheel over an inspector field is too
+        # easy to trigger while scrolling the panel and silently changes the
+        # grade or edit timing.
+        def wheelEvent(self, event):
+            event.ignore()
+        namespace['wheelEvent'] = wheelEvent
     namespace.update({name: _setter(name, base) for name in _PROPERTIES if hasattr(base, name)})
     if text_setter and hasattr(base, 'clear'):
         def clear(self):

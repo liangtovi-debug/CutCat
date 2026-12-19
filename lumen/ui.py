@@ -90,6 +90,7 @@ from .ui_project_manager import ProjectManagerMixin
 from .ui_beauty import BeautyPanelMixin
 from .ui_mask_key import MaskKeyPanelMixin
 from .ui_card_icons import beauty_tab_icon, color_look_icon, mask_shape_icon, tool_card_icon
+from .color_look_presets import COLOR_LOOK_LABELS, COLOR_LOOK_PRESETS
 from .ui_gap_close import open_gap_close, close_gap_close
 from .ui_loudness_proposal import close_loudness_proposal
 from .ui_source_viewer import open_source_viewer, invalidate_source_viewer, stop_source_audition
@@ -3690,16 +3691,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.color_preset_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.color_preset_choice.setMinimumContentsLength(10)
         self.color_preset_choice.addItem(tr('Choose 1-click look preset…'), '')
-        self.color_preset_choice.addItem(tr('Anime Vibrant'), 'anime_vibrant')
-        self.color_preset_choice.addItem(tr('Cinematic Teal & Orange'), 'cinematic_teal_orange')
-        self.color_preset_choice.addItem(tr('Kodak 2383 Film Print'), 'kodak_2383')
-        self.color_preset_choice.addItem(tr('Warm Sunset'), 'warm_sunset')
-        self.color_preset_choice.addItem(tr('Cool Night'), 'cool_night')
-        self.color_preset_choice.addItem(tr('Bleach Bypass'), 'bleach_bypass')
-        self.color_preset_choice.addItem(tr('Cyberpunk Neon'), 'cyberpunk_neon')
-        self.color_preset_choice.addItem(tr('Film Matte'), 'film_matte')
-        self.color_preset_choice.addItem(tr('Monochrome Noir'), 'monochrome_noir')
-        self.color_preset_choice.addItem(tr('Neutral (Reset)'), 'neutral')
+        for key, (_short, full) in COLOR_LOOK_LABELS.items():
+            if key != 'neutral':
+                self.color_preset_choice.addItem(tr(full), key)
+        self.color_preset_choice.addItem(tr(COLOR_LOOK_LABELS['neutral'][1]), 'neutral')
         self.color_preset_choice.currentIndexChanged.connect(self._apply_color_look_preset)
         self.color_preset_choice.hide()
         colorlayout.addWidget(self.color_preset_choice)
@@ -3723,7 +3718,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.export_lut_quick_button.setToolTip(tr('Export grade as .cube LUT…'))
         self.export_lut_quick_button.setMinimumWidth(0); self.export_lut_quick_button.setStyleSheet('padding: 4px 6px;')
         pro_color_row.addWidget(self.export_lut_quick_button)
+        self.import_lut_folder_button = self._button(tr('Import LUT folder'), self.import_lut_folder)
+        self.import_lut_folder_button.setToolTip(tr('Scan a local folder and validate every .cube LUT before adding it to the color library.'))
+        self.import_lut_folder_button.setMinimumWidth(0); self.import_lut_folder_button.setStyleSheet('padding: 4px 6px;')
+        pro_color_row.addWidget(self.import_lut_folder_button)
         colorlayout.addLayout(pro_color_row)
+        self.lut_library_choice = QComboBox()
+        self.lut_library_choice.setAccessibleName(tr('Imported LUT library'))
+        self.lut_library_choice.addItem(tr('Choose an imported LUT…'), '')
+        self.lut_library_choice.currentIndexChanged.connect(self._apply_lut_library_item)
+        colorlayout.addWidget(self.lut_library_choice)
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
         colorlayout.addWidget(self.color_tabs)
@@ -5484,18 +5488,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         cur_item = self.color_look_gallery.currentItem()
         if cur_item is not None:
             cur_key = str(cur_item.data(Qt.ItemDataRole.UserRole) or '')
-        specs = (
-            ('anime_vibrant', tr('Anime Vibrant'), tr('Anime Vibrant')),
-            ('cinematic_teal_orange', tr('Teal & Orange'), tr('Cinematic Teal & Orange')),
-            ('kodak_2383', tr('Kodak 2383'), tr('Kodak 2383 Film Print')),
-            ('warm_sunset', tr('Warm Sunset'), tr('Warm Sunset')),
-            ('cool_night', tr('Cool Night'), tr('Cool Night')),
-            ('bleach_bypass', tr('Bleach'), tr('Bleach Bypass')),
-            ('cyberpunk_neon', tr('Cyberpunk'), tr('Cyberpunk Neon')),
-            ('film_matte', tr('Film Matte'), tr('Film Matte')),
-            ('monochrome_noir', tr('Noir B&W'), tr('Monochrome Noir')),
-            ('neutral', tr('Reset Look'), tr('Neutral (Reset)')),
-        )
+        specs = tuple((key, tr(short), tr(full))
+                      for key, (short, full) in COLOR_LOOK_LABELS.items())
         self.color_look_gallery.blockSignals(True)
         self.color_look_gallery.clear()
         for idx, (key, short, full) in enumerate(specs):
@@ -5534,20 +5528,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.color_preset_choice.blockSignals(True)
         self.color_preset_choice.setCurrentIndex(0)
         self.color_preset_choice.blockSignals(False)
-        presets = {
-            'neutral': {},
-            'anime_vibrant': dict(contrast=1.12, saturation=1.32, shadows=0.06, highlights=0.05, temperature=0.04),
-            'cinematic_teal_orange': dict(contrast=1.18, saturation=1.12, temperature=0.14, tint=-0.06,
-                                          shadows=-0.08, highlights=0.06, lift=(-0.03, 0.01, 0.04), gain=(1.08, 1.0, 0.92)),
-            'kodak_2383': dict(contrast=1.22, saturation=1.08, temperature=0.08, tint=-0.03,
-                               shadows=-0.06, highlights=0.08, lift=(-0.02, 0.0, 0.03), gamma=(1.02, 1.0, 0.96), gain=(1.06, 1.01, 0.94)),
-            'warm_sunset': dict(linear_exposure=0.1, contrast=1.08, saturation=1.22, temperature=0.28, tint=0.04, highlights=0.08),
-            'cool_night': dict(linear_exposure=-0.15, contrast=1.15, saturation=0.92, temperature=-0.26, tint=-0.04, shadows=-0.1),
-            'bleach_bypass': dict(contrast=1.35, saturation=0.45, shadows=-0.12, highlights=0.14),
-            'cyberpunk_neon': dict(contrast=1.24, saturation=1.42, temperature=-0.16, tint=0.22, lift=(0.04, -0.02, 0.06)),
-            'film_matte': dict(contrast=0.92, saturation=0.86, shadows=0.12, highlights=-0.08, lift=(0.03, 0.03, 0.04)),
-            'monochrome_noir': dict(contrast=1.32, saturation=0.0, shadows=-0.12, highlights=0.12),
-        }
+        presets = COLOR_LOOK_PRESETS
         if preset not in presets:
             return
         targets = [c for c in self.project.clips if c.id in self.selected_clip_ids and self.project.is_video_track(c.track)]
@@ -5784,6 +5765,46 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             except Exception as exc:
                 QMessageBox.warning(self, tr('Could not load LUT'), tr_error(exc)); return
             grade = copy.deepcopy(c.grade); grade.lut_path = path; self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
+
+    def import_lut_folder(self):
+        """Validate a local .cube directory and expose it as a reusable session library."""
+        folder = QFileDialog.getExistingDirectory(self, tr('Choose LUT folder'))
+        if not folder:
+            return
+        from .color import load_cube
+        root = Path(folder).expanduser().resolve()
+        found = []
+        failures = 0
+        for path in sorted(root.rglob('*.cube')):
+            try:
+                load_cube(path)
+            except (OSError, ValueError, UnicodeError):
+                failures += 1
+                continue
+            found.append(path)
+        self.lut_library_choice.blockSignals(True)
+        self.lut_library_choice.clear()
+        self.lut_library_choice.addItem(tr('Choose an imported LUT…'), '')
+        for path in found:
+            self.lut_library_choice.addItem(path.name, str(path))
+        self.lut_library_choice.blockSignals(False)
+        if found:
+            self.lut_library_choice.setCurrentIndex(1)
+            self.statusBar().showMessage(tr('Loaded {count} local LUTs{invalid}.', count=len(found), invalid=tr(' · skipped {count} invalid files', count=failures) if failures else ''), 6000)
+        elif failures:
+            self.statusBar().showMessage(tr('No valid .cube LUTs found. Skipped {count} invalid files.', count=failures), 6000)
+
+    def _apply_lut_library_item(self, index: int):
+        if self.loading_controls or index <= 0:
+            return
+        path = self.lut_library_choice.itemData(index)
+        c = self.selected_parameter_clip()
+        if not path or c is None:
+            return
+        grade = copy.deepcopy(c.grade)
+        grade.lut_path = str(path)
+        grade.lut_strength = 1.0
+        self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
 
     def _sample_clip_rgb_for_color(self, clip):
         import numpy as np

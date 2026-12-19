@@ -20,27 +20,13 @@ from uuid import uuid4
 from .beauty import BeautySettings, WINK_BEAUTY_PRESETS
 from .clip_composite import ClipComposite
 from .clip_mask import BLEND_MODES, ClipMask, MASK_SHAPES, SPATIAL_KEY_MODES, SpatialKeySettings
+from .color_look_presets import COLOR_LOOK_PRESETS
 from .model import Caption, ClipEffect, Editor, Grade, Project
 from .quick_movie import build_movie_draft
 
 
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_INFO = {'name': 'cutcat-studio-mcp', 'version': '1.0.0'}
-
-COLOR_LOOK_PRESETS: dict[str, dict[str, Any]] = {
-    'neutral': {},
-    'anime_vibrant': dict(contrast=1.12, saturation=1.32, shadows=0.06, highlights=0.05, temperature=0.04),
-    'cinematic_teal_orange': dict(contrast=1.18, saturation=1.12, temperature=0.14, tint=-0.06,
-                                  shadows=-0.08, highlights=0.06, lift=[-0.03, 0.01, 0.04], gain=[1.08, 1.0, 0.92]),
-    'kodak_2383': dict(contrast=1.22, saturation=1.08, temperature=0.08, tint=-0.03,
-                       shadows=-0.06, highlights=0.08, lift=[-0.02, 0.0, 0.03], gamma=[1.02, 1.0, 0.96], gain=[1.06, 1.01, 0.94]),
-    'warm_sunset': dict(linear_exposure=0.1, contrast=1.08, saturation=1.22, temperature=0.28, tint=0.04, highlights=0.08),
-    'cool_night': dict(linear_exposure=-0.15, contrast=1.15, saturation=0.92, temperature=-0.26, tint=-0.04, shadows=-0.1),
-    'bleach_bypass': dict(contrast=1.35, saturation=0.45, shadows=-0.12, highlights=0.14),
-    'cyberpunk_neon': dict(contrast=1.24, saturation=1.42, temperature=-0.16, tint=0.22, lift=[0.04, -0.02, 0.06]),
-    'film_matte': dict(contrast=0.92, saturation=0.86, shadows=0.12, highlights=-0.08, lift=[0.03, 0.03, 0.04]),
-    'monochrome_noir': dict(contrast=1.32, saturation=0.0, shadows=-0.12, highlights=0.12),
-}
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {

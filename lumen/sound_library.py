@@ -350,6 +350,23 @@ def builtin_sounds() -> list[SoundEntry]:
     return entries
 
 
+def extended_builtin_sounds() -> list[SoundEntry]:
+    """Load the optional procedural pack while preserving the stable base catalog."""
+    try:
+        root = _directory(_path(_BUILTIN_ROOT).resolve(strict=True))
+        catalog = _json(root / 'extended_catalog.json')
+    except OSError as exc:
+        raise SoundLibraryError('Extended sound assets are missing.') from exc
+    if (not isinstance(catalog, dict) or type(catalog.get('version')) is not int
+            or catalog['version'] != 1 or not isinstance(catalog.get('sounds'), list)
+            or len(catalog['sounds']) > 1024):
+        raise SoundLibraryError('Only sound catalog version 1 is supported.')
+    entries = [_entry(item, root, external=False) for item in catalog['sounds']]
+    if len({entry.id for entry in entries}) != len(entries) or len({entry.path for entry in entries}) != len(entries):
+        raise SoundLibraryError('Extended sound catalog contains duplicate identifiers.')
+    return entries
+
+
 def local_sounds(root) -> list[SoundEntry]:
     """Read verified local entries; isolate corrupt or incomplete sidecars."""
     path = _path(root)
@@ -638,7 +655,9 @@ def import_sound(path, root, cancel=None) -> SoundEntry:
                 _cancelled(cancel)
                 return entry
             target_wav = destination / data['file']
-            metadata = (json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode('utf-8')
+            # Keep sidecars ASCII-safe so Windows locale readers cannot turn a
+            # valid imported sound into a false corruption report.
+            metadata = (json.dumps(data, ensure_ascii=True, sort_keys=True, indent=2) + '\n').encode('utf-8')
             metadata_path = stage / 'asset.json'
             metadata_path.write_bytes(metadata)
             new_wav = new_sidecar = False

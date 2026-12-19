@@ -32,7 +32,8 @@ NEW_EFFECT_KINDS = (
     'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic',
     'fisheye_lens', 'ghost_trail', 'mirror_split',
     'portrait_glow', 'portrait_silhouette',
-    'face_brighten', 'face_clarity',
+    'face_brighten', 'face_clarity', 'sepia_tone', 'monochrome', 'sharpen',
+    'saturation_boost', 'negative',
 )
 
 

@@ -220,7 +220,59 @@ def mini_rocket(output):
     _finish(image, p, output)
 
 
-EXTRA_STICKERS = (candy_heart, flash_bolt, focus_arrow, happy_sun, chat_dots, mini_rocket)
+def warning_triangle(output):
+    image, p = _canvas()
+    _outlined(p, _polygon([(128, 24), (226, 210), (30, 210)]), '#ffc857', '#d87c2f')
+    p.setPen(QPen(QColor('#5d2c3b'), 15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(128, 82, 128, 145); p.drawEllipse(QPointF(128, 177), 7, 7)
+    _finish(image, p, output)
+
+
+def confetti(output):
+    image, p = _canvas()
+    colors = ('#ff5f7e', '#5cd9ff', '#ffd15c', '#a88bff', '#64e38d')
+    for index in range(24):
+        x = 35 + (index * 47) % 190; y = 28 + (index * 71) % 198
+        p.save(); p.translate(x, y); p.rotate(index * 23)
+        p.setBrush(QColor(colors[index % len(colors)])); p.drawRoundedRect(QRectF(-7, -17, 14, 34), 5, 5); p.restore()
+    _finish(image, p, output)
+
+
+def music_note(output):
+    image, p = _canvas()
+    p.setPen(QPen(QColor('#e9dbff'), 14, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(155, 45, 155, 170); p.drawLine(155, 45, 213, 30); p.drawLine(213, 30, 213, 146)
+    p.setBrush(QColor('#9276ff')); p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(QPointF(118, 180), 32, 25); p.drawEllipse(QPointF(176, 155), 32, 25)
+    _finish(image, p, output)
+
+
+def speech_bubble(output):
+    image, p = _canvas(); bubble = QPainterPath(); bubble.addRoundedRect(QRectF(28, 36, 200, 145), 36, 36)
+    bubble = bubble.united(_polygon([(72, 168), (58, 220), (116, 177)]))
+    _outlined(p, bubble, '#5d8dff', '#3452b7')
+    p.setBrush(QColor('#f2f6ff')); p.setPen(Qt.PenStyle.NoPen)
+    for x in (82, 128, 174): p.drawEllipse(QPointF(x, 108), 10, 10)
+    _finish(image, p, output)
+
+
+def fire_flame(output):
+    image, p = _canvas()
+    outer = QPainterPath(QPointF(128, 224)); outer.cubicTo(28, 196, 62, 102, 120, 76); outer.cubicTo(116, 40, 145, 24, 164, 18); outer.cubicTo(156, 78, 218, 88, 226, 148); outer.cubicTo(238, 210, 170, 229, 128, 224)
+    _outlined(p, outer, '#ff6b42', '#bf3151'); p.setBrush(QColor('#ffe45f')); p.drawPath(_polygon([(127, 195), (94, 168), (130, 124), (143, 82), (179, 150), (169, 190)])); _finish(image, p, output)
+
+
+def camera(output):
+    image, p = _canvas(); p.setBrush(QColor('#546a9f')); p.drawRoundedRect(QRectF(28, 68, 200, 132), 26, 26); p.setBrush(QColor('#9edbff')); p.drawRoundedRect(QRectF(78, 42, 64, 30), 8, 8); p.setBrush(QColor('#17233e')); p.drawEllipse(QPointF(128, 134), 46, 46); p.setBrush(QColor('#b4f1ff')); p.drawEllipse(QPointF(128, 134), 22, 22); _finish(image, p, output)
+
+
+def location_pin(output):
+    image, p = _canvas(); pin = QPainterPath(QPointF(128, 226)); pin.cubicTo(40, 133, 66, 35, 128, 35); pin.cubicTo(190, 35, 216, 133, 128, 226); _outlined(p, pin, '#ff6685', '#bd335e'); p.setBrush(QColor('#fff3f7')); p.drawEllipse(QPointF(128, 101), 24, 24); _finish(image, p, output)
+
+
+ORIGINAL_STICKERS = (candy_heart, flash_bolt, focus_arrow, happy_sun, chat_dots, mini_rocket)
+EXTENDED_STICKERS = (warning_triangle, confetti, music_note, speech_bubble, fire_flame,
+                     camera, location_pin)
 
 
 def generate(destination: Path) -> tuple[Path, ...]:
@@ -235,11 +287,22 @@ def generate(destination: Path) -> tuple[Path, ...]:
     manifest = {'version': 1, 'frames': names, 'frame_duration': 3, 'loop': True}
     (pulse / 'sticker.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     extras = []
-    for draw in EXTRA_STICKERS:
+    for draw in ORIGINAL_STICKERS:
         path = destination / (draw.__name__ + '.png')
         draw(path)
         extras.append(path)
     return (destination / 'spark_star.png', destination / 'check_bubble.png', pulse / 'sticker.json', *extras)
+
+
+def generate_extended(destination: Path) -> tuple[Path, ...]:
+    """Write the optional extended sticker pack in its own directory."""
+    destination.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for draw in EXTENDED_STICKERS:
+        path = destination / (draw.__name__ + '.png')
+        draw(path)
+        paths.append(path)
+    return tuple(paths)
 
 
 def main():

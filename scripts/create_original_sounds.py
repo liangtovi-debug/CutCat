@@ -74,6 +74,27 @@ SOUNDS = (
     SoundSpec('atmosphere_room', 'Quiet room texture', '静室底噪', 'atmosphere', ('room', 'texture', '房间', '底噪'), 6.00, 0.16),
     SoundSpec('atmosphere_ocean_waves', 'Gentle ocean waves', '海浪轻拍', 'atmosphere', ('ocean', 'waves', 'sea', '海浪', '大海', '治愈'), 6.00, 0.25),
     SoundSpec('atmosphere_cyber_hum', 'Cyber neon hum', '赛博霓虹电流', 'atmosphere', ('cyber', 'neon', 'hum', '赛博', '霓虹', '电流'), 5.00, 0.24),
+
+)
+
+
+EXTENDED_SOUNDS = (
+    SoundSpec('ui_error_buzz', 'Soft error buzz', '轻柔错误提示', 'ui', ('error', 'buzz', 'ui', '错误', '提示'), 0.42, 0.30),
+    SoundSpec('ui_message_pop', 'Message pop', '消息弹出', 'ui', ('message', 'pop', '消息', '弹出'), 0.28, 0.32),
+    SoundSpec('ui_swipe', 'Interface swipe', '界面滑动', 'ui', ('swipe', 'interface', '界面', '滑动'), 0.30, 0.28),
+    SoundSpec('transition_camera_zoom', 'Camera zoom whoosh', '镜头推拉呼啸', 'transitions', ('zoom', 'camera', 'whoosh', '推拉', '镜头'), 0.74, 0.42),
+    SoundSpec('transition_light_sweep', 'Light sweep', '光扫转场', 'transitions', ('light', 'sweep', '光扫', '转场'), 0.90, 0.38),
+    SoundSpec('transition_bass_whoosh', 'Bass whoosh', '低频呼啸', 'transitions', ('bass', 'whoosh', '低频', '呼啸'), 0.88, 0.46),
+    SoundSpec('impact_drum_hit', 'Cinematic drum hit', '电影鼓点重击', 'impacts', ('drum', 'cinematic', '鼓点', '重击'), 1.05, 0.46),
+    SoundSpec('impact_clap', 'Hand clap impact', '掌声冲击', 'impacts', ('clap', 'impact', '掌声', '冲击'), 0.62, 0.40),
+    SoundSpec('impact_camera_flash', 'Camera flash impact', '闪光灯冲击', 'impacts', ('camera', 'flash', '闪光灯', '冲击'), 0.48, 0.38),
+    SoundSpec('notification_level_up', 'Level up sparkle', '升级闪光', 'notifications', ('level', 'up', 'game', '升级', '游戏'), 1.10, 0.38),
+    SoundSpec('notification_soft_drop', 'Soft drop', '柔和落点', 'notifications', ('drop', 'soft', '落点', '柔和'), 0.55, 0.32),
+    SoundSpec('foley_paper_rustle', 'Paper rustle', '纸张翻动', 'foley', ('paper', 'rustle', '纸张', '翻动'), 1.80, 0.24),
+    SoundSpec('foley_footstep_soft', 'Soft footstep', '轻脚步', 'foley', ('footstep', 'walk', '脚步', '行走'), 0.65, 0.30),
+    SoundSpec('atmosphere_forest', 'Forest texture', '森林氛围', 'atmosphere', ('forest', 'birds', '森林', '自然'), 8.00, 0.22),
+    SoundSpec('atmosphere_city', 'Night city texture', '夜城氛围', 'atmosphere', ('city', 'night', 'urban', '夜城', '城市'), 8.00, 0.22),
+    SoundSpec('atmosphere_fire', 'Warm fire texture', '温暖篝火', 'atmosphere', ('fire', 'warm', '篝火', '温暖'), 7.00, 0.24),
 )
 
 
@@ -127,6 +148,30 @@ def synthesize(spec: SoundSpec) -> np.ndarray:
     t = np.arange(round(spec.duration * SAMPLE_RATE), dtype=np.float64) / SAMPLE_RATE
     n = len(t)
     d = spec.duration
+    # New catalog entries use bounded procedural families so the library can
+    # grow without adding opaque third-party samples.
+    if spec.id == 'ui_error_buzz':
+        return (_sine(t, 220) + .35 * _sine(t, 176)) * np.exp(-t / .12) * (1 + .15 * _noise(rng, n, 4))
+    if spec.id == 'ui_message_pop':
+        return _voice(t, 0, 920, .16, .05) + .55 * _voice(t, .06, 1380, .16, .07)
+    if spec.id == 'ui_swipe':
+        return _noise(rng, n, 5) * np.sin(np.pi * t / d) ** 1.8
+    if spec.id in {item.id for item in EXTENDED_SOUNDS if item.category == 'transitions'}:
+        return (_chirp(t, 1600, 90, d) * .55 + _noise(rng, n, 9) * .45) * np.sin(np.pi * t / d) ** 1.25
+    if spec.id in {item.id for item in EXTENDED_SOUNDS if item.category == 'impacts'}:
+        return (_chirp(t, 180, 42, d) + .45 * _noise(rng, n, 5)) * np.exp(-t / max(.08, d * .25))
+    if spec.id in {item.id for item in EXTENDED_SOUNDS if item.category == 'notifications'}:
+        return _voice(t, 0, 660, d, .12, .08) + .6 * _voice(t, min(.12, d / 3), 990, d * .7, .16, .06)
+    if spec.id == 'foley_paper_rustle':
+        return (_noise(rng, n, 2) - .7 * _noise(rng, n, 14)) * (.35 + .25 * _sine(t, 1.7))
+    if spec.id == 'foley_footstep_soft':
+        return _noise(rng, n, 8) * np.exp(-t / .09) + .18 * _sine(t, 100) * np.exp(-t / .18)
+    if spec.id == 'atmosphere_forest':
+        return _noise(rng, n, 55) * .42 + _noise(rng, n, 8) * .15 + .08 * _sine(t, 2.1)
+    if spec.id == 'atmosphere_city':
+        return _noise(rng, n, 25) * .38 + _sine(t, 58) * .12 + _noise(rng, n, 3) * .06
+    if spec.id == 'atmosphere_fire':
+        return _noise(rng, n, 16) * (.35 + .18 * _sine(t, .8)) + _noise(rng, n, 2) * .06
     match spec.id:
         case 'ui_soft_click':
             return (0.7 * _sine(t, 1150) + 0.3 * _noise(rng, n, 3)) * np.exp(-t / 0.012)
@@ -323,6 +368,34 @@ def generate(destination: Path) -> tuple[Path, ...]:
         })
         paths.append(path)
     catalog = destination / 'catalog.json'
+    catalog.write_text(json.dumps({'version': 1, 'sounds': entries}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+    return (*paths, catalog)
+
+
+def generate_extended(destination: Path) -> tuple[Path, ...]:
+    """Write the optional extended procedural pack without touching the base catalog."""
+    destination.mkdir(parents=True, exist_ok=True)
+    entries = []
+    paths = []
+    for spec in EXTENDED_SOUNDS:
+        samples = pcm16(spec)
+        path = destination / f'{spec.id}.wav'
+        with wave.open(str(path), 'wb') as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(SAMPLE_RATE)
+            output.writeframes(samples.tobytes())
+        raw = path.read_bytes()
+        peak = float(np.max(np.abs(samples.astype(np.float64) / 32768.0)))
+        entries.append({
+            'id': spec.id, 'name_en': spec.name_en, 'name_zh': spec.name_zh,
+            'category': spec.category, 'tags': list(spec.tags), 'file': path.name,
+            'sha256': hashlib.sha256(raw).hexdigest(), 'sample_rate': SAMPLE_RATE,
+            'sample_count': len(samples), 'peak_dbfs': 20 * math.log10(max(peak, 1 / 32768)),
+            'license': LICENSE, 'origin': 'procedural',
+        })
+        paths.append(path)
+    catalog = destination / 'extended_catalog.json'
     catalog.write_text(json.dumps({'version': 1, 'sounds': entries}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     return (*paths, catalog)
 

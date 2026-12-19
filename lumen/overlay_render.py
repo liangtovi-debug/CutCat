@@ -210,6 +210,7 @@ RGB8_EFFECT_KINDS = frozenset({
     'rgb_split', 'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic',
     'fisheye_lens', 'ghost_trail', 'mirror_split',
     'portrait_glow', 'portrait_silhouette', 'face_brighten', 'face_clarity',
+    'sepia_tone', 'monochrome', 'sharpen', 'saturation_boost', 'negative',
 })
 
 
@@ -232,7 +233,8 @@ def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
         'vignette', 'portrait_soften', 'rgb_split', 'film_grain', 'directional_blur',
         'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic', 'fisheye_lens',
         'ghost_trail', 'mirror_split', 'portrait_glow', 'portrait_silhouette',
-        'face_brighten', 'face_clarity',
+        'face_brighten', 'face_clarity', 'sepia_tone', 'monochrome', 'sharpen',
+        'saturation_boost', 'negative',
     )
     alpha_active = False
     for effect in effects:
@@ -497,6 +499,48 @@ def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
             result.append(f'cas=strength={cas_s:.4f}:planes=7')
             if unsharp_a > 0.02:
                 result.append(f'unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={unsharp_a:.4f}')
+        elif effect.kind == 'sepia_tone':
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            strength = float(amount)
+            inv = 1.0 - strength
+            result.append(
+                'colorchannelmixer='
+                f'rr={inv + strength * .393:.4f}:rg={strength * .769:.4f}:rb={strength * .189:.4f}:'
+                f'gr={strength * .349:.4f}:gg={inv + strength * .686:.4f}:gb={strength * .168:.4f}:'
+                f'br={strength * .272:.4f}:bg={strength * .534:.4f}:bb={inv + strength * .131:.4f}'
+            )
+        elif effect.kind == 'monochrome':
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'hue=s={max(0.0, 1.0 - float(amount)):.4f}')
+        elif effect.kind == 'sharpen':
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount={float(amount) * 1.8:.4f}')
+        elif effect.kind == 'saturation_boost':
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append(f'eq=saturation={1.0 + float(amount) * 1.4:.4f}')
+        elif effect.kind == 'negative':
+            if has_alpha_so_far:
+                result.append('format=gbrap')
+            else:
+                shaped = True
+                result.append('format=gbrp')
+            result.append('negate=negate_alpha=0')
     if alpha_active:
         if result[-1] != 'format=rgba':
             result.append('format=rgba')

@@ -43,6 +43,18 @@ git status --short --branch
   tests/test_update_checker.py
 ```
 
+素材库与视觉特效：
+
+```powershell
+& $py -m pytest -q `
+  tests/test_sound_assets.py `
+  tests/test_sound_library.py `
+  tests/test_sticker_assets.py `
+  tests/test_extended_assets.py `
+  tests/test_effects_sounds_text_ae.py `
+  tests/test_chroma_beauty_effects.py
+```
+
 菜单与本地化：
 
 ```powershell
@@ -102,6 +114,9 @@ native smoke：
 ### 已可验证
 
 - 本地 SDR 剪辑、调色、字幕和音频
+- 93 条基础音效与 16 条原创扩展音效，支持分类、搜索、试听和插入
+- 9 个稳定贴纸与 7 个可选扩展贴纸，支持透明 PNG 和动画包校验
+- 23 个视觉特效和 19 个视频转场，新增色调、黑白、锐化、饱和度和负片效果
 - 连续有界代理播放
 - 轨道基础增益和主输出增益
 - YuNet 人脸轨迹基础
@@ -113,10 +128,9 @@ native smoke：
 ### 尚未闭环
 
 - 透明 alpha 时间线和背景替换
-- 字幕逐帧跟踪关键帧 UI
-- Media Bin Generate Proxy
-- Quick Monitor 自动代理切换
-- 导出强制回原片
+- 完整透明 alpha 时间线和背景替换
+- Media Bin 的所有代理策略与导出前原片确认仍需继续覆盖更多编码器
+- Quick Monitor 在复杂合成下仍会出现代理窗口准备延迟
 - 独立音频总线、EQ、压缩器和真实响度表
 - 完整 GPU 实时 compositor
 

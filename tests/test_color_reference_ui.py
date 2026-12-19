@@ -495,7 +495,7 @@ def capture_layout(output, locale, scale):
                     screenshot=name))
         (output / 'geometry.json').write_text(json.dumps(dict(locale=locale, scale=scale,
             scope=f'Qt offscreen on {sys.platform}; synthetic decoded-frame UI, not desktop display or color accuracy',
-            records=records, status_records=status_records), ensure_ascii=False, indent=2), encoding='utf-8')
+            records=records, status_records=status_records), ensure_ascii=True, indent=2), encoding='utf-8')
     finally:
         close_window(w, app)
 

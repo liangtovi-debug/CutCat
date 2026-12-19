@@ -423,7 +423,7 @@ def verify_sticker(path: str | os.PathLike[str], expected_digest: str,
 
 
 def builtin_stickers() -> tuple[tuple[str, Path], ...]:
-    """Return the bundled original stickers, with UI labels and local paths."""
+    """Return the nine stable bundled original stickers."""
     root = Path(__file__).resolve().parent / 'assets' / 'stickers'
     return (('Spark star', root / 'spark_star.png'),
             ('Check bubble', root / 'check_bubble.png'),
@@ -434,6 +434,18 @@ def builtin_stickers() -> tuple[tuple[str, Path], ...]:
             ('Happy sun', root / 'happy_sun.png'),
             ('Chat dots', root / 'chat_dots.png'),
             ('Mini rocket', root / 'mini_rocket.png'))
+
+
+def extended_stickers() -> tuple[tuple[str, Path], ...]:
+    """Return the optional local sticker pack added after the stable nine."""
+    root = Path(__file__).resolve().parent / 'assets' / 'stickers_extended'
+    return (('Warning triangle', root / 'warning_triangle.png'),
+            ('Confetti', root / 'confetti.png'),
+            ('Music note', root / 'music_note.png'),
+            ('Speech bubble', root / 'speech_bubble.png'),
+            ('Fire flame', root / 'fire_flame.png'),
+            ('Camera', root / 'camera.png'),
+            ('Location pin', root / 'location_pin.png'))
 
 
 def read_sticker_frame(path: str | os.PathLike[str], cancel=None) -> bytes:

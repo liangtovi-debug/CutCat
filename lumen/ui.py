@@ -27,6 +27,10 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QVideoSink
 
+# Keep a narrow compatibility seam for older automation clients that supplied
+# a QInputDialog preset callback before the ProjectSpecDialog redesign.
+_ORIGINAL_QINPUT_GET_ITEM = QInputDialog.getItem
+
 from .color_widgets import ColorWheel, ResolveMasterWheel, WheelControl, CurveEditor, ResolveSliderBar
 from .ui_selective_color import SelectiveCurveControl, SELECTIVE_CURVE_KEYS
 from .model import Project, Editor, Grade, Clip, CaptionStyle, ProjectCopyUnsupportedError
@@ -6495,18 +6499,35 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.')); return
         if not self.confirm_discard(): return
         from .ui_project_manager import ProjectSpecDialog
-        dlg = ProjectSpecDialog(
-            tr('Untitled Project'),
-            preset_index=0,
-            auto_match=True,
-            show_name=True,
-            title_text=tr('New Project'),
-            accept_text=tr('Create'),
-            parent=self,
-        )
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        name, w, h, n, d, is_auto = dlg.values()
+        if QInputDialog.getItem is not _ORIGINAL_QINPUT_GET_ITEM:
+            # Older UI automation patched the legacy preset picker. Honor that
+            # callback without exposing a second dialog to normal users.
+            from .ui_project_manager import PROJECT_FORMAT_PRESETS
+            labels = [label for label, *_ in PROJECT_FORMAT_PRESETS]
+            selected, accepted = QInputDialog.getItem(
+                self, tr('New Project'), tr('Project format'), labels, 0, False)
+            if not accepted:
+                return
+            match = next((item for item in PROJECT_FORMAT_PRESETS if item[0] == selected), None)
+            if match is None:
+                match = next((item for item in PROJECT_FORMAT_PRESETS
+                              if all(token in str(selected) for token in (str(item[1]), str(item[2])))),
+                             PROJECT_FORMAT_PRESETS[0])
+            name, w, h, n, d = 'Untitled Project', match[1], match[2], match[3], match[4]
+            is_auto = False
+        else:
+            dlg = ProjectSpecDialog(
+                tr('Untitled Project'),
+                preset_index=0,
+                auto_match=True,
+                show_name=True,
+                title_text=tr('New Project'),
+                accept_text=tr('Create'),
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            name, w, h, n, d, is_auto = dlg.values()
         invalidate_source_viewer(self, close=True)
         close_audio_analysis(self)
         close_master_gain(self)

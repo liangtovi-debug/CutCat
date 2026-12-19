@@ -743,6 +743,7 @@ def validate_clip_effects(effects: list[ClipEffect], track: int, *, is_audio: bo
             "fisheye_lens", "ghost_trail", "mirror_split",
             "portrait_glow", "portrait_silhouette",
             "face_brighten", "face_clarity", "portrait_cutout",
+            "sepia_tone", "monochrome", "sharpen", "saturation_boost", "negative",
         ) and not re.fullmatch(r"chroma_key:#[0-9a-f]{6}", effect.kind):
             raise ValueError("Unsupported clip effect kind")
         _number(effect.amount, "effect amount", 0, 30 if effect.kind == "blur" else 1)

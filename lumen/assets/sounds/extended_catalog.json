@@ -1,0 +1,313 @@
+{
+  "version": 1,
+  "sounds": [
+    {
+      "id": "ui_error_buzz",
+      "name_en": "Soft error buzz",
+      "name_zh": "轻柔错误提示",
+      "category": "ui",
+      "tags": [
+        "error",
+        "buzz",
+        "ui",
+        "错误",
+        "提示"
+      ],
+      "file": "ui_error_buzz.wav",
+      "sha256": "149c6d89866dbef61f548d43bdb0b66ae0c4ec82a43377255b95996be04c2a98",
+      "sample_rate": 48000,
+      "sample_count": 20160,
+      "peak_dbfs": -10.457928342551646,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "ui_message_pop",
+      "name_en": "Message pop",
+      "name_zh": "消息弹出",
+      "category": "ui",
+      "tags": [
+        "message",
+        "pop",
+        "消息",
+        "弹出"
+      ],
+      "file": "ui_message_pop.wav",
+      "sha256": "d3e1bcfe5a5e4577a5471e2f8a691f6cf53b899b440bdc7d25e9a9440b993176",
+      "sample_rate": 48000,
+      "sample_count": 13440,
+      "peak_dbfs": -9.896801631640269,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "ui_swipe",
+      "name_en": "Interface swipe",
+      "name_zh": "界面滑动",
+      "category": "ui",
+      "tags": [
+        "swipe",
+        "interface",
+        "界面",
+        "滑动"
+      ],
+      "file": "ui_swipe.wav",
+      "sha256": "c5712f0992f80ba8917dd2e657c2dbc30eb88b46029636dc100301fa8d136055",
+      "sample_rate": 48000,
+      "sample_count": 14400,
+      "peak_dbfs": -11.05687724071182,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_camera_zoom",
+      "name_en": "Camera zoom whoosh",
+      "name_zh": "镜头推拉呼啸",
+      "category": "transitions",
+      "tags": [
+        "zoom",
+        "camera",
+        "whoosh",
+        "推拉",
+        "镜头"
+      ],
+      "file": "transition_camera_zoom.wav",
+      "sha256": "6c1a3080be2b31fdbc65e94ee0cf7ddc2218e384b44e5e3355e7f90b1e436892",
+      "sample_rate": 48000,
+      "sample_count": 35520,
+      "peak_dbfs": -7.534736501674124,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_light_sweep",
+      "name_en": "Light sweep",
+      "name_zh": "光扫转场",
+      "category": "transitions",
+      "tags": [
+        "light",
+        "sweep",
+        "光扫",
+        "转场"
+      ],
+      "file": "transition_light_sweep.wav",
+      "sha256": "d1d3259988ab894ee1564163cf7c627cc40309f9927a116eaf19a846cc108b34",
+      "sample_rate": 48000,
+      "sample_count": 43200,
+      "peak_dbfs": -8.404216458984806,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "transition_bass_whoosh",
+      "name_en": "Bass whoosh",
+      "name_zh": "低频呼啸",
+      "category": "transitions",
+      "tags": [
+        "bass",
+        "whoosh",
+        "低频",
+        "呼啸"
+      ],
+      "file": "transition_bass_whoosh.wav",
+      "sha256": "fbcc01053790016bd315ff71b2277d0c0a15d11dd5fe94c1eb3e3bd15c98be4c",
+      "sample_rate": 48000,
+      "sample_count": 42240,
+      "peak_dbfs": -6.745004716233161,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "impact_drum_hit",
+      "name_en": "Cinematic drum hit",
+      "name_zh": "电影鼓点重击",
+      "category": "impacts",
+      "tags": [
+        "drum",
+        "cinematic",
+        "鼓点",
+        "重击"
+      ],
+      "file": "impact_drum_hit.wav",
+      "sha256": "e536fed526c24ee0b895cf6f0d48b27bcabe73c5d42072b26458c3fbc5252ee1",
+      "sample_rate": 48000,
+      "sample_count": 50400,
+      "peak_dbfs": -6.745004716233161,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "impact_clap",
+      "name_en": "Hand clap impact",
+      "name_zh": "掌声冲击",
+      "category": "impacts",
+      "tags": [
+        "clap",
+        "impact",
+        "掌声",
+        "冲击"
+      ],
+      "file": "impact_clap.wav",
+      "sha256": "3626c36733a2c65993667657bcda5f37ce59f2d6295d96dd7384a5bf0405693b",
+      "sample_rate": 48000,
+      "sample_count": 29760,
+      "peak_dbfs": -7.958932710609741,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "impact_camera_flash",
+      "name_en": "Camera flash impact",
+      "name_zh": "闪光灯冲击",
+      "category": "impacts",
+      "tags": [
+        "camera",
+        "flash",
+        "闪光灯",
+        "冲击"
+      ],
+      "file": "impact_camera_flash.wav",
+      "sha256": "fbac8719cdab7171cd7cee51d411ed25b4fddd28b9280b4a06a9b42c64f7cd64",
+      "sample_rate": 48000,
+      "sample_count": 23040,
+      "peak_dbfs": -8.404216458984806,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "notification_level_up",
+      "name_en": "Level up sparkle",
+      "name_zh": "升级闪光",
+      "category": "notifications",
+      "tags": [
+        "level",
+        "up",
+        "game",
+        "升级",
+        "游戏"
+      ],
+      "file": "notification_level_up.wav",
+      "sha256": "49b75873dd03573aba169590166354f34462f6f46683884da6b5718fef6ecbd7",
+      "sample_rate": 48000,
+      "sample_count": 52800,
+      "peak_dbfs": -8.404216458984806,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "notification_soft_drop",
+      "name_en": "Soft drop",
+      "name_zh": "柔和落点",
+      "category": "notifications",
+      "tags": [
+        "drop",
+        "soft",
+        "落点",
+        "柔和"
+      ],
+      "file": "notification_soft_drop.wav",
+      "sha256": "6370cc0d67a9f6cf3c6eeaa35cbfc72c2a8280e64ace96e7aaa642af625ba038",
+      "sample_rate": 48000,
+      "sample_count": 26400,
+      "peak_dbfs": -9.896801631640269,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "foley_paper_rustle",
+      "name_en": "Paper rustle",
+      "name_zh": "纸张翻动",
+      "category": "foley",
+      "tags": [
+        "paper",
+        "rustle",
+        "纸张",
+        "翻动"
+      ],
+      "file": "foley_paper_rustle.wav",
+      "sha256": "12217591d77802a39201d0fd875b8a83ada7604ddd7588dbce528640a6797029",
+      "sample_rate": 48000,
+      "sample_count": 86400,
+      "peak_dbfs": -12.396128602712775,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "foley_footstep_soft",
+      "name_en": "Soft footstep",
+      "name_zh": "轻脚步",
+      "category": "foley",
+      "tags": [
+        "footstep",
+        "walk",
+        "脚步",
+        "行走"
+      ],
+      "file": "foley_footstep_soft.wav",
+      "sha256": "2afc7becc3bb0241eb0be5db0a487c6176f7102ebc332544e25486aede650df5",
+      "sample_rate": 48000,
+      "sample_count": 31200,
+      "peak_dbfs": -10.457928342551646,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "atmosphere_forest",
+      "name_en": "Forest texture",
+      "name_zh": "森林氛围",
+      "category": "atmosphere",
+      "tags": [
+        "forest",
+        "birds",
+        "森林",
+        "自然"
+      ],
+      "file": "atmosphere_forest.wav",
+      "sha256": "3aefa64f5382e076c8d220372ce7b36df9843d86a042b8d6b24947751434dad7",
+      "sample_rate": 48000,
+      "sample_count": 384000,
+      "peak_dbfs": -13.151498188723107,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "atmosphere_city",
+      "name_en": "Night city texture",
+      "name_zh": "夜城氛围",
+      "category": "atmosphere",
+      "tags": [
+        "city",
+        "night",
+        "urban",
+        "夜城",
+        "城市"
+      ],
+      "file": "atmosphere_city.wav",
+      "sha256": "613de92854c51571f52d108745af531473d79248d0765509645f812ac8a97ecb",
+      "sample_rate": 48000,
+      "sample_count": 384000,
+      "peak_dbfs": -13.151498188723107,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    },
+    {
+      "id": "atmosphere_fire",
+      "name_en": "Warm fire texture",
+      "name_zh": "温暖篝火",
+      "category": "atmosphere",
+      "tags": [
+        "fire",
+        "warm",
+        "篝火",
+        "温暖"
+      ],
+      "file": "atmosphere_fire.wav",
+      "sha256": "6995f0a5abc19496af7bf9b7362b0c2e9ba4bebd8d8ab12431af2ffddc0955cd",
+      "sample_rate": 48000,
+      "sample_count": 336000,
+      "peak_dbfs": -12.396128602712775,
+      "license": "CutCat original / CC0-1.0",
+      "origin": "procedural"
+    }
+  ]
+}

@@ -937,7 +937,13 @@ class VideoViewer(QWidget):
         if not image.isNull():
             target = self._zoomed_target_rect(image.width(), image.height(), bounds)
             painter.save()
-            painter.setClipRect(bounds)
+            # Preserve an outer comparison clip. QPainter's setClipRect call
+            # can replace the active widget clip on the Windows raster engine,
+            # which would let the reference image cover the current half of a
+            # wipe comparison.
+            clip = (painter.clipBoundingRect().intersected(bounds)
+                    if painter.hasClipping() else bounds)
+            painter.setClipRect(clip)
             dpr = max(1.0, float(self.devicePixelRatioF()))
             pixel_ratio = (target.width() * dpr) / max(1.0, float(image.width()))
             # Smooth high-quality resampling for crisp downscaling & normal zoom;
@@ -978,7 +984,12 @@ class VideoViewer(QWidget):
         if bounds.width() < 20:
             return
         padding = 7
-        width = min(bounds.width() - 8, painter.fontMetrics().horizontalAdvance(str(text)) + 2 * padding + 4)
+        max_width = bounds.width() - 8
+        # Wipe mode uses one full-width bounds for both labels. Give each
+        # label its own half so the badges remain separate at narrow widths.
+        if bounds.width() > 220:
+            max_width = min(max_width, (bounds.width() - 16) / 2)
+        width = min(max_width, painter.fontMetrics().horizontalAdvance(str(text)) + 2 * padding + 4)
         height = painter.fontMetrics().height() + 6
         x = bounds.right() - width - 4 if right else bounds.left() + 4
         rect = QRectF(x, bounds.top() + 4, width, height)
@@ -989,10 +1000,7 @@ class VideoViewer(QWidget):
         painter.drawRoundedRect(rect, 6, 6)
         painter.setPen(QColor('#e6e3f7'))
         full_text = str(text)
-        available = max(0, round(width - 2 * padding))
-        label = (full_text if painter.fontMetrics().horizontalAdvance(full_text) <= available
-                 else painter.fontMetrics().elidedText(full_text, Qt.TextElideMode.ElideRight, available))
-        painter.drawText(rect.adjusted(padding, 0, -padding, 0), Qt.AlignmentFlag.AlignVCenter, label)
+        painter.drawText(rect.adjusted(padding, 0, -padding, 0), Qt.AlignmentFlag.AlignVCenter, full_text)
         painter.restore()
 
     def paintEvent(self, event):

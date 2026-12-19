@@ -97,9 +97,12 @@ class EffectsPanelMixin:
         self.sticker_gallery.addRequested.connect(self.add_original_sticker)
         self.sticker_choice.currentIndexChanged.connect(self._on_sticker_choice_synced)
         self.add_original_sticker_button = self._button(tr('Add original sticker'), self.add_original_sticker, True)
+        self.more_stickers_button = self._button(tr('More original stickers'), self._enable_extended_stickers)
+        self.more_stickers_button.setToolTip(tr('Load the extended local sticker pack'))
         self.import_sticker_button = self._icon_button(tr('Import PNG / animation pack…'), 'icon-folder-plus.svg', self.import_sticker_dialog)
         actions = QHBoxLayout()
         actions.addWidget(self.add_original_sticker_button, 1)
+        actions.addWidget(self.more_stickers_button)
         actions.addWidget(self.import_sticker_button)
         layout.addLayout(actions)
         self.overlay_list = AssetGallery('timelineStickers', compact=True)
@@ -169,12 +172,17 @@ class EffectsPanelMixin:
             entries = builtin_stickers()
         except (ImportError, OSError):
             entries = []
+        self._append_sticker_entries(entries)
+
+    def _append_sticker_entries(self, entries):
+        from .sticker_assets import load_sticker
         for entry in entries:
             if isinstance(entry, dict):
                 title, path = entry['name'], entry['path']
             else:
                 title, path = entry
-            from .sticker_assets import load_sticker
+            if self.sticker_choice.findData(str(path)) >= 0:
+                continue
             try:
                 thumbnail = QIcon(str(load_sticker(path).frames[0]))
             except ValueError:
@@ -189,6 +197,15 @@ class EffectsPanelMixin:
             self.sticker_choice.addItem(tr('No bundled assets available'), None)
         elif self.sticker_gallery.count():
             self.sticker_gallery.setCurrentRow(0)
+
+    def _enable_extended_stickers(self):
+        try:
+            from .sticker_assets import extended_stickers
+            self._append_sticker_entries(extended_stickers())
+        except (ImportError, OSError):
+            return
+        self.more_stickers_button.setEnabled(False)
+        self.more_stickers_button.setText(tr('Extended sticker pack loaded'))
 
     def _on_sticker_gallery_selected(self, row: int):
         if 0 <= row < self.sticker_choice.count() and self.sticker_choice.currentIndex() != row:
@@ -220,6 +237,7 @@ class EffectsPanelMixin:
                 'blur', 'vignette', 'film_grain', 'rgb_split', 'directional_blur',
                 'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic',
                 'fisheye_lens', 'ghost_trail', 'mirror_split',
+                'sepia_tone', 'monochrome', 'sharpen', 'saturation_boost', 'negative',
             }),
             ('portrait_fx', 'Portrait FX', {
                 'chroma_key_green', 'chroma_key_blue', 'chroma_key:#00b140',
@@ -371,6 +389,11 @@ class EffectsPanelMixin:
         self.effect_kind.addItem(tr('Portrait halo · Warm glow'), 'portrait_glow')
         self.effect_kind.addItem(tr('Portrait silhouette · Rim contrast'), 'portrait_silhouette')
         self.effect_kind.addItem(tr('AI portrait cutout · no green screen'), 'portrait_cutout')
+        self.effect_kind.addItem(tr('Sepia tone · warm film'), 'sepia_tone')
+        self.effect_kind.addItem(tr('Monochrome · black and white'), 'monochrome')
+        self.effect_kind.addItem(tr('Sharpen · crisp detail'), 'sharpen')
+        self.effect_kind.addItem(tr('Saturation boost · vivid color'), 'saturation_boost')
+        self.effect_kind.addItem(tr('Negative · invert color'), 'negative')
         self.effect_kind.hide()
         controls.addWidget(self.effect_kind)
         self.effect_gallery = AssetGallery('effectGallery', min_cell_w=90)
@@ -525,6 +548,8 @@ class EffectsPanelMixin:
             'fisheye_lens': 'Fisheye', 'ghost_trail': 'Ghost trail',
             'mirror_split': 'Mirror', 'portrait_glow': 'Portrait glow',
             'portrait_silhouette': 'Silhouette', 'portrait_cutout': 'AI portrait cutout',
+            'sepia_tone': 'Sepia tone', 'monochrome': 'Monochrome', 'sharpen': 'Sharpen',
+            'saturation_boost': 'Saturation boost', 'negative': 'Negative',
             'face_brighten': 'Skin brighten', 'face_clarity': 'Eye clarity',
         }
         return tr(names.get(kind.split(':')[0], kind))
@@ -876,6 +901,11 @@ class EffectsPanelMixin:
             'portrait_glow': tr('Portrait halo · Warm glow'),
             'portrait_silhouette': tr('Portrait silhouette · Rim contrast'),
             'portrait_cutout': tr('AI portrait cutout · no green screen'),
+            'sepia_tone': tr('Sepia tone · Warm film'),
+            'monochrome': tr('Monochrome · Black and white'),
+            'sharpen': tr('Sharpen · Crisp detail'),
+            'saturation_boost': tr('Saturation boost · Vivid color'),
+            'negative': tr('Negative · Invert color'),
             'face_brighten': tr('Face brighten · Rosy skin'),
             'face_clarity': tr('Face clarity · Eye sharpen'),
         }
@@ -1354,6 +1384,8 @@ class EffectsPanelMixin:
             'portrait_glow': 0.45, 'portrait_silhouette': 0.55,
             'portrait_cutout': 1.0,
             'face_brighten': 0.40, 'face_clarity': 0.45,
+            'sepia_tone': 0.65, 'monochrome': 1.0, 'sharpen': 0.45,
+            'saturation_boost': 0.45, 'negative': 1.0,
         }
         amount = 0.35 if parse_chroma_key_color(kind) is not None else defaults.get(kind, 0.4)
         effect = ClipEffect(id=uuid4().hex, kind=kind, amount=amount, enabled=True)
@@ -1395,6 +1427,8 @@ class EffectsPanelMixin:
             'portrait_glow': 0.45, 'portrait_silhouette': 0.55,
             'portrait_cutout': 1.0,
             'face_brighten': 0.40, 'face_clarity': 0.45,
+            'sepia_tone': 0.65, 'monochrome': 1.0, 'sharpen': 0.45,
+            'saturation_boost': 0.45, 'negative': 1.0,
         }
         amount = 0.35 if parse_chroma_key_color(kind) is not None else defaults.get(kind, 0.4)
         return ClipEffect(id=uuid4().hex, kind=kind, amount=amount, enabled=True)

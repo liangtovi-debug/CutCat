@@ -11,7 +11,8 @@ from .i18n import get_locale, locale_events, tr, tr_error
 from .i18n_widgets import (QComboBox, QLabel, QLineEdit, QListWidgetItem,
                            QScrollArea, QSlider, QSpinBox, QWidget)
 from .model import Media, SoundProvenance
-from .sound_library import builtin_sounds, import_sound, local_sounds, search_sounds, verify_sound
+from .sound_library import (builtin_sounds, extended_builtin_sounds, import_sound, local_sounds,
+                            search_sounds, verify_sound)
 from .sound_sources import SOURCE_FIELDS
 from .ui_card_icons import sound_filter_icon, sound_waveform_icon
 from .ui_asset_gallery import AssetGallery, DETAIL
@@ -216,7 +217,7 @@ class SoundsPanelMixin:
     def load_sound_catalog(self):
         self.sound_entries = []
         errors = []
-        for load in (builtin_sounds, lambda: local_sounds(self.sound_library_root)):
+        for load in (builtin_sounds, extended_builtin_sounds, lambda: local_sounds(self.sound_library_root)):
             try:
                 self.sound_entries.extend(load())
             except (ValueError, OSError) as exc:

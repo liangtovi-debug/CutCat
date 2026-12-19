@@ -4251,6 +4251,7 @@ class Editor:
             raise ValueError("Unknown or immutable clip property")
         def change():
             clip = self._clip(clip_id)
+            preserved_beauty = deepcopy(clip.beauty) if "beauty" not in kwargs else None
             if "source_in" in kwargs or "duration" in kwargs:
                 mapping = clip.timing
                 origin = parse_source_position(kwargs.get("source_in", mapping.source_in))
@@ -4291,6 +4292,10 @@ class Editor:
                     value = [(_audio_gain_keyframes_from_dict([item])[0]
                               if isinstance(item, dict) else item) for item in value]
                 setattr(clip, key, deepcopy(value))
+            if preserved_beauty is not None:
+                # Audio, effect, timing and color edits must never clear or
+                # replace a previously committed portrait-beauty recipe.
+                clip.beauty = preserved_beauty
             return clip
         return self._commit(change)
 

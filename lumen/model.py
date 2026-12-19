@@ -373,18 +373,22 @@ class Grade:
     hue_hue_curve: list[list[float]] = field(default_factory=lambda: [[0.0, 0.0], [1.0, 0.0]])
     hue_sat_curve: list[list[float]] = field(default_factory=lambda: [[0.0, 1.0], [1.0, 1.0]])
     qualifier: QualifierSettings = field(default_factory=QualifierSettings)
-    # Encoded Rec.709 RGB code value, not linear-light middle gray. Appended
-    # to preserve every earlier positional Grade constructor.
-    contrast_pivot: float = 0.5
-    white_balance_enabled: bool = False
-    white_balance_gains: list[float] = field(default_factory=lambda: [1.0, 1.0, 1.0])
     # Appended DaVinci Resolve multi-group color wheel extensions (omitted at default).
+    # Keep these before the historical white-balance tail so old positional
+    # constructor and field-order contracts remain stable.
     offset: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     log_shadows: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     log_midtones: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     log_highlights: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     color_boost: float = 0.0
     midtone_detail: float = 0.0
+    # Encoded Rec.709 RGB code value, not linear-light middle gray. Appended
+    # to preserve every earlier positional Grade constructor and field-order
+    # compatibility for the historical white-balance tail.
+    contrast_pivot: float = 0.5
+    white_balance_enabled: bool = False
+    white_balance_gains: list[float] = field(default_factory=lambda: [1.0, 1.0, 1.0])
+
 
     def __post_init__(self):
         if isinstance(self.qualifier, dict):

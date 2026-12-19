@@ -105,6 +105,7 @@ native smoke：
 - 连续有界代理播放
 - 轨道基础增益和主输出增益
 - YuNet 人脸轨迹基础
+- 字幕逐帧人脸跟踪关键帧
 - MODNet 人像 matte 计算与 `portrait_cutout` render effect
 - 代理 identity 注册与 Attach/Detach 对话框
 - GitHub Release 更新提醒

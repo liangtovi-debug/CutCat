@@ -132,6 +132,8 @@ def test_default_pivot_is_bit_exact_against_actual_unchanged_v25_production_capt
     from scripts.compare_contrast_v25_native import native_capture
     root = Path(__file__).resolve().parents[1]
     archive = Path(os.environ.get('LUMEN_V25_ARCHIVE', root/'build/private-v25.zip'))
+    if not archive.is_file():
+        pytest.skip('Optional verified v25 archive is not present in this checkout')
     fixture_path = native_capture(archive, tmp_path/'native-reference')
     with np.load(fixture_path,allow_pickle=False) as fixture:
         manifest=json.loads(str(fixture['manifest']))

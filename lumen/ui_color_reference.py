@@ -1005,7 +1005,7 @@ class VideoViewer(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#0d1117'))
+        painter.fillRect(self.rect(), QColor('#0f0f18'))
         if self.proxy_frame is not None:
             bounds = QRectF(self.rect())
             self._record_painted_pick_source(self.proxy_image, bounds)

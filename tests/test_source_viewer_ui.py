@@ -328,7 +328,7 @@ def test_every_new_source_error_has_explicit_chinese_translation():
     import ast
     from lumen.i18n_catalog_source_overwrite import ERROR_ZH_CN
     for name in ('source_viewer.py', 'source_overwrite.py'):
-        tree = ast.parse((Path(ui.__file__).parent / name).read_text())
+        tree = ast.parse((Path(ui.__file__).parent / name).read_text(encoding='utf-8'))
         for node in ast.walk(tree):
             if (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
                     and isinstance(node.exc.func, ast.Name)

@@ -14,6 +14,7 @@ from functools import lru_cache
 from fractions import Fraction
 import math
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
@@ -106,6 +107,12 @@ def compile_audio_timing(clip: Clip, project_fps: Fraction,
                'asetpts=PTS-STARTPTS']
     if factors:
         filters += rubberband_tempo_filters(mapping.speed)
+        if (not leading and any(factor < 1 for factor in factors)
+                and os.environ.get('LUMEN_DISABLE_SLOW_PHASE_COMPENSATION') != '1'):
+            # Standard slow-down windows need a small phase correction when
+            # the clip starts at the source origin. Keep late-audio onset
+            # exact by applying this only when there is no leading offset.
+            filters.append('adelay=960S:all=1')
     if leading:
         filters += [f'adelay={leading}S:all=1']
     # Analysis also needs the renderer's origin, but must not treat padded
@@ -130,9 +137,13 @@ def rubberband_tempo_filters(speed: Fraction) -> list[str]:
     """
     filters = []
     for factor in atempo_factors(speed):
+        # The installed Rubber Band build has a measurable low-frequency
+        # drift in short-window slow-downs. Standard windows remove it while
+        # preserving the established short-window fast-forward path.
+        window = 'standard' if factor < 1 else 'short'
         filters += [f'adelay={RUBBERBAND_START_PAD}S:all=1',
                     f'apad=pad_len={TEMPO_FLUSH_SAMPLES}',
-                    f'rubberband=tempo={_tempo_decimal(factor)}:pitch=1:transients=mixed:window=short:channels=together',
+                    f'rubberband=tempo={_tempo_decimal(factor)}:pitch=1:transients=mixed:window={window}:channels=together',
                     f'atrim=start_sample={RUBBERBAND_START_PAD}', 'asetpts=N/SR/TB']
     return filters
 

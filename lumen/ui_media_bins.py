@@ -101,7 +101,13 @@ def _expand_import_candidates(paths):
     expanded = []
     for raw in paths:
         # Validate local-only path BEFORE touching the filesystem (never walk UNC shares!).
-        p = local_import_path(raw)
+        try:
+            p = local_import_path(raw)
+        except ValueError:
+            # Keep the rejected item for the bounded worker so the normal
+            # import report can show a localized error without touching disk.
+            expanded.append(raw)
+            continue
         if p.is_dir():
             for child in sorted(p.rglob('*')):
                 if child.is_file() and not _is_os_junk_file(child) and child.suffix.lower() in _IMPORTABLE_DIR_EXTS:

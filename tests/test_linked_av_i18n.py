@@ -61,7 +61,7 @@ def test_joint_split_ui_literals_translate_without_losing_format_fields():
 def test_joint_split_source_worker_errors_match_both_explicit_catalogs():
     from lumen.i18n_catalog_source_overwrite import ERROR_ZH_CN as source_errors
     from lumen.i18n_catalog_source_overwrite import ZH_CN as source_zh, EN as source_en
-    module = ast.parse((ROOT / 'lumen/source_viewer.py').read_text())
+    module = ast.parse((ROOT / 'lumen/source_viewer.py').read_text(encoding='utf-8'))
     method = next(node for node in ast.walk(module)
                   if isinstance(node, ast.FunctionDef) and node.name == 'verify_linked_av_split_source')
     messages = set()

@@ -7,6 +7,9 @@ import subprocess as _stdlib
 import sys
 import time
 
+_REAL_POPEN = _stdlib.Popen
+_REAL_RUN = _stdlib.run
+
 # Media helpers run headless with redirected pipes; on Windows always suppress
 # transient console windows so frozen GUI apps (runw.exe) never flash cmd boxes
 # during scrubbing, quick preview, thumbnails, or background probes.
@@ -32,11 +35,15 @@ def _options(kwargs):
 
 
 def Popen(*args, **kwargs):
-    return _stdlib.Popen(*args, **_options(kwargs))
+    # Test doubles and embedded callers may replace stdlib Popen with a small
+    # typed fake that intentionally does not accept Windows creation flags.
+    options = _options(kwargs) if _stdlib.Popen is _REAL_POPEN else kwargs
+    return _stdlib.Popen(*args, **options)
 
 
 def run(*args, **kwargs):
-    return _stdlib.run(*args, **_options(kwargs))
+    options = _options(kwargs) if _stdlib.run is _REAL_RUN else kwargs
+    return _stdlib.run(*args, **options)
 
 
 def terminate_process_tree(process, *, timeout=3):

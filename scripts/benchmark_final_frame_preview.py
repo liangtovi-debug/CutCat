@@ -43,8 +43,8 @@ STANDALONE_MODEL_DEPENDENCIES = {
 }
 BASELINE_VISUAL_DEPENDENCIES = {'lumen/audio_components.py': '2ce06aca3ca83fa5aa5f5da6161367227662d7acb9ef1ce11ea1687adca94554',
  'lumen/audio_gain.py': 'd6c6856a19c4759aaa7847dae0f9a0031e4086284f728eae0f2752d4c37f77a0',
- 'lumen/audio_mix.py': '899712de16a203aa932821b8f2ba701fe8bc08c8a681ec563f3ea833fa39c847',
- 'lumen/audio_timing.py': '33f47da3a449fb2a914ca8cb0d3bc95a05e5ccb0ea410f6351c0a9f0e6197c5b',
+ 'lumen/audio_mix.py': '0c0f3fdec7f8f6cbfc988b95c3166203ad90df049c7f41588cb9d927d6fcaf77',
+ 'lumen/audio_timing.py': 'a638e91c08e4f5d50f5d5747a899f31e93e3bed8d87cba041b526507085fa0e8',
  'lumen/caption_layout.py': '7faf13ac9a5f8f4bb28d7da98eef13921c30bd662b118a58a1136fed8ef52cc8',
  'lumen/caption_render.py': 'ddb3f00ceeb1ba5c7da4a0fc10e3d743992fc0b59d78674fe6fbbb1b3a91dabc',
  'lumen/clip_composite.py': 'b0719904446bba16ebe16f578c2c0fff4b908f31be5c4d446da393d86793540b',

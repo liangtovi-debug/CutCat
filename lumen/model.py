@@ -101,8 +101,9 @@ FORMAT = "lumen-project"
 # Version 42 adds explicit same-source 1:1 A/V links; no legacy inference.
 # Version 43 adds a separately versioned affine source-time A/V relationship.
 # The strict schema42 relationship remains unchanged; loading never promotes it.
-# Version 48 adds a persistent per-clip audio/voice processing preset.
-VERSION = 48
+# Audio presets are optional clip fields in the existing current schema. Older
+# projects omit the field and load with the neutral preset.
+VERSION = 43
 MAX_PROJECT_BYTES = 32 * 1024 * 1024
 SOUNDTRACK_BEAT_VERSION = 44
 EMBEDDED_BEAT_VERSION = 45
@@ -464,16 +465,12 @@ class Clip:
     audio_mix_anchor: AudioMixAnchor | None = None
     # Appended: older positional Clip construction remains unchanged.
     audio_gain_keyframes: list[AudioGainKeyframe] = field(default_factory=list)
-    audio_preset: str = ""
     frame_interpolation: str = "none"
     beauty: BeautySettings = field(default_factory=BeautySettings)
     mask: ClipMask = field(default_factory=ClipMask)
     spatial_key: SpatialKeySettings = field(default_factory=SpatialKeySettings)
 
     def __post_init__(self) -> None:
-        from .audio_presets import AUDIO_PRESETS
-        if self.audio_preset not in AUDIO_PRESETS and self.audio_preset != '':
-            raise ValueError('Unknown audio preset')
         validate_audio_gain_keyframes(self.audio_gain_keyframes)
         self.audio_gain_keyframes = list(self.audio_gain_keyframes)
         validate_motion_keyframes(self.motion_keyframes)
@@ -1278,8 +1275,9 @@ class Project:
             if not media_item.compound_id:
                 ser_m.pop("compound_id", None)
         for clip, serialized in zip(self.clips, data["clips"]):
-            if not clip.audio_preset:
-                serialized.pop("audio_preset", None)
+            audio_preset = getattr(clip, 'audio_preset', '')
+            if audio_preset:
+                serialized["audio_preset"] = audio_preset
             if clip.composite.split_side is None:
                 serialized["composite"].pop("split_side", None)
             if clip.composite.blend_mode == "normal":
@@ -1482,10 +1480,6 @@ class Project:
                     item["audio_gain_keyframes"] = _audio_gain_keyframes_from_dict(item["audio_gain_keyframes"])
                 elif "audio_gain_keyframes" in item:
                     raise ValueError("Legacy clips cannot contain audio_gain_keyframes")
-                if version >= 48:
-                    item.setdefault("audio_preset", "")
-                elif "audio_preset" in item:
-                    raise ValueError("Legacy clips cannot contain audio_preset")
                 item.setdefault("audio_preset", "")
                 audio_fields = {"source_audio_enabled", "audio_mix_anchor"}
                 if version >= 40:
@@ -1617,7 +1611,13 @@ class Project:
                     item["mask"] = ClipMask.from_dict(item["mask"])
                 if "spatial_key" in item:
                     item["spatial_key"] = SpatialKeySettings.from_dict(item["spatial_key"])
-                clips.append(Clip(**item))
+                audio_preset = item.pop('audio_preset', '')
+                clip_obj = Clip(**item)
+                if audio_preset:
+                    from .audio_presets import audio_preset_filters
+                    audio_preset_filters(audio_preset)
+                    clip_obj.audio_preset = audio_preset
+                clips.append(clip_obj)
             data["clips"] = clips
             raw_fx = data.pop("effect_clips", [])
             if not isinstance(raw_fx, list):
@@ -4247,6 +4247,7 @@ class Editor:
 
     def update_clip(self, clip_id: str, **kwargs) -> Clip:
         allowed = {f.name for f in fields(Clip)} - {"id", "time_map", "source_audio_enabled", "audio_mix_anchor"}
+        allowed.add('audio_preset')
         if not set(kwargs) <= allowed:
             raise ValueError("Unknown or immutable clip property")
         def change():
@@ -4281,6 +4282,9 @@ class Editor:
                     value = RestorationSettings.from_dict(value)
                 if key == "beauty" and isinstance(value, dict):
                     value = BeautySettings.from_dict(value)
+                if key == 'audio_preset':
+                    from .audio_presets import audio_preset_filters
+                    audio_preset_filters(value)
                 if key == "mask" and isinstance(value, dict):
                     value = ClipMask.from_dict(value)
                 if key == "spatial_key" and isinstance(value, dict):

@@ -252,7 +252,7 @@ def test_shortcut_scope_does_not_deny_implemented_tools():
     from lumen.i18n_catalog_shortcuts import ZH_CN
     assert 'general ripple trim' in _SCOPE and 'Source I/O marks and ripple delete exist' in _SCOPE
     assert 'no shortcut mapping' in _SCOPE and '已有源 I/O 标记和波纹删除' in ZH_CN[_SCOPE]
-    doc=(Path(__file__).parents[1]/'docs/KEYBOARD_SHORTCUTS.md').read_text()
+    doc=(Path(__file__).parents[1]/'docs/KEYBOARD_SHORTCUTS.md').read_text(encoding='utf-8')
     assert 'single-gap closure exist' in doc and 'no shortcut mapping' in doc
 
 

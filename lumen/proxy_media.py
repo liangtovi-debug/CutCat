@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,31 @@ class ProxyMediaStore:
         self._records[str(source_path)] = record
         self._save()
         return record
+
+    def generate(self, source: str | Path, *, width: int = 1280, height: int = 720,
+                 fps: str | None = None, timeout: int = 300) -> ProxyRecord:
+        """Generate a local H.264/AAC proxy and register it atomically."""
+        source_path = Path(source).expanduser().resolve()
+        if not source_path.is_file():
+            raise FileNotFoundError(str(source_path))
+        target = self.root / (source_path.stem + f'.proxy-{width}x{height}.mp4')
+        temporary = target.with_suffix('.partial.mp4')
+        vf = f'scale={int(width)}:{int(height)}:force_original_aspect_ratio=decrease,' \
+             f'pad={int(width)}:{int(height)}:(ow-iw)/2:(oh-ih)/2:color=black'
+        command = ['ffmpeg', '-y', '-v', 'error', '-nostdin', '-i', str(source_path),
+                   '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+                   '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k']
+        if fps:
+            command += ['-r', str(fps)]
+        command.append(str(temporary))
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=timeout)
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr.decode(errors='replace')[-1000:])
+            temporary.replace(target)
+            return self.register(source_path, target, width=width, height=height)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def resolve(self, source: str | Path) -> Path | None:
         source_path = Path(source).expanduser().resolve()

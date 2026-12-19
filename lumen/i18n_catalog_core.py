@@ -553,6 +553,7 @@ ZH_CN.update({
     'Proxy media manager': '代理媒体管理器',
     'Proxy media manager…': '代理媒体管理器…',
     'Attach proxy…': '关联代理…',
+    'Generate proxy…': '生成代理…',
     'Detach proxy': '解除代理',
     'Close': '关闭',
     '  · no valid proxy': '  · 没有可用代理',

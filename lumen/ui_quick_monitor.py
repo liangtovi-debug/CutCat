@@ -131,6 +131,27 @@ class QuickMonitor(QObject):
         w = self.window
         return (w.editor.session_id, id(w.project), w.revision, w.preview_mode)
 
+    def _proxy_project(self):
+        """Use valid Media Bin proxies only for quick preview workers.
+
+        The saved project and final RenderEngine always retain original media.
+        """
+        project = deepcopy(self.window.project)
+        try:
+            from .proxy_media import ProxyMediaStore
+            root = self.window.workspace_settings.value('proxy/root', '') or None
+            if root is None:
+                from pathlib import Path
+                root = Path.home() / 'CutCat' / 'proxies'
+            store = ProxyMediaStore(root)
+            for media in project.media:
+                proxy = store.resolve(media.path)
+                if proxy is not None:
+                    media.path = str(proxy)
+        except (OSError, ValueError):
+            pass
+        return project
+
     def enabled(self):
         w = self.window
         full = (w.preview_revision == w.revision and w.loaded_preview_mode == w.preview_mode)
@@ -492,7 +513,7 @@ class QuickMonitor(QObject):
             if monotonic() >= due:
                 self.pending = None
                 if self.detached is None:
-                    self.detached = deepcopy(self.window.project)
+                    self.detached = self._proxy_project()
                 cancel = Event()
                 future = self.pool.submit(_decode, self.detached, kind, argument, cancel)
                 self.work = _Work(kind, argument, self.generation, cancel, future)
@@ -501,7 +522,7 @@ class QuickMonitor(QObject):
             if monotonic() >= due:
                 self.pending_crisp = None
                 if self.detached is None:
-                    self.detached = deepcopy(self.window.project)
+                    self.detached = self._proxy_project()
                 cancel = Event()
                 future = self.pool.submit(_decode, self.detached, 'crisp_still', argument, cancel)
                 self.work = _Work('crisp_still', argument, self.generation, cancel, future)

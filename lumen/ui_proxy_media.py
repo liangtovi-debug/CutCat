@@ -22,8 +22,9 @@ class ProxyMediaDialog(QDialog):
         layout = QVBoxLayout(self)
         self.list = QListWidget(); layout.addWidget(self.list, 1)
         row = QHBoxLayout()
-        self.attach = QPushButton(tr('Attach proxy…')); self.remove = QPushButton(tr('Detach proxy')); self.close_button = QPushButton(tr('Close'))
-        row.addWidget(self.attach); row.addWidget(self.remove); row.addStretch(); row.addWidget(self.close_button)
+        self.generate = QPushButton(tr('Generate proxy…')); self.attach = QPushButton(tr('Attach proxy…')); self.remove = QPushButton(tr('Detach proxy')); self.close_button = QPushButton(tr('Close'))
+        row.addWidget(self.generate); row.addWidget(self.attach); row.addWidget(self.remove); row.addStretch(); row.addWidget(self.close_button)
+        self.generate.clicked.connect(self.generate_proxy)
         layout.addLayout(row)
         self.attach.clicked.connect(self.attach_proxy)
         self.remove.clicked.connect(self.detach_proxy)
@@ -57,6 +58,16 @@ class ProxyMediaDialog(QDialog):
         try:
             self.store.register(media.path, path, width=media.width or 0, height=media.height or 0)
         except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr('Proxy media manager'), tr(str(exc)))
+        self.refresh()
+
+    def generate_proxy(self):
+        media = self._selected_media()
+        if media is None:
+            return
+        try:
+            self.store.generate(media.path, width=1280, height=720)
+        except Exception as exc:
             QMessageBox.warning(self, tr('Proxy media manager'), tr(str(exc)))
         self.refresh()
 

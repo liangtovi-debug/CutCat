@@ -155,13 +155,21 @@ class QuickMonitor(QObject):
             return 'proxy_first', proxy_bounds
         if w.preview_mode != 'graded' or not project.clips or not 0 <= frame < project.duration_frames:
             return None
+        bounds = self._local_bounds(frame)
+        return ('local', bounds) if bounds else None
+
+    def _local_bounds(self, frame: int):
+        """Return the next bounded final-proxy window from a timeline frame."""
+        project = self.window.project
         count = min(rendered.MAX_FRAMES, max(1, int(_LOCAL_PLAY_SECONDS * project.fps)))
-        bounds = (frame, min(project.duration_frames, frame + count))
+        bounds = (int(frame), min(project.duration_frames, int(frame) + count))
+        if bounds[0] >= bounds[1]:
+            return None
         try:
             rendered.validate_range(project, *bounds)
         except rendered.RangePreviewError:
-            return None  # the explicit full-preview button remains available
-        return 'local', bounds
+            return None
+        return bounds
 
     def _audit(self):
         return self.enabled() and self.context == self._context()
@@ -683,8 +691,24 @@ class QuickMonitor(QObject):
         start, end = self.current.identity.start_frame, self.current.identity.end_frame
         timeline_end = end == self.detached.duration_frames
         if self.local:
-            self.stop(keep_picture=True, keep_local=True)
+            next_bounds = None if timeline_end else self._local_bounds(end)
+            self._retire_current(keep_picture=True)
+            self._retire_local_cache()
             self.next_cue = (*self.anchor, start if timeline_end else end)
+            if next_bounds is not None:
+                # Keep the transport active and compile the next short window
+                # before the user has to press Play again. This is the bounded
+                # real-time proxy path for effects that cannot use raw quick
+                # playback.
+                self.local = True
+                self.active = True
+                self.paused = False
+                self.last_frame = next_bounds[0] - 1
+                self.window.play_button.setText(tr('Pause'))
+                self.window.preview_label.setText(tr('Rendering the bounded final range…'))
+                self._queue('local', next_bounds)
+                return
+            self.stop(keep_picture=True, keep_local=True)
             if timeline_end:
                 label = 'Range playback finished.'
             elif self.play_plan(self.window.timeline.playhead):

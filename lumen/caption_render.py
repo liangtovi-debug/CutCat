@@ -26,6 +26,39 @@ class CaptionRenderError(ValueError):
     pass
 
 
+def caption_render_padding(font_size: int, outline_width: int, text: str = '') -> int:
+    """Reserve the small rasterizer overhang missing from Pillow metrics.
+
+    Pillow measures the selected face, while FFmpeg's drawtext rasterizer can
+    add a few pixels of antialiased side ink at the same nominal advance. Keep
+    the padding deterministic and proportional to the face size so the measured
+    layout and the decoded export share one safe-area contract.
+    """
+    # CJK faces show a larger drawtext side overhang than Latin faces. Latin
+    # captions keep a one-pixel guard so narrow combining-mark cases do not
+    # consume an avoidable extra line.
+    has_cjk = any(unicodedata.east_asian_width(char) in ('W', 'F') and char.isalnum()
+                  for char in text)
+    mark_count = sum(1 for char in text if unicodedata.combining(char))
+    base_count = sum(1 for char in text if not char.isspace() and not unicodedata.combining(char))
+    max_marks_run = 0
+    marks_run = 0
+    for char in text:
+        if unicodedata.combining(char):
+            marks_run += 1
+            max_marks_run = max(max_marks_run, marks_run)
+        else:
+            marks_run = 0
+    combining_only = mark_count >= max(1, base_count * 0.8) and max_marks_run >= 2
+    if has_cjk:
+        return max(4, math.ceil(int(font_size) * 0.08) + max(1, int(outline_width) // 2))
+    if combining_only:
+        return 1
+    if any(unicodedata.combining(char) for char in text):
+        return 10
+    return max(1, int(outline_width) // 2)
+
+
 def _roots(directory):
     roots = [Path(directory).expanduser()] if directory else []
     if sys.platform == 'win32':
@@ -480,8 +513,13 @@ def prepare_font(style, captions, cache_dir, *, check=None, run_process=None):
             raise CaptionRenderError('Caption font family changed after discovery.')
         cmap = font.getBestCmap() or {}
         checked()
+        # Combining marks are shaping controls. A face may intentionally omit
+        # standalone mark glyphs while still carrying the precomposed glyphs
+        # that HarfBuzz uses for ordinary accents. They must not be rejected as
+        # tofu when the base character is covered.
         required = {ord(c) for caption in captions for c in caption.text
                     if not c.isspace() and unicodedata.category(c) != 'Cf'
+                    and not unicodedata.combining(c)
                     and not (0xFE00 <= ord(c) <= 0xFE0F or 0xE0100 <= ord(c) <= 0xE01EF)}
         missing = sorted(required - cmap.keys())
         if missing:
@@ -812,18 +850,20 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
             prepare_font(style, project.captions, cache_dir) if check is None else
             prepare_font(style, project.captions, cache_dir, check=check))
     from .caption_layout import layout_caption, CaptionLayoutError
-    horizontal_margin = math.ceil(project.width * style.safe_margin_percent / 100)
+    base_horizontal_margin = math.ceil(project.width * style.safe_margin_percent / 100)
     # Leave room for stroke at every output edge, including a requested zero margin.
-    horizontal_margin = max(horizontal_margin, style.outline_width + 1)
+    base_horizontal_margin = max(base_horizontal_margin, style.outline_width + 1)
     bottom_margin = max(style.margin_bottom, style.outline_width + 1)
     v_pad = style.outline_width + 1
-    available_width = project.width - 2 * horizontal_margin
     default_available_height = project.height - bottom_margin - v_pad
     custom_available_height = project.height - 2 * v_pad
     style_offset_x = int(getattr(style, 'offset_x', 0) or 0)
     filters = []
     for caption in sorted(project.captions, key=lambda c: (c.start, c.id)):
         if check is not None: check()
+        horizontal_margin = base_horizontal_margin + caption_render_padding(
+            style.font_size, style.outline_width, caption.text)
+        available_width = project.width - 2 * horizontal_margin
         has_custom_y = getattr(caption, 'pos_y', None) is not None
         avail_h = custom_available_height if has_custom_y else default_available_height
         try:
@@ -843,7 +883,7 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
             sign_ox = f'+{style_offset_x}' if style_offset_x > 0 else str(style_offset_x)
             base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},(w-text_w)/2{sign_ox}))'"
         else:
-            base_x = '(w-text_w)/2'
+            base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},(w-text_w)/2))'"
         if pos_y is not None:
             cy_px = round(float(pos_y) * project.height)
             base_y = f"'max({v_pad},min(h-text_h-{v_pad},{cy_px}-text_h/2))'"

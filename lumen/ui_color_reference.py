@@ -997,7 +997,7 @@ class VideoViewer(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#0d1117'))
+        painter.fillRect(self.rect(), QColor('#0f0f18'))
         if self.proxy_frame is not None:
             bounds = QRectF(self.rect())
             self._record_painted_pick_source(self.proxy_image, bounds)
@@ -1058,7 +1058,7 @@ class VideoViewer(QWidget):
                                       current_bounds.width() * self.wipe_position, current_bounds.height()))
             # Fill first: portrait/landscape differences must not expose current
             # pixels in the reference's letterbox region.
-            painter.fillRect(current_bounds, QColor('#0d1117'))
+            painter.fillRect(current_bounds, QColor('#0f0f18'))
             self._draw_image(painter, self.reference._paint_image(), reference_bounds)
             painter.restore()
             painter.setPen(QPen(QColor('#a486ff'), 2))

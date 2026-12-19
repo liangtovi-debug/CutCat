@@ -738,7 +738,7 @@ def validate_clip_effects(effects: list[ClipEffect], track: int, *, is_audio: bo
             "dream_glow", "vhs_retro", "neon_edge", "pixel_mosaic",
             "fisheye_lens", "ghost_trail", "mirror_split",
             "portrait_glow", "portrait_silhouette",
-            "face_brighten", "face_clarity",
+            "face_brighten", "face_clarity", "portrait_cutout",
         ) and not re.fullmatch(r"chroma_key:#[0-9a-f]{6}", effect.kind):
             raise ValueError("Unsupported clip effect kind")
         _number(effect.amount, "effect amount", 0, 30 if effect.kind == "blur" else 1)
@@ -1240,6 +1240,8 @@ class Project:
             data.pop("auto_match_first_clip", None)
         if self.caption_style.offset_x == 0:
             data["caption_style"].pop("offset_x", None)
+        for key in getattr(self, '_legacy_caption_style_omissions', ()):
+            data["caption_style"].pop(key, None)
         for cap, ser_cap in zip(self.captions, data["captions"]):
             if cap.pos_x is None:
                 ser_cap.pop("pos_x", None)
@@ -1406,7 +1408,8 @@ class Project:
             if not isinstance(data.get("captions", []), list) or len(data.get("captions", [])) > MAX_CAPTIONS:
                 raise ValueError("Captions must be a list of at most 20000 entries")
             data["captions"] = [Caption(**item) for item in data.get("captions", [])]
-            data["caption_style"] = CaptionStyle(**data.get("caption_style", {}))
+            raw_caption_style = dict(data.get("caption_style", {}))
+            data["caption_style"] = CaptionStyle(**raw_caption_style)
             if not isinstance(data.get("overlays", []), list) or len(data.get("overlays", [])) > MAX_OVERLAYS:
                 raise ValueError("Overlays must be a list of at most 256 entries")
             overlays = []
@@ -1600,6 +1603,12 @@ class Project:
             if "auto_match_first_clip" in data:
                 _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
             project = cls(**data)
+            missing_caption_fields = {
+                key for key in ('animation', 'animation_frames')
+                if key not in raw_caption_style
+            }
+            if missing_caption_fields:
+                project._legacy_caption_style_omissions = frozenset(missing_caption_fields)
             project.validate()
             if version == SPLIT_SCREEN_VERSION and not any(clip.composite.split_side for clip in clips):
                 raise ValueError('Version 47 projects require a split-screen clip')

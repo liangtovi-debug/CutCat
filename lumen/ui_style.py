@@ -41,9 +41,14 @@ QFrame#panelCard {
     border-radius: 11px;
 }
 QFrame#timelineBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #161622, stop:1 #12121b);
-    border: 1px solid #28283e;
-    border-radius: 11px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #171b24, stop:1 #11141c);
+    border: 1px solid #303747;
+    border-radius: 12px;
+}
+QWidget#audioLevelMeter {
+    background: #0f1219;
+    border: 1px solid #303747;
+    border-radius: 9px;
 }
 QFrame#workspaceSwitch {
     background: #0f0f18;
@@ -52,16 +57,16 @@ QFrame#workspaceSwitch {
 }
 
 QMenuBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #181826, stop:1 #11111a);
-    color: #d4d1e8;
-    border-bottom: 1px solid #262538;
-    padding: 4px 6px;
-    spacing: 1px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #171b24, stop:1 #10131a);
+    color: #ddd9eb;
+    border-bottom: 1px solid #2d3442;
+    padding: 5px 7px;
+    spacing: 3px;
     font-weight: 500;
 }
 QMenuBar::item {
     background: transparent;
-    padding: 4px 7px;
+    padding: 5px 9px;
     margin: 2px 0px;
     border-radius: 6px;
     border: 1px solid transparent;
@@ -127,19 +132,20 @@ QMenuBar::item:pressed {
     color: #ffffff;
 }
 QMenu {
-    background: #181824;
-    border: 1px solid #35334f;
+    background: #1a1f29;
+    border: 1px solid #3b4454;
     border-radius: 10px;
-    padding: 6px;
+    padding: 7px;
+    opacity: 245;
 }
 QMenu::item {
-    padding: 7px 30px 7px 14px;
+    padding: 8px 34px 8px 14px;
     border-radius: 6px;
     color: #eceaf7;
     margin: 1px 0px;
 }
 QMenu::item:selected {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #684ad6, stop:1 #8a6bff);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #5d55ba, stop:1 #866ee0);
     color: #ffffff;
 }
 QMenu::item:disabled {
@@ -283,10 +289,10 @@ QPushButton#sentenceMovie:pressed, QPushButton#quickMovie:pressed {
     background: #1f1a36;
 }
 QPushButton#timelineChip {
-    background: #1b1b29;
-    border: 1px solid #31304a;
-    border-radius: 7px;
-    padding: 3px 8px;
+    background: #1b202a;
+    border: 1px solid #343d4d;
+    border-radius: 8px;
+    padding: 4px 9px;
     color: #d7d2f2;
     font-weight: 600;
 }
@@ -329,6 +335,11 @@ QLabel#timecodeReadout {
     background: #101019;
     border: 1px solid #302e4b;
     border-radius: 7px;
+}
+QWidget#timelineBar QScrollArea {
+    background: #0d1118;
+    border: 1px solid #272f3d;
+    border-radius: 8px;
 }
 
 QPushButton[iconOnly="true"] { padding: 4px; }
@@ -552,6 +563,15 @@ QStatusBar {
     font-size: 8.5pt;
 }
 QStatusBar::item { border: 0; }
+QPushButton#updateNotice {
+    background: #29234a;
+    border: 1px solid #8069d8;
+    border-radius: 6px;
+    color: #e9e1ff;
+    padding: 2px 8px;
+    font-weight: 600;
+}
+QPushButton#updateNotice:hover { background: #3b2f68; border-color: #b59aff; }
 
 QCheckBox { background: transparent; spacing: 7px; font-weight: 400; color: #e6e4f2; }
 QCheckBox::indicator {

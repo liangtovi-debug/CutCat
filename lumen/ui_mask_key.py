@@ -23,8 +23,8 @@ from .ui_card_icons import mask_shape_icon
 
 _MASK_SHAPE_SPECS = (
     ('none', 'None', 'Disable clip video mask'),
-    ('ellipse', 'Ellipse', 'Circular / elliptical feathered alpha mask'),
-    ('rectangle', 'Rectangle', 'Rectangular mask with adjustable corner roundness'),
+    ('ellipse', 'Mask ellipse', 'Circular / elliptical feathered alpha mask'),
+    ('rectangle', 'Mask rectangle', 'Rectangular mask with adjustable corner roundness'),
     ('linear', 'Linear', 'Smooth linear gradient split / wipe mask'),
     ('mirror', 'Mirror Band', 'Dual-edge symmetric cinema band mask'),
     ('heart', 'Heart', 'Heart-shaped romantic portrait mask'),

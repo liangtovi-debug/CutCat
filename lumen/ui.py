@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 from PySide6 import QtWidgets
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QUrl, QRectF, QEvent, QSize
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QFont, QAction, QImage, QFontDatabase, QTextLayout, QIcon, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QFont, QAction, QImage, QFontDatabase, QTextLayout, QIcon, QPixmap, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QSplitter, QListWidget, QListWidgetItem, QComboBox, QDoubleSpinBox,
@@ -70,11 +70,14 @@ from .timing import ClipTimeMap, duration_frames, parse_speed, parse_source_posi
 from .shortcuts import ShortcutController, COMMANDS
 from .audio_waveform import map_peaks
 from .ui_audio_waveform import WaveformController
+from .ui_audio_meter import AudioLevelMeter
 from .ui_thumbnails import ThumbnailController
 from .ui_video_transition import VideoTransitionMixin, transition_rect, paint_transitions
 from .ui_audio_analysis import open_audio_analysis, close_audio_analysis
 from .ui_master_gain import open_master_gain, close_master_gain
 from .ui_audio_gain import open_audio_gain, close_audio_gain, can_open_audio_gain
+from .ui_mixer import open_mixer
+from .ui_proxy_media import open_proxy_media
 from .ui_ripple_delete import open_ripple_delete, close_ripple_delete
 from .ui_asset_gallery import AssetGallery, ITEM_ENABLED
 from .ai_config_store import load_movie_engine, save_movie_engine
@@ -91,7 +94,8 @@ from .ui_quick_movie import MOVIE_ENGINES, QuickMovieMixin, ONE_SENTENCE, ONE_CL
 
 
 from .ui_style import STYLE, apply_ui_layout_tokens
-from .branding import display_name
+from .branding import APP_VERSION, display_name
+from .update_checker import UpdateChecker
 from .i18n import tr, tr_error, get_locale, set_locale, locale_events
 from .i18n_widgets import (QMainWindow, QWidget, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QComboBox, QDoubleSpinBox, QSpinBox, QCheckBox, QFormLayout,
@@ -1971,6 +1975,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.tts_job = None
         self.audio_analysis_job = None
         self.audio_analysis_dialog = None
+        self.mixer_dialog = None
         self.master_gain_dialog = None
         self.audio_gain_dialog = None
         self.ripple_delete_dialog = None
@@ -1987,6 +1992,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.scope_counter = 0
         self.setAcceptDrops(True)
         self._build_ui()
+        self.update_checker = UpdateChecker(APP_VERSION, self)
+        self.update_checker.available.connect(self._on_update_result)
         self.quick_monitor = QuickMonitor(self)
         self.shortcuts = ShortcutController(self, shortcut_settings, shortcut_platform)
         self._build_menu()
@@ -2004,6 +2011,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         locale_events.changed.connect(self._retranslate_core)
         if self.shortcuts.load_warning:
             self.statusBar().showMessage(self.shortcuts.load_warning, 12000)
+        if not os.environ.get('PYTEST_CURRENT_TEST'):
+            QTimer.singleShot(6000, self._check_updates_on_start)
 
     @property
     def project(self): return self.editor.project
@@ -2018,6 +2027,32 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         b.setObjectName(object_name)
         b.clicked.connect(fn)
         return b
+
+    def _check_updates_on_start(self):
+        enabled = self.workspace_settings.value('updates/check_on_start', True)
+        if str(enabled).lower() not in ('0', 'false', 'no', 'off'):
+            self.update_checker.check()
+
+    def check_for_updates(self, *, manual=True):
+        self._manual_update_check = bool(manual)
+        self.statusBar().showMessage(tr('Checking for updates…'), 5000)
+        self.update_checker.check()
+
+    def _on_update_result(self, release):
+        if release is None:
+            if getattr(self, '_manual_update_check', False):
+                self.statusBar().showMessage(tr('You are using the latest CutCat release.'), 5000)
+            return
+        self._pending_update_release = release
+        self.update_notice_button.setText(tr('Update available · {tag}', tag=release.tag))
+        self.update_notice_button.setToolTip(release.name)
+        self.update_notice_button.show()
+        self.statusBar().showMessage(tr('A new CutCat release is available: {tag}', tag=release.tag), 8000)
+
+    def open_update_page(self):
+        release = getattr(self, '_pending_update_release', None)
+        if release is not None and release.url:
+            QDesktopServices.openUrl(QUrl(release.url))
 
     def _build_ui(self):
         self.audio = QAudioOutput(self); self.audio.setVolume(.8)
@@ -2205,7 +2240,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.canvas_gizmo_button.setChecked(False)
         self.canvas_gizmo_button.setToolTip(tr('On-canvas transform box: drag to move, corner-scale, or rotate the selected clip. Double-click to reset; hold Alt to bypass snapping.'))
         playback.addWidget(self.canvas_gizmo_button)
-        self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=24)
+        self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=30)
         self.monitor_zoom_out_btn.setObjectName('monitorZoomOut')
         self.monitor_zoom_out_btn.setToolTip(tr('Zoom out preview monitor (mouse wheel also zooms)'))
         self.monitor_zoom_choice = QComboBox()
@@ -2231,7 +2266,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ):
             self.monitor_zoom_choice.addItem(zlabel, zval)
         self.monitor_zoom_choice.currentIndexChanged.connect(self._on_monitor_zoom_choice)
-        self.monitor_zoom_in_btn = self._icon_button(tr('Zoom in monitor'), 'icon-zoom-in.svg', lambda: self.video.step_view_zoom(1), width=24)
+        self.monitor_zoom_in_btn = self._icon_button(tr('Zoom in monitor'), 'icon-zoom-in.svg', lambda: self.video.step_view_zoom(1), width=30)
         self.monitor_zoom_in_btn.setObjectName('monitorZoomIn')
         self.monitor_zoom_in_btn.setToolTip(tr('Zoom in preview monitor (drag to pan when zoomed)'))
         self.video.zoomChanged.connect(self._sync_monitor_zoom_choice)
@@ -2347,7 +2382,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.compound_open_requested.connect(self.open_compound_clip_tab)
         self.timeline.media_drop_handler = self._drop_media_on_timeline
         self.timeline.media_drop_plan = self._preview_media_on_timeline
-        self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100); timeline_layout.addWidget(self.timeline_scroll, 1)
+        self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100)
+        self.audio_meter = AudioLevelMeter()
+        timeline_body = QHBoxLayout(); timeline_body.setContentsMargins(0, 0, 0, 0); timeline_body.setSpacing(6)
+        timeline_body.addWidget(self.timeline_scroll, 1)
+        timeline_body.addWidget(self.audio_meter, 0)
+        timeline_layout.addLayout(timeline_body, 1)
         self.vertical_split.addWidget(timeline_panel); self.vertical_split.setStretchFactor(0, 3); self.vertical_split.setStretchFactor(1, 2); self.vertical_split.setSizes([500, 300]); outer.addWidget(self.vertical_split, 1)
         progress_widget = QWidget()
         progress = QHBoxLayout(progress_widget); progress.setContentsMargins(0, 0, 4, 0); progress.setSpacing(6)
@@ -2355,6 +2395,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.progress_bar = QProgressBar(); self.progress_bar.setRange(0, 100); self.progress_bar.setValue(0); self.progress_bar.setFixedWidth(130); self.progress_bar.setTextVisible(False); progress.addWidget(self.progress_bar)
         self.cancel_button = self._icon_button(tr('Cancel job'), 'icon-stop.svg', self.cancel_progress_job, width=24); self.cancel_button.setEnabled(False); progress.addWidget(self.cancel_button)
         self.statusBar().addPermanentWidget(progress_widget)
+        self.update_notice_button = QPushButton()
+        self.update_notice_button.setObjectName('updateNotice')
+        self.update_notice_button.clicked.connect(self.open_update_page)
+        self.update_notice_button.hide()
+        self.statusBar().addPermanentWidget(self.update_notice_button)
         self.statusBar().showMessage(tr('Start here: import → add to track → select clip → cut or color → build preview → export'))
 
     def _on_monitor_zoom_choice(self, *_):
@@ -3993,10 +4038,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         return scroll
 
     def _build_menu(self):
-        menus = {name: self.menuBar().addMenu(tr(name)) for name in ('File', 'Edit', 'Playback', 'Timeline')}
+        menu_titles = {
+            'File': 'File', 'Edit': 'Edit', 'Playback': 'Play',
+            'Timeline': 'Timeline', 'Settings': 'View & Settings',
+        }
+        menus = {name: self.menuBar().addMenu(tr(menu_titles[name]))
+                 for name in ('File', 'Edit', 'Playback', 'Timeline')}
         color_menu = self.menuBar().addMenu(tr('Color'))
-        ai_menu = self.menuBar().addMenu(tr('AI Tools'))
-        menus['Settings'] = self.menuBar().addMenu(tr('Settings'))
+        audio_menu = self.menuBar().addMenu(tr('Audio'))
+        ai_menu = self.menuBar().addMenu(tr('AI'))
+        menus['Settings'] = self.menuBar().addMenu(tr(menu_titles['Settings']))
         callbacks = {
             'file.new': self.new_project, 'file.open': self.open_project,
             'file.save': self.save_project, 'file.save_as': lambda: self.save_project(True),
@@ -4059,7 +4110,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 action.setCheckable(True)
             self.shortcuts.register_action(command_id, action)
             if command_id not in ('edit.split_all', 'edit.ripple_trim_start', 'edit.ripple_trim_end'):
-                menus[command.category].addAction(action)
+                target_menu = audio_menu if command_id in ('timeline.master_gain', 'timeline.analyze_audio') else menus[command.category]
+                target_menu.addAction(action)
+        self.mixer_action = QAction(_ui_icon('icon-tab-audio.svg'), tr('Mixer…'), self)
+        self.mixer_action.triggered.connect(lambda: open_mixer(self))
+        audio_menu.addAction(self.mixer_action)
+        self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
+        self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
         self.final_frame_preview_action.triggered.connect(self.open_final_frame_preview)
         menus['Playback'].addAction(self.final_frame_preview_action)
@@ -4156,6 +4213,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.component_setup_action = QAction(tr("Local AI component setup"), self)
         self.component_setup_action.triggered.connect(lambda: open_component_setup(self))
         menus["Settings"].addAction(self.component_setup_action)
+        menus['Settings'].addAction(self.proxy_media_action)
         from .ui_local_ai_models import TITLE, open_local_ai_models
         self.local_ai_models_action = menus["Settings"].addAction(
             tr(TITLE), lambda: open_local_ai_models(self))
@@ -4174,6 +4232,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         helpmenu.addAction(palette_action)
         self.palette_button.setToolTip(palette_action.toolTip())
         palette_action.changed.connect(lambda: self.palette_button.setToolTip(palette_action.toolTip()))
+        self.check_updates_action = QAction(tr('Check for updates…'), self)
+        self.check_updates_action.triggered.connect(lambda: self.check_for_updates(manual=True))
+        helpmenu.addAction(self.check_updates_action)
         helpmenu.addSeparator()
         action = QAction(tr('What this build supports'), self)
         action.triggered.connect(self.show_help)
@@ -4811,6 +4872,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.transition_selection = transition.id if transition else ""
         self.refresh_media_browser()
         self.timeline.set_project(self.project, self.selection if self.active_selection_type in ("clip", "effect") else "", self.selected_clip_ids)
+        self.audio_meter.set_project(self.project, self.timeline.playhead,
+                                     self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
         fmt_prefix = (tr('Auto-match first clip') + ' · ') if getattr(self.project, 'auto_match_first_clip', False) and not self.project.clips else ''
         fmt_text = f'{fmt_prefix}{self.project.width} × {self.project.height}  ·  {float(self.project.fps):g} fps  ·  Rec.709 SDR'
         self.format_label.setText(fmt_text)
@@ -5960,6 +6023,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if frame != self.timeline.playhead:
             self._final_frame_seek_generation = getattr(self, '_final_frame_seek_generation', 0) + 1
         self.timeline.playhead = frame; self.timeline.update(); self.position_label.setText(timecode(frame, self.project))
+        if hasattr(self, 'audio_meter'):
+            self.audio_meter.set_project(
+                self.project, frame,
+                self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState,
+            )
         self._update_timecode_label(frame)
         final_still = getattr(self, 'final_frame_preview_dialog', None)
         if final_still is not None:
@@ -6781,11 +6849,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if hasattr(self, 'brand_label'):
             self.brand_label.setVisible(w >= 1220)
         if w >= 1340:
-            widths = (96, 114, 98, 104)
+            widths = (96, 114, 98, 132)
         elif w >= 1140:
-            widths = (84, 102, 86, 92)
+            widths = (88, 104, 88, 128)
         else:
-            widths = (68, 86, 74, 78)
+            widths = (72, 92, 78, 120)
         for attr, px in zip(('language_choice', 'canvas_preset_choice', 'layout_mode_choice', 'movie_engine_choice'), widths):
             ctrl = getattr(self, attr, None)
             if ctrl is not None:

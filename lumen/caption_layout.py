@@ -146,7 +146,9 @@ class _Measure:
             # Drawtext's explicit/default tabsize=4 advances at most four space
             # widths. Reserving four whole spaces per tab is conservative while
             # leaving each original tab intact in the textfile.
-            sample = text.replace('\t', '    ')
+            # Measure the same composed clusters HarfBuzz will shape. Keep the
+            # original text untouched in the returned layout and textfile.
+            sample = unicodedata.normalize('NFC', text.replace('\t', '    '))
             if sample:
                 left, top, right, bottom = self.font.getbbox(sample, anchor='ls')
                 advance = self.font.getlength(sample)

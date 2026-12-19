@@ -543,7 +543,11 @@ class RecoveryStore:
                 envelope = {"format": FORMAT, "version": VERSION, "identity": identity,
                             "generation": generation, "created_utc": created, "original_path": original,
                             "project": data}
-                payload = (json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
+                # ASCII escaping keeps the snapshot unambiguous when a user or
+                # diagnostic tool opens it with a legacy Windows code page.
+                # It remains valid UTF-8 and json.load reconstructs the exact
+                # original Unicode strings.
+                payload = (json.dumps(envelope, ensure_ascii=True, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
                 if len(payload) > MAX_SNAPSHOT_BYTES:
                     raise RecoveryError("Recovery snapshot exceeds 32 MiB")
                 for source, directory, digest in moves:

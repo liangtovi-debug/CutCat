@@ -370,6 +370,7 @@ class EffectsPanelMixin:
         self.effect_kind.addItem(tr('Mirror split · Symmetry'), 'mirror_split')
         self.effect_kind.addItem(tr('Portrait halo · Warm glow'), 'portrait_glow')
         self.effect_kind.addItem(tr('Portrait silhouette · Rim contrast'), 'portrait_silhouette')
+        self.effect_kind.addItem(tr('AI portrait cutout · no green screen'), 'portrait_cutout')
         self.effect_kind.hide()
         controls.addWidget(self.effect_kind)
         self.effect_gallery = AssetGallery('effectGallery', min_cell_w=90)
@@ -523,7 +524,7 @@ class EffectsPanelMixin:
             'neon_edge': 'Neon edge', 'pixel_mosaic': 'Mosaic',
             'fisheye_lens': 'Fisheye', 'ghost_trail': 'Ghost trail',
             'mirror_split': 'Mirror', 'portrait_glow': 'Portrait glow',
-            'portrait_silhouette': 'Silhouette',
+            'portrait_silhouette': 'Silhouette', 'portrait_cutout': 'AI portrait cutout',
             'face_brighten': 'Skin brighten', 'face_clarity': 'Eye clarity',
         }
         return tr(names.get(kind.split(':')[0], kind))
@@ -874,6 +875,7 @@ class EffectsPanelMixin:
             'mirror_split': tr('Mirror split · Symmetry'),
             'portrait_glow': tr('Portrait halo · Warm glow'),
             'portrait_silhouette': tr('Portrait silhouette · Rim contrast'),
+            'portrait_cutout': tr('AI portrait cutout · no green screen'),
             'face_brighten': tr('Face brighten · Rosy skin'),
             'face_clarity': tr('Face clarity · Eye sharpen'),
         }
@@ -1350,6 +1352,7 @@ class EffectsPanelMixin:
             'dream_glow': 0.48, 'vhs_retro': 0.45, 'neon_edge': 0.55, 'pixel_mosaic': 0.35,
             'fisheye_lens': 0.42, 'ghost_trail': 0.50, 'mirror_split': 1.0,
             'portrait_glow': 0.45, 'portrait_silhouette': 0.55,
+            'portrait_cutout': 1.0,
             'face_brighten': 0.40, 'face_clarity': 0.45,
         }
         amount = 0.35 if parse_chroma_key_color(kind) is not None else defaults.get(kind, 0.4)
@@ -1390,6 +1393,7 @@ class EffectsPanelMixin:
             'dream_glow': 0.48, 'vhs_retro': 0.45, 'neon_edge': 0.55, 'pixel_mosaic': 0.35,
             'fisheye_lens': 0.42, 'ghost_trail': 0.50, 'mirror_split': 1.0,
             'portrait_glow': 0.45, 'portrait_silhouette': 0.55,
+            'portrait_cutout': 1.0,
             'face_brighten': 0.40, 'face_clarity': 0.45,
         }
         amount = 0.35 if parse_chroma_key_color(kind) is not None else defaults.get(kind, 0.4)

@@ -26,7 +26,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from lumen.caption_layout import layout_caption
-from lumen.caption_render import font_identity, prepare_font
+from lumen.caption_render import caption_render_padding, font_identity, prepare_font
 from lumen.media import ffmpeg_binary
 from lumen.model import Caption, CaptionStyle, Project
 from lumen.render import RenderEngine, RenderError
@@ -102,6 +102,8 @@ def project_layout(project, cache):
     font = prepare_font(style, project.captions, cache)
     horizontal = max(math.ceil(project.width * style.safe_margin_percent / 100),
                      style.outline_width + 1)
+    horizontal += caption_render_padding(style.font_size, style.outline_width,
+                                         project.captions[0].text)
     bottom = max(style.margin_bottom, style.outline_width + 1)
     return layout_caption(project.captions[0].text, font, style.font_size,
                           project.width - 2 * horizontal,

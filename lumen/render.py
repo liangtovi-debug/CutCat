@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import numpy as np
 from .media import ffmpeg_available, ffmpeg_binary, ffprobe_binary, probe
 from .render_command import render_command
 
@@ -254,8 +255,12 @@ class RenderEngine:
             fingerprint += list(_lut_fingerprint(clip.grade.lut_path))
         from .beauty import BEAUTY_ALGORITHM, apply_beauty_rgb, has_active_beauty
         beauty_active = has_active_beauty(clip)
+        cutout_active = any(e.enabled and e.kind == 'portrait_cutout' for e in getattr(clip, 'effects', []))
         if beauty_active:
             fingerprint.append((BEAUTY_ALGORITHM, clip.beauty.to_dict()))
+        if cutout_active:
+            from .foreground_matting import model_path
+            fingerprint.append(('modnet-portrait-cutout-v1', str(model_path())))
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mkv')
         with self._cache_lock:
@@ -341,13 +346,19 @@ class RenderEngine:
                     bridge_options['normalized_transform'] = normalized_restoration(
                         clip.restoration, active_size, project.width, project.height,
                         cancel, RenderCancelled)
-                if beauty_active:
+                if beauty_active or cutout_active:
                     from .face_detect import FaceTrackSmoother
                     beauty_spec = deepcopy(clip.beauty)
                     beauty_tracker = FaceTrackSmoother(alpha=0.60, hold_frames=3)
-                    bridge_options['post_grade_transform'] = (
-                        lambda frame_rgb, s=beauty_spec, trk=beauty_tracker: apply_beauty_rgb(frame_rgb, s, tracker=trk)
-                    )
+                    def post_grade(frame_rgb, s=beauty_spec, trk=beauty_tracker,
+                                   use_beauty=beauty_active, use_cutout=cutout_active):
+                        output = apply_beauty_rgb(frame_rgb, s, tracker=trk) if use_beauty else frame_rgb
+                        if use_cutout:
+                            from .foreground_matting import portrait_matte_rgb_u8
+                            matte = portrait_matte_rgb_u8(np.rint(np.clip(output, 0, 1) * 255).astype(np.uint8))
+                            output = output * matte[..., None]
+                        return output
+                    bridge_options['post_grade_transform'] = post_grade
                 try:
                     grade_segment(source, temporary, clip.grade, project.width, project.height,
                                   filters, rate, self.timeout, cancel, RenderError, RenderCancelled,
@@ -747,14 +758,15 @@ class RenderEngine:
                     vf.append(f'minterpolate=fps={rate}:mi_mode=blend')
                 elif interp_mode == 'optical_flow':
                     vf.append(f'minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1')
-                if getattr(clip, 'effects', []):
+                render_effects = [e for e in getattr(clip, 'effects', []) if e.kind != 'portrait_cutout']
+                if render_effects:
                     from .overlay_render import effect_filters, OverlayRenderError
                     try:
                         if profile.high_bit:
                             from .highbit_effects import highbit_effect_filters
-                            vf += highbit_effect_filters(clip.effects)
+                            vf += highbit_effect_filters(render_effects)
                         else:
-                            filters = effect_filters(clip.effects, pad_prefix=f'c{index}_')
+                            filters = effect_filters(render_effects, pad_prefix=f'c{index}_')
                             if composite_active and not shaped_rgb8 and not alpha_rgb8:
                                 # The new H.264 source-over helper consumes RGB16.
                                 # Keep H.264 effects explicitly RGB8 first: letting

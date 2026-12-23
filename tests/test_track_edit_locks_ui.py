@@ -248,6 +248,7 @@ def test_lock_note_rendered_lines_fit_actual_inspector_viewport(window, app, loc
     font = QFont('Noto Sans CJK SC', 15); w.setFont(font)
     apply_ui_layout_tokens(w)
     w.resize(1000, 768); w.show(); app.processEvents()
+    w.side_tabs.setCurrentWidget(w.inspector); app.processEvents()
     w.main_split.setSizes([190, 450, 360]); app.processEvents()
     w.toggle_track_edit_lock(0, True); app.processEvents()
     w.inspector.verticalScrollBar().setValue(0)

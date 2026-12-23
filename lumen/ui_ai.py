@@ -200,7 +200,7 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         ag_btns = QHBoxLayout(); ag_btns.setContentsMargins(0, 0, 0, 0); ag_btns.setSpacing(4)
         self.agent_voice_button = self._button(tr('Voice Cut'), self.toggle_agent_voice_command)
         self.agent_voice_button.setObjectName('soundCatChip')
-        self.agent_voice_button.setToolTip(tr('Click to speak an editing command (Freefall-style Talk-to-Edit via local Whisper or configured API), click again to execute.'))
+        self.agent_voice_button.setToolTip(tr('Click to speak an editing command (Talk-to-Edit via local Whisper or configured API), click again to execute.'))
         self.agent_send_button = self._button(tr('Run Agent'), lambda: self.send_agent_chat_prompt(), True)
         self.agent_clear_button = self._button(tr('Clear'), self.clear_agent_chat)
         self.agent_undo_button = self._button(tr('Undo'), self.undo)

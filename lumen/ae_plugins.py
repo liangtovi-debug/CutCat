@@ -49,85 +49,85 @@ class AEPluginEntry:
 BUILTIN_AE_PLUGINS: tuple[AEPluginEntry, ...] = (
     AEPluginEntry(
         id='ae_deep_glow',
-        name_en='AE Deep Glow',
-        name_zh='AE 强辉光',
-        vendor='CutCat AE Bridge',
+        name_en='Deep Optical Glow',
+        name_zh='强力光学辉光',
+        vendor='CutCat FX Engine',
         kind='ccfx',
         mode='native',
         effects=(
             {'kind': 'dream_glow', 'amount': 0.62, 'radius': 1.35, 'feather': 1.45},
         ),
-        note_en='AE Deep Glow style multi-radius optical bloom (native real-time engine).',
-        note_zh='类 AE Deep Glow 多级物理辉光扩散（剪辑猫原生实时引擎）。',
+        note_en='Multi-radius optical highlight bloom (native real-time engine).',
+        note_zh='多级光学高光辉光扩散（剪辑猫原生实时引擎）。',
     ),
     AEPluginEntry(
         id='ae_sapphire_shake',
-        name_en='AE S_Shake',
-        name_zh='AE 甩屏震动',
-        vendor='CutCat AE Bridge',
+        name_en='Kinetic Shake',
+        name_zh='甩屏动感震动',
+        vendor='CutCat FX Engine',
         kind='ccfx',
         mode='native',
         effects=(
             {'kind': 'directional_blur', 'amount': 0.42, 'radius': 1.05, 'feather': 1.35},
             {'kind': 'rgb_split', 'amount': 0.22, 'radius': 1.10, 'feather': 1.00},
         ),
-        note_en='AE Sapphire S_Shake / kinetic pan look combining directional streaks and subtle RGB split.',
-        note_zh='类 AE Sapphire 蓝宝石甩屏动感模糊与微色散组合（原生实时引擎）。',
+        note_en='Kinetic directional shake combining directional streaks and subtle RGB split (native real-time engine).',
+        note_zh='动感甩屏方向模糊与微色散组合（剪辑猫原生实时引擎）。',
     ),
     AEPluginEntry(
         id='ae_twitch_glitch',
-        name_en='AE Twitch',
-        name_zh='AE 故障色散',
-        vendor='CutCat AE Bridge',
+        name_en='Signal Glitch',
+        name_zh='故障色散撕裂',
+        vendor='CutCat FX Engine',
         kind='ccfx',
         mode='native',
         effects=(
             {'kind': 'rgb_split', 'amount': 0.52, 'radius': 1.35, 'feather': 1.40},
             {'kind': 'vhs_retro', 'amount': 0.35, 'radius': 1.00, 'feather': 1.15},
         ),
-        note_en='AE Video Copilot Twitch style chromatic split and analog glitch.',
-        note_zh='类 AE Twitch 故障色散与模拟信号撕裂效果（原生实时引擎）。',
+        note_en='Chromatic split and analog signal glitch effect (native real-time engine).',
+        note_zh='色散分离与模拟信号撕裂效果（剪辑猫原生实时引擎）。',
     ),
     AEPluginEntry(
         id='ae_universe_vhs',
-        name_en='AE VHS Retro',
-        name_zh='AE 复古磁带',
-        vendor='CutCat AE Bridge',
+        name_en='VHS Tape Retro',
+        name_zh='复古磁带质感',
+        vendor='CutCat FX Engine',
         kind='ccfx',
         mode='native',
         effects=(
             {'kind': 'vhs_retro', 'amount': 0.55, 'radius': 1.25, 'feather': 1.30},
             {'kind': 'vignette', 'amount': 0.32, 'radius': 1.00, 'feather': 1.00},
         ),
-        note_en='AE Red Giant Universe VHS style tape bleed, CRT scanlines and vignette.',
-        note_zh='类 AE Red Giant Universe VHS 磁带色偏、扫描线与复古暗角。',
+        note_en='Retro VHS tape color bleed, CRT scanlines and cinema vignette (native real-time engine).',
+        note_zh='复古 VHS 磁带色偏、扫描线与暗角质感（剪辑猫原生实时引擎）。',
     ),
     AEPluginEntry(
         id='ae_rsmb_trail',
-        name_en='AE RSMB Trail',
-        name_zh='AE 运动拖尾',
-        vendor='CutCat AE Bridge',
+        name_en='Motion Ghost Trail',
+        name_zh='运动残影拖尾',
+        vendor='CutCat FX Engine',
         kind='ccfx',
         mode='native',
         effects=(
             {'kind': 'ghost_trail', 'amount': 0.55, 'radius': 1.00, 'feather': 1.20},
         ),
-        note_en='AE RSMB / Echo style temporal motion trail for anime and dance cuts.',
-        note_zh='类 AE RSMB / Echo 帧间运动残影拖尾，适合漫剪与高帧率舞蹈。',
+        note_en='Temporal motion trail persistence for anime and dance cuts (native real-time engine).',
+        note_zh='帧间运动残影拖尾，适合漫剪与高帧率舞蹈（剪辑猫原生实时引擎）。',
     ),
     AEPluginEntry(
         id='ae_magic_bullet_dream',
-        name_en='AE Film Dream',
-        name_zh='AE 胶片柔焦',
-        vendor='CutCat AE Bridge',
+        name_en='Cinema Film Dream',
+        name_zh='电影胶片柔焦',
+        vendor='CutCat FX Engine',
         kind='ccfx',
         mode='native',
         effects=(
             {'kind': 'portrait_glow', 'amount': 0.42, 'radius': 1.20, 'feather': 1.35},
             {'kind': 'film_grain', 'amount': 0.22, 'radius': 0.85, 'feather': 1.10},
         ),
-        note_en='AE Magic Bullet Looks style halation glow + 35mm film grain.',
-        note_zh='类 AE Magic Bullet 电影柔焦光晕与 35mm 胶片质感。',
+        note_en='Soft halation bloom glow + 35mm cinema film grain (native real-time engine).',
+        note_zh='电影柔焦光晕与 35mm 胶片颗粒质感（剪辑猫原生实时引擎）。',
     ),
 )
 
@@ -260,7 +260,7 @@ def load_ccfx_plugin(path: Path) -> AEPluginEntry:
     pid = str(data.get('id') or path.stem).strip()
     name_en = str(data.get('name') or pid).strip()
     name_zh = str(data.get('name_zh') or name_en).strip()
-    vendor = str(data.get('vendor') or 'Custom AE Pack').strip()
+    vendor = str(data.get('vendor') or 'Custom FX Pack').strip()
     raw_effects = data.get('effects') or []
     if not isinstance(raw_effects, list):
         raise ValueError('Plugin manifest "effects" must be a list.')
@@ -299,8 +299,8 @@ def load_ccfx_plugin(path: Path) -> AEPluginEntry:
         path=str(path),
         effects=tuple(validated_effects),
         lut_path=lut_path,
-        note_en=str(data.get('description') or f'CutCat AE-compatible plugin pack ({path.name})'),
-        note_zh=str(data.get('description_zh') or data.get('description') or f'剪辑猫 AE 兼容插件包（{path.name}）'),
+        note_en=str(data.get('description') or f'CutCat external FX preset pack ({path.name})'),
+        note_zh=str(data.get('description_zh') or data.get('description') or f'剪辑猫扩展特效插件包（{path.name}）'),
     )
 
 
@@ -346,8 +346,8 @@ def scan_ae_plugins(
                 entries.append(AEPluginEntry(
                     id=f'cube:{path.stem}',
                     name_en=f'{path.stem} (LUT)',
-                    name_zh=f'{path.stem}（AE 调色 LUT）',
-                    vendor='AE Lumetri / .cube',
+                    name_zh=f'{path.stem}（调色 LUT）',
+                    vendor='3D LUT (.cube)',
                     kind='cube',
                     mode='native',
                     path=str(path),
@@ -364,19 +364,19 @@ def scan_ae_plugins(
                     entries.append(AEPluginEntry(
                         id=f'aex:{path.stem.lower()}',
                         name_en=f'{path.stem} (.aex)',
-                        name_zh=f'{path.stem}（AE 插件）',
-                        vendor=f'Adobe AE .aex ({arch or "binary"})',
+                        name_zh=f'{path.stem}（扩展插件）',
+                        vendor=f'External FX .aex ({arch or "binary"})',
                         kind='aex',
                         mode='native_equiv',
                         path=str(path),
                         arch=arch,
                         effects=mapped_effects,
                         note_en=(
-                            f'Detected Adobe AE plugin {path.name} ({arch or "unknown arch"}). '
-                            f'Applies CutCat real-time native equivalent ({label}) without requiring Adobe AE runtime.'
+                            f'Detected external .aex plugin {path.name} ({arch or "unknown arch"}). '
+                            f'Applies CutCat real-time native equivalent ({label}).'
                         ),
                         note_zh=(
-                            f'已检测到 Adobe AE 插件 {path.name}（{arch or "二进制"}）。'
+                            f'已检测到外部 .aex 插件 {path.name}（{arch or "二进制"}）。'
                             f'支持通过剪辑猫「原生等效引擎（{label}）」直接实时预览与导出。'
                         ),
                     ))
@@ -384,19 +384,19 @@ def scan_ae_plugins(
                     entries.append(AEPluginEntry(
                         id=f'aex:{path.stem.lower()}',
                         name_en=f'{path.stem} (.aex)',
-                        name_zh=f'{path.stem}（AE 插件）',
-                        vendor=f'Adobe AE .aex ({arch or "binary"})',
+                        name_zh=f'{path.stem}（扩展插件）',
+                        vendor=f'External FX .aex ({arch or "binary"})',
                         kind='aex',
                         mode='aerender',
                         path=str(path),
                         arch=arch,
                         note_en=(
-                            f'Detected proprietary Adobe AE binary {path.name} ({arch or "unknown arch"}). '
-                            'Direct in-process .aex ABI is not emulated; use Adobe aerender.exe bridge or a .ccfx.json preset.'
+                            f'Detected external binary plugin {path.name} ({arch or "unknown arch"}). '
+                            'Direct in-process .aex ABI is not emulated; use an external render bridge or a .ccfx.json preset.'
                         ),
                         note_zh=(
-                            f'已扫描到 Adobe 私有二进制插件 {path.name}（{arch or "未知架构"}）。'
-                            '该插件无内置等效映射，请使用本机 Adobe aerender.exe 桥接渲染或导入 .ccfx.json 预设包。'
+                            f'已扫描到外部二进制插件 {path.name}（{arch or "未知架构"}）。'
+                            '该插件无内置等效映射，请使用本机外部渲染桥接或导入 .ccfx.json 预设包。'
                         ),
                     ))
             elif low_name.endswith('.ffx'):
@@ -407,26 +407,26 @@ def scan_ae_plugins(
                     entries.append(AEPluginEntry(
                         id=f'ffx:{path.stem.lower()}',
                         name_en=f'{path.stem} (.ffx)',
-                        name_zh=f'{path.stem}（AE 预设）',
-                        vendor='Adobe AE Preset (.ffx)',
+                        name_zh=f'{path.stem}（扩展预设）',
+                        vendor='External Preset (.ffx)',
                         kind='ffx',
                         mode='native_equiv',
                         path=str(path),
                         effects=mapped_effects,
-                        note_en=f'AE animation preset {path.name}; mapped to CutCat native equivalent ({label}).',
-                        note_zh=f'已识别 AE 预设 {path.name}，已映射至剪辑猫原生等效引擎（{label}）。',
+                        note_en=f'External preset {path.name}; mapped to CutCat native equivalent ({label}).',
+                        note_zh=f'已识别外部预设 {path.name}，已映射至剪辑猫原生等效引擎（{label}）。',
                     ))
                 else:
                     entries.append(AEPluginEntry(
                         id=f'ffx:{path.stem.lower()}',
                         name_en=f'{path.stem} (.ffx)',
-                        name_zh=f'{path.stem}（AE 预设）',
-                        vendor='Adobe AE Preset (.ffx)',
+                        name_zh=f'{path.stem}（扩展预设）',
+                        vendor='External Preset (.ffx)',
                         kind='ffx',
                         mode='aerender',
                         path=str(path),
-                        note_en=f'AE preset {path.name}; render via installed Adobe After Effects aerender.exe bridge.',
-                        note_zh=f'AE 预设文件 {path.name}，需配合本机 Adobe After Effects（aerender.exe）桥接渲染。',
+                        note_en=f'External preset {path.name}; render via a configured external render bridge.',
+                        note_zh=f'外部预设文件 {path.name}，需配合已配置的本机外部渲染桥接执行。',
                     ))
     return entries
 
@@ -459,7 +459,7 @@ def render_aep_via_aerender(
     from .media import probe
     def check():
         if cancel is not None and cancel.is_set():
-            raise InterruptedError('After Effects render cancelled.')
+            raise InterruptedError('External bridge render cancelled.')
     check()
     aerender = Path(aerender_path).resolve(strict=True)
     aep = Path(project_path).resolve(strict=True)
@@ -479,7 +479,7 @@ def render_aep_via_aerender(
                                               stdout=log,stderr=subprocess.STDOUT)
         check()
         if proc.returncode or not staged.is_file() or staged.is_symlink() or not probe(staged).has_video:
-            raise RuntimeError('After Effects did not produce a readable MOV. Check the composition and output module.')
+            raise RuntimeError('External renderer did not produce a readable MOV. Check the composition and output module.')
         check()
         # No overwrite even if another program created the file during rendering.
         if os.name=='nt':

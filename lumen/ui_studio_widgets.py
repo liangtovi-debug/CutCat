@@ -164,7 +164,7 @@ class CollapsibleDrawer(QWidget):
 
     def _sync_header_text(self, *_):
         glyph = '▾' if self._expanded else '▸'
-        label = str(self._base_title)
+        label = self._base_title.render() if hasattr(self._base_title, 'render') else str(self._base_title)
         self.header_button.setText(self._base_title)
         self.header_button.setToolTip(self._base_title)
         from PySide6.QtWidgets import QPushButton as _BasePushButton
@@ -260,8 +260,9 @@ class SmartAudioCard(QPushButton):
         tfont.setWeight(QFont.Weight.DemiBold)
         p.setFont(tfont)
         tfm = QFontMetrics(tfont)
-        title_str = tfm.elidedText(str(self._card_title), Qt.TextElideMode.ElideRight, tw)
-        sub_str = str(self._card_subtitle or '')
+        raw_title = self._card_title.render() if hasattr(self._card_title, 'render') else str(self._card_title)
+        title_str = tfm.elidedText(raw_title, Qt.TextElideMode.ElideRight, tw)
+        sub_str = self._card_subtitle.render() if hasattr(self._card_subtitle, 'render') else str(self._card_subtitle or '')
 
         if sub_str:
             p.setPen(QColor('#F0F2FA' if not checked else '#D7FFF7'))

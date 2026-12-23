@@ -101,10 +101,10 @@ class TrackEditLocksMixin:
         types = (QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit,
                  QPlainTextEdit, QTextEdit, QSlider, ResolveSliderBar)
         roots = [self.inspector]
-        if hasattr(self, 'audio_panel'):
-            roots.append(self.audio_panel)
-        if hasattr(self, 'beauty_panel'):
-            roots.append(self.beauty_panel)
+        for panel_name in ('color_panel', 'mask_panel', 'audio_panel', 'beauty_panel'):
+            panel_widget = getattr(self, panel_name, None)
+            if panel_widget is not None:
+                roots.append(panel_widget)
         controls = [control for root in roots for control in root.findChildren(QObject)
                     if isinstance(control, types) and control not in inspection
                     and not isinstance(control.parentWidget(), QTabBar)]
@@ -176,10 +176,10 @@ class TrackEditLocksMixin:
         self.clip_effects_panel.setEnabled(not locked)
         targets = [self.inspector, self.clip_effects_panel, self.split_clip_button,
                    self.delete_clips_button, self.video_transition_button]
-        if hasattr(self, 'audio_panel'):
-            targets.append(self.audio_panel)
-        if hasattr(self, 'beauty_panel'):
-            targets.append(self.beauty_panel)
+        for panel_name in ('color_panel', 'mask_panel', 'audio_panel', 'beauty_panel'):
+            panel_widget = getattr(self, panel_name, None)
+            if panel_widget is not None:
+                targets.append(panel_widget)
         for control in targets:
             if not hasattr(control, '_unlocked_tooltip'):
                 control._unlocked_tooltip = getattr(control, '_translation_bindings', {}).get('setToolTip', control.toolTip())

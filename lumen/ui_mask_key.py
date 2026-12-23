@@ -273,8 +273,8 @@ class MaskKeyPanelMixin:
         key_v.addLayout(k_act)
         layout.addWidget(key_box)
 
-        # ── 4. DaVinci HSL Spatial Qualifier & Animated Power Window Card ────
-        dav_box = QGroupBox(tr('DaVinci HSL Qualifier & Window'))
+        # ── 4. HSL Spatial Qualifier & Animated Power Window Card ────────────
+        dav_box = QGroupBox(tr('HSL Qualifier & Window'))
         dav_box.setToolTip(tr('Precision 3D/HSL color-space isolation + keyframed Ellipse/Rectangle Power Window inside the float32 color engine.'))
         dav_v = QVBoxLayout(dav_box); dav_v.setSpacing(5)
         self.mk_qualifier_status = QLabel(tr('HSL Qualifier: Off'))

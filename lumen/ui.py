@@ -2285,7 +2285,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.import_apple_log_button = self._icon_button(tr('Apple Log 1'), 'icon-tab-color.svg', self.import_apple_log_dialog, width=28)
         self.import_apple_log_button.setToolTip(tr(
             '{name} \u2014 {warning}', name=tr('Apple Log 1'),
-            warning=tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2, Apple LUT or Resolve matching claim.')))
+            warning=tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2 or manufacturer LUT matching claim.')))
         footer_row.addWidget(self.import_apple_log_button)
         # Tuck track target, relink, proxy, Apple Log & hints cleanly inside the collapsible Folders & Organize drawer
         drawer_target = self.media_organize_drawer.body_layout if hasattr(self, 'media_organize_drawer') else bin_layout
@@ -2293,7 +2293,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.apple_log_import_badge = QLabel(tr('BT.2020 · experimental'))
         self.apple_log_import_badge.setObjectName('appleLogBadge')
         self.apple_log_import_badge.setWordWrap(True)
-        self.apple_log_import_badge.setToolTip(tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2, Apple LUT or Resolve matching claim.'))
+        self.apple_log_import_badge.setToolTip(tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2 or manufacturer LUT matching claim.'))
         drawer_target.addWidget(self.apple_log_import_badge)
         media_help = QLabel(tr('Double-click to append.\nDrop local files to import.'))
         media_help.setStyleSheet('color: #6B7187; font-size: 8pt; padding: 0 2px;')
@@ -4093,16 +4093,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.contrast_pivot_note.setStyleSheet('color: #7c7896; font-size: 8pt;')
                 self.contrast_pivot_note.setWordWrap(True); self.contrast_pivot_note.hide()
         wheels = QWidget(); self._color_wheels_page = wheels; wheel_layout = QVBoxLayout(wheels); wheel_layout.setContentsMargins(0, 4, 0, 2); wheel_layout.setSpacing(6); self.color_tabs.addTab(wheels, tr('Wheels'))
-        hint = QLabel(tr('DaVinci Resolve Wheels · Primaries (Lift / Gamma / Gain / Offset) + Log (Shadows / Midtones / Highlights) + Color Boost.\nHold Shift while dragging any wheel for 0.2× micro-precision fine tuning.')); hint.setWordWrap(True); self.wheel_formula = hint
+        hint = QLabel(tr('Multi-Group Color Wheels · Primaries (Lift / Gamma / Gain / Offset) + Log (Shadows / Midtones / Highlights) + Color Boost.\nHold Shift while dragging any wheel for 0.2× micro-precision fine tuning.')); hint.setWordWrap(True); self.wheel_formula = hint
         wheels.setToolTip(hint.text())
 
-        # DaVinci Resolve multi-group switcher: Primaries (2×2) | Log Wheels (2×2) | Precision Zoom (Large Single Wheel)
+        # Multi-group switcher: Primaries (2×2) | Log Wheels (2×2) | Precision Zoom (Large Single Wheel)
         grp_row = QHBoxLayout(); grp_row.setSpacing(3); grp_row.setContentsMargins(0, 0, 0, 0)
         self.wheel_group_buttons = {}
         self.wheel_group_stack = AdaptiveStackedWidget()
         for grp_idx, (grp_key, grp_lbl, grp_tip) in enumerate((
-            ('primaries', 'Primaries', 'DaVinci Primary Color Wheels: Lift, Gamma, Gain & Global Offset (2×2 large precision deck).'),
-            ('log', 'Log Wheels', 'DaVinci Log Color Wheels: Shadows, Midtones, Highlights & Color Boost / Midtone Detail.'),
+            ('primaries', 'Primaries', 'Primary Color Wheels: Lift, Gamma, Gain & Global Offset (2×2 large precision deck).'),
+            ('log', 'Log Wheels', 'Log Color Wheels: Shadows, Midtones, Highlights & Color Boost / Midtone Detail.'),
             ('precision', 'Zoom Fine', 'Single giant 210px precision color wheel with Shift fine-tuning and RGB numeric controls.'),
         )):
             gbtn = self._button(tr(grp_lbl), lambda _=False, k=grp_key: self._select_wheel_group(k))
@@ -4148,10 +4148,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         log_grid.addWidget(self.wheel_controls['log_shadows'], 0, 0)
         log_grid.addWidget(self.wheel_controls['log_midtones'], 0, 1)
         log_grid.addWidget(self.wheel_controls['log_highlights'], 1, 0)
-        boost_card = QGroupBox(tr('Resolve Enhancer'))
+        boost_card = QGroupBox(tr('Color Enhancer'))
         boost_card.setMinimumWidth(0)
         boost_card.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        boost_card.setToolTip(tr('DaVinci Resolve Color Boost (smart low-saturation vibrance) & Midtone Detail punch.'))
+        boost_card.setToolTip(tr('Color Boost (smart low-saturation vibrance) & Midtone Detail punch.'))
         boost_v = QVBoxLayout(boost_card); boost_v.setContentsMargins(6, 6, 6, 6); boost_v.setSpacing(6)
         self.wheel_extra_sliders = {}
         self.wheel_extra_labels = {}

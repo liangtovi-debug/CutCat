@@ -127,7 +127,7 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Reverse clip (video + audio)…'), 'reverse backward 倒放 反转', window.reverse_selected_clip),
         (tr('Export current frame (PNG)…'), 'png still thumbnail 封面 静帧', window.export_current_frame_png),
         (tr('Export mixed audio (WAV / MP3)…'), 'export audio wav mp3 混音 音频', window.export_mixed_audio_ui),
-        (tr('Export timeline (FCPXML / EDL)…'), 'fcpxml edl davinci premiere fcp 工程 互通', window.export_timeline_interchange_ui),
+        (tr('Export timeline (FCPXML / EDL)…'), 'fcpxml edl xml 工程 互通', window.export_timeline_interchange_ui),
         (tr('Add video track'), 'add video track +v 新增 视频轨 无限轨', window.add_video_track_ui),
         (tr('Add audio track'), 'add audio track +a 新增 音频轨 无限轨', window.add_audio_track_ui),
         (tr('Remove empty extra tracks'), 'remove empty track 清理 空轨', window.remove_empty_extra_tracks_ui),

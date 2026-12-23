@@ -315,10 +315,10 @@ class EffectsPanelMixin:
         fx_top = QHBoxLayout(); fx_top.setContentsMargins(0, 0, 0, 0); fx_top.setSpacing(6)
         fx_heading = QLabel(tr('Effects Library')); fx_heading.setProperty('sectionHeading', True)
         self.effect_search = QLineEdit()
-        self.effect_search.setPlaceholderText(tr('Search effects, transitions or AE plugins…'))
+        self.effect_search.setPlaceholderText(tr('Search effects, transitions or FX plugins…'))
         self.effect_search.setClearButtonEnabled(True)
         self.effect_search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.effect_search.setAccessibleName(tr('Search effects, transitions or AE plugins…'))
+        self.effect_search.setAccessibleName(tr('Search effects, transitions or FX plugins…'))
         self.effect_search.textChanged.connect(self._populate_effect_gallery)
         fx_top.addWidget(fx_heading)
         fx_top.addWidget(self.effect_search, 1)
@@ -339,7 +339,7 @@ class EffectsPanelMixin:
                 'portrait_glow', 'portrait_silhouette', 'portrait_cutout',
             }),
             ('transitions', 'Transitions', set()),
-            ('ae_plugins', 'AE Plugins', set()),
+            ('ae_plugins', 'FX Plugins', set()),
         )
         cat_row = QHBoxLayout()
         cat_row.setContentsMargins(0, 0, 0, 0)
@@ -393,13 +393,13 @@ class EffectsPanelMixin:
         ae_bar = QHBoxLayout()
         ae_bar.setContentsMargins(0, 0, 0, 0)
         ae_bar.setSpacing(3)
-        self.ae_scan_button = self._button(tr('Scan AE'), self.rescan_ae_plugins)
+        self.ae_scan_button = self._button(tr('Scan Plugins'), self.rescan_ae_plugins)
         self.ae_import_button = self._button(tr('Import…'), self.import_ae_plugin_file)
-        self.ae_bridge_button = self._button(tr('AE Bridge…'), self.open_ae_bridge_dialog)
+        self.ae_bridge_button = self._button(tr('Plugin Bridge…'), self.open_ae_bridge_dialog)
         for btn, tip in (
-            (self.ae_scan_button, tr('Scan Windows Adobe After Effects (.aex / .ffx), OpenFX, .cube LUT and CutCat .ccfx.json plugin folders.')),
-            (self.ae_import_button, tr('Import a .ccfx.json AE plugin preset, .cube LUT, or register an AE plugin folder.')),
-            (self.ae_bridge_button, tr('Configure AE plugin folders and local Adobe aerender.exe external render bridge.')),
+            (self.ae_scan_button, tr('Scan local external FX (.aex / .ffx), OpenFX, .cube LUT and CutCat .ccfx.json plugin folders.')),
+            (self.ae_import_button, tr('Import a .ccfx.json FX plugin preset, .cube LUT, or register an external plugin folder.')),
+            (self.ae_bridge_button, tr('Configure external plugin folders and local external render bridge.')),
         ):
             btn.setObjectName('soundCatChip')
             btn.setMinimumWidth(0)
@@ -408,19 +408,19 @@ class EffectsPanelMixin:
             ae_bar.addWidget(btn, 1)
         ae_vbox.addLayout(ae_bar)
         self.ae_plugin_gallery = AssetGallery('aePluginGallery', min_cell_w=92, max_rows=3)
-        self.ae_plugin_gallery.setAccessibleName(tr('AE Plugins'))
+        self.ae_plugin_gallery.setAccessibleName(tr('FX Plugins'))
         self.ae_plugin_gallery.addRequested.connect(self._apply_selected_ae_plugin)
         self.ae_plugin_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_ae_plugin())
         ae_vbox.addWidget(self.ae_plugin_gallery)
         ae_apply_row = QHBoxLayout(); ae_apply_row.setContentsMargins(0, 0, 0, 0); ae_apply_row.setSpacing(4)
-        self.ae_apply_button = self._button(tr('Apply AE to clip'), self._apply_selected_ae_plugin, True)
+        self.ae_apply_button = self._button(tr('Apply plugin to clip'), self._apply_selected_ae_plugin, True)
         self.ae_apply_button.setMinimumWidth(0)
         self.ae_apply_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.ae_add_track_button = self._button(tr('Add AE to FX track'), self._apply_selected_ae_plugin_to_fx_track)
+        self.ae_add_track_button = self._button(tr('Add plugin to FX track'), self._apply_selected_ae_plugin_to_fx_track)
         self.ae_add_track_button.setObjectName('soundCatChip')
         self.ae_add_track_button.setMinimumWidth(0)
         self.ae_add_track_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.ae_add_track_button.setToolTip(tr('Place this AE plugin on a dedicated FX track above the video so you can freely drag its length.'))
+        self.ae_add_track_button.setToolTip(tr('Place this FX plugin on a dedicated FX track above the video so you can freely drag its length.'))
         ae_apply_row.addWidget(self.ae_apply_button, 1); ae_apply_row.addWidget(self.ae_add_track_button, 1)
         ae_vbox.addLayout(ae_apply_row)
         self._ae_plugins: list[AEPluginEntry] = []
@@ -574,7 +574,7 @@ class EffectsPanelMixin:
         form.addRow(self.effect_feather_label, self.effect_feather)
         self.effect_vignette_note = QLabel(tr('Stage settings, then Apply and build preview.'), self.effect_editor)
         self.effect_vignette_note.setWordWrap(True)
-        self.effect_vignette_note.setToolTip(tr('Centered mathematical vignette, not DaVinci Resolve parity or lens simulation. Shape changes use per-pixel CPU processing and can slow preview/export. No live preview or animated controls. Default shape preserves legacy rendering; changing shape switches preview/H.264 to RGB processing and can change color.'))
+        self.effect_vignette_note.setToolTip(tr('Centered mathematical vignette, not physical lens simulation. Shape changes use per-pixel CPU processing and can slow preview/export. No live preview or animated controls. Default shape preserves legacy rendering; changing shape switches preview/H.264 to RGB processing and can change color.'))
         self.effect_vignette_note.hide()
         self.effect_studio_note = QLabel('', self.effect_editor)
         self.effect_studio_note.setWordWrap(True)
@@ -774,7 +774,7 @@ class EffectsPanelMixin:
         self._populate_ae_plugin_gallery()
         if notify and hasattr(self, 'statusBar'):
             self.statusBar().showMessage(
-                tr('Scanned {count} AE-compatible plugins & presets.', count=len(self._ae_plugins)),
+                tr('Scanned {count} compatible FX plugins & presets.', count=len(self._ae_plugins)),
                 5000,
             )
 
@@ -793,7 +793,7 @@ class EffectsPanelMixin:
             note = entry.note_zh if is_zh else entry.note_en
             mode_tag = (
                 tr('Native real-time') if entry.mode == 'native'
-                else (tr('AE native equivalent') if entry.mode == 'native_equiv' else tr('Requires aerender.exe'))
+                else (tr('Native FX equivalent') if entry.mode == 'native_equiv' else tr('Requires external bridge'))
             )
             icon_kind = entry.effects[0]['kind'] if entry.effects else 'ae_plugin'
             item = QListWidgetItem(effect_card_icon(icon_kind if entry.mode == 'native' and entry.kind == 'ccfx' else 'ae_plugin'), title)
@@ -840,14 +840,14 @@ class EffectsPanelMixin:
             return
         self.edit(lambda: self.editor.update_clip(clip.id, **updates))
         name = entry.name_zh if get_locale() == 'zh-CN' else entry.name_en
-        self.statusBar().showMessage(tr('Applied AE plugin "{name}" (single Undo).', name=name), 5000)
+        self.statusBar().showMessage(tr('Applied FX plugin "{name}" (single Undo).', name=name), 5000)
 
     def import_ae_plugin_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
-            tr('Import AE plugin preset or .cube LUT'),
+            tr('Import FX plugin preset or .cube LUT'),
             '',
-            tr('AE Plugins & Presets (*.ccfx.json *.cube *.aex *.ffx)'),
+            tr('FX Plugins & Presets (*.ccfx.json *.cube *.aex *.ffx)'),
         )
         if not path:
             return
@@ -869,12 +869,12 @@ class EffectsPanelMixin:
 
     def open_ae_bridge_dialog(self, *_args, highlight_plugin: AEPluginEntry | None = None):
         dlg = QDialog(self)
-        dlg.setWindowTitle(tr('After Effects Plugin Compatibility & Bridge'))
+        dlg.setWindowTitle(tr('External FX Plugin Compatibility & Bridge'))
         dlg.resize(540, 400)
         box = QVBoxLayout(dlg)
         info = QLabel(tr(
-            'CutCat applies local equivalents of supported presets. Native .aex plug-ins require After Effects. '
-            'Render a trusted .aep composition using an installed Adobe renderer with a MOV output module.'
+            'CutCat applies local equivalents of supported presets. Binary .aex plug-ins require a configured external bridge. '
+            'Render a trusted .aep composition using a local external renderer with a MOV output module.'
         ))
         info.setWordWrap(True)
         box.addWidget(info)
@@ -889,9 +889,9 @@ class EffectsPanelMixin:
         dirs_lbl.setWordWrap(True)
         dirs_lbl.setStyleSheet('color: #9e9aba; font-size: 8.5pt;')
         form.addRow(tr('Scanned plugin folders'), dirs_lbl)
-        add_dir_btn = self._button(tr('Add AE plugin folder…'), lambda: None)
+        add_dir_btn = self._button(tr('Add plugin folder…'), lambda: None)
         def _add_folder():
-            folder = QFileDialog.getExistingDirectory(dlg, tr('Choose Adobe After Effects plugin folder'))
+            folder = QFileDialog.getExistingDirectory(dlg, tr('Choose external FX plugin folder'))
             if not folder:
                 return
             settings = self._ae_plugin_settings()
@@ -905,34 +905,34 @@ class EffectsPanelMixin:
         form.addRow(add_dir_btn)
         detected = detect_aerender_executable((self._saved_aerender_path(),))
         aerender_edit = QLineEdit(str(detected) if detected else self._saved_aerender_path())
-        aerender_edit.setPlaceholderText(tr('Optional path to Adobe aerender.exe'))
+        aerender_edit.setPlaceholderText(tr('Optional path to external renderer (aerender.exe)'))
         def _pick_aerender():
-            chosen, _ = QFileDialog.getOpenFileName(dlg, tr('Locate Adobe aerender.exe'), '', 'aerender (*.exe)')
+            chosen, _ = QFileDialog.getOpenFileName(dlg, tr('Locate external renderer executable'), '', 'Renderer (*.exe)')
             if chosen:
                 aerender_edit.setText(chosen)
                 self._ae_plugin_settings().setValue('aerender_path', chosen)
         ae_row = QHBoxLayout()
         ae_row.addWidget(aerender_edit, 1)
         ae_row.addWidget(self._button(tr('Choose…'), _pick_aerender))
-        form.addRow(tr('Adobe aerender.exe'), ae_row)
+        form.addRow(tr('External Renderer Bridge'), ae_row)
         def render_external():
             from PySide6.QtWidgets import QInputDialog
             if self.jobs or self.closing:
                 return
             exe = Path(aerender_edit.text())
             if not exe.is_file() or exe.name.lower() not in ('aerender.exe','aerender'):
-                QMessageBox.warning(dlg, tr('Adobe aerender.exe'), tr('Choose your installed Adobe renderer first.'))
+                QMessageBox.warning(dlg, tr('External Renderer Bridge'), tr('Choose your local external renderer first.'))
                 return
-            aep,_ = QFileDialog.getOpenFileName(dlg, tr('Choose a trusted After Effects project'), '', 'After Effects (*.aep)')
+            aep,_ = QFileDialog.getOpenFileName(dlg, tr('Choose a trusted composition project'), '', 'Composition (*.aep)')
             if not aep:
                 return
-            comp,ok = QInputDialog.getText(dlg, tr('After Effects'), tr('Composition name'))
+            comp,ok = QInputDialog.getText(dlg, tr('External Composition'), tr('Composition name'))
             if not ok or not comp.strip():
                 return
             dest,_ = QFileDialog.getSaveFileName(dlg,tr('Render composition to a new MOV'),'composition.mov','MOV (*.mov)')
             if not dest:
                 return
-            if QMessageBox.question(dlg, tr('After Effects'),
+            if QMessageBox.question(dlg, tr('External Composition'),
                     tr('Run {program} on {project}? Only continue with a trusted application and project.',
                        program=str(exe),project=aep),
                     QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
@@ -949,8 +949,8 @@ class EffectsPanelMixin:
                         lambda m: self.edit(lambda:self.editor.import_media_batch([m])),
                         'import', is_current=lambda: self.editor is editor and editor.session_id==session)
             dlg.accept()
-            self.start_job(tr('Rendering After Effects composition…'),run,done,'external_ae')
-        form.addRow(self._button(tr('Render AEP and add to media…'),render_external))
+            self.start_job(tr('Rendering external composition…'),run,done,'external_ae')
+        form.addRow(self._button(tr('Render composition and add to media…'),render_external))
         box.addLayout(form)
         close_btn = self._button(tr('Close'), dlg.accept, True)
         box.addWidget(close_btn)
@@ -1394,7 +1394,7 @@ class EffectsPanelMixin:
                 self.effect_amount_label.setText(tr('Glow strength'))
                 self.effect_radius_label.setText(tr('Glow radius'))
                 self.effect_feather_label.setText(tr('Warmth / boost'))
-                self.effect_studio_note.setText(tr('Optical highlight bloom glow (AE Deep Glow style). Supported in Preview & H.264/HEVC.'))
+                self.effect_studio_note.setText(tr('Optical highlight bloom glow. Supported in Preview & H.264/HEVC.'))
             elif effect.kind == 'vhs_retro':
                 self.effect_amount_label.setText(tr('Tape intensity'))
                 self.effect_radius_label.setText(tr('Color bleed'))
@@ -1419,7 +1419,7 @@ class EffectsPanelMixin:
                 self.effect_amount_label.setText(tr('Trail persistence'))
                 self.effect_radius_label.setText(tr('Echo spread'))
                 self.effect_feather_label.setText(tr('Decay mode'))
-                self.effect_studio_note.setText(tr('Temporal motion trail persistence (AE RSMB / Echo style). Supported in Preview & H.264/HEVC.'))
+                self.effect_studio_note.setText(tr('Temporal motion trail persistence. Supported in Preview & H.264/HEVC.'))
             elif effect.kind == 'mirror_split':
                 self.effect_amount_label.setText(tr('Mirror blend'))
                 self.effect_radius_label.setText(tr('Horizontal / vertical'))
@@ -1645,7 +1645,7 @@ class EffectsPanelMixin:
         ec = self.edit(lambda: self.editor.add_effect_clip(fx_list, start=start, duration=duration, name=label, color='#7c6bff'))
         if ec is not None:
             self.select_effect_track_clip(ec.id)
-            self.statusBar().showMessage(tr('Added AE plugin "{name}" to FX track.', name=label), 5000)
+            self.statusBar().showMessage(tr('Added FX plugin "{name}" to FX track.', name=label), 5000)
 
     def selected_effect_track_clip(self):
         ec_id = getattr(self, 'effect_clip_selection', '')

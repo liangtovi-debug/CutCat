@@ -220,7 +220,7 @@ def input_encoding_status(media, selected="rec709"):
         return str(exc)
     if selected == APPLE_LOG_ENCODING:
         return ("Experimental Apple Log 1 / BT.2020 → CutCat SDR shoulder v1 → Rec.709. "
-                "Synthetic decoder validation only; not Apple Log 2, Apple LUT or Resolve matching.")
+                "Synthetic decoder validation only; not Apple Log 2 or manufacturer LUT matching.")
     if media.color_transfer in HDR_TRANSFERS:
         return HDR_SDR_STATUS.format(transfer=HDR_TRANSFERS[media.color_transfer])
     known = matching_input_encoding(media.color_transfer)

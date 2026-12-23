@@ -63,8 +63,8 @@ ZH_CN = {
     'Timeline': '时间线',
     'Settings': '设置',
     'Preset': '预设',
-    'Windows · Premiere Pro reference': 'Windows · Premiere Pro 参考',
-    'macOS · Premiere Pro reference': 'macOS · Premiere Pro 参考',
+    'Windows · Standard NLE reference': 'Windows · 标准剪辑参考',
+    'macOS · Standard NLE reference': 'macOS · 标准剪辑参考',
     'Reference subset only. C/V tools, J/K/L shuttle and general ripple trim are not implemented. Source I/O marks and ripple delete exist, but have no shortcut mapping.':
         '仅提供参考快捷键子集。尚未实现 C/V 工具切换、J/K/L 往返播放或通用波纹修剪。已有源 I/O 标记和波纹删除，但尚未映射快捷键。',
     'Editor shortcuts pause while typing text or numbers, using an IME, or editing a dialog. Some known OS-reserved combinations are rejected; system shortcuts may still take priority.':

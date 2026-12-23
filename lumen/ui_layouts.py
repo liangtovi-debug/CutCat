@@ -27,7 +27,7 @@ LAYOUT_MODES: tuple[tuple[str, str, str], ...] = (
     ('standard', 'Standard', 'Balanced horizontal studio layout: Left Asset Hub | Cinema Monitor | Right Property Inspector + Timeline.'),
     ('portrait', 'Portrait 9:16', 'Dedicated 9:16 vertical editing layout: Left Asset Hub & Timeline | Full-Height 9:16 Monitor | Full-Height Inspector.'),
     ('timeline_focus', 'Timeline Focus', 'Expanded multi-track timeline workspace for AMV / beat-sync / FX track cutting.'),
-    ('color_studio', 'Color Studio', 'Wide monitor, RGB scopes & expanded DaVinci Color Wheels inspector.'),
+    ('color_studio', 'Color Studio', 'Wide monitor, RGB scopes & expanded Color Wheels inspector.'),
     ('dual_screen', 'Dual-Screen', 'Detach a live synced Second-Screen Reference Monitor & 4-Up Pro Scopes window while Screen 1 maximizes Assets, Inspector & Timeline.'),
 )
 

@@ -36,7 +36,7 @@ from .ui_studio_widgets import AdaptiveStackedWidget, CollapsibleDrawer, ToggleS
 
 _WINK_PRESET_SPECS = (
     ('natural_clear', 'Natural Clear', 'Balanced skin smoothing, subtle brightening, soft fill light & fresh clarity'),
-    ('peach_vitality', 'Peach Milk', 'Wink signature milky peach skin, rosy apple cheeks, lip tint & gentle glow'),
+    ('peach_vitality', 'Peach Milk', 'Signature milky peach skin, rosy apple cheeks, lip tint & gentle glow'),
     ('korean_cool', 'Korean Porcelain', 'Cool bright porcelain tone, slim V-jaw, bright eyes & subtle glow'),
     ('pure_allure', 'Pure Allure', 'Milky smooth skin, soft flushed cheeks, glossy rose lips & luminous fill light'),
     ('editorial_sculpt', 'Editorial Sculpt', '3D facial depth, cheekbone/nose refine, crisp micro-texture & HD sharpen'),
@@ -84,7 +84,7 @@ _WINK_GROUPS = (
         ('hair_volume', 'Hair Volume', 'Lift the crown using head geometry. Check fine background edges near the hair.'),
     )),
     ('hd', 'Light & HD', '#63d8ff', (
-        ('relight', 'Face Relight', 'Wink 3D studio softbox fill light centered on the detected face'),
+        ('relight', 'Face Relight', '3D studio softbox fill light centered on the detected face'),
         ('hd_sharpen', 'HD Clarify', 'Skin-protected adaptive edge restoration for crisp hair and eyes'),
         ('denoise', 'Portrait denoise', 'Clean low-light chroma grain and compression artifacts'),
     )),
@@ -133,7 +133,7 @@ class BeautyPanelMixin:
         self.beauty_enabled = ToggleSwitch(tr('Enable portrait beauty'), switch_on_right=True)
         self.beauty_enabled.setMinimumWidth(0)
         self.beauty_enabled.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.beauty_enabled.setToolTip(tr('Toggle all Wink portrait beauty adjustments on the selected clip'))
+        self.beauty_enabled.setToolTip(tr('Toggle all portrait beauty adjustments on the selected clip'))
         self.beauty_enabled.toggled.connect(self._on_beauty_enabled_toggled)
         top_row.addWidget(self.beauty_enabled, 1)
 
@@ -153,7 +153,7 @@ class BeautyPanelMixin:
         self.beauty_clip_name.setMinimumWidth(0)
         self.beauty_clip_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.beauty_clip_name.setToolTip(tr(
-            'Wink v3 local portrait beauty with YuNet face tracking runs in preview and H.264/HEVC/AV1 export.'
+            'Local portrait beauty with YuNet face tracking runs in preview and H.264/HEVC/AV1 export.'
         ))
         self.beauty_clip_name.hide()
         self.beauty_active_badge = QLabel(tr('Off'))
@@ -856,7 +856,7 @@ class BeautyPanelMixin:
         if name is None:
             text, ok = QInputDialog.getText(
                 self, tr('Save beauty recipe'), tr('Recipe name:'),
-                text=tr('My Wink Look'),
+                text=tr('My Beauty Look'),
             )
             if not ok or not text.strip():
                 return None

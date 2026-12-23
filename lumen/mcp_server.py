@@ -115,7 +115,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'apply_color_grade',
-        'description': 'Apply a DaVinci color look preset or custom exposure/contrast/saturation/temperature/color_boost to selected or all video clips.',
+        'description': 'Apply a cinema color look preset or custom exposure/contrast/saturation/temperature/color_boost to selected or all video clips.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -133,7 +133,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'apply_mask_and_key',
-        'description': 'Apply DaVinci Video Mask (ellipse/rectangle/linear/mirror/heart/star), opacity, blend mode, or spatial keying (chroma/luma/color_key) to a video clip.',
+        'description': 'Apply Video Mask (ellipse/rectangle/linear/mirror/heart/star), opacity, blend mode, or spatial keying (chroma/luma/color_key) to a video clip.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -151,7 +151,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'apply_beauty',
-        'description': 'Apply Wink v3 Portrait Beauty preset and optional fine controls (relight, smooth, whiten, slim_face, big_eyes, lip_tint, master_strength, target_face_index) to target or all video clips.',
+        'description': 'Apply Portrait Beauty preset and optional fine controls (relight, smooth, whiten, slim_face, big_eyes, lip_tint, master_strength, target_face_index) to target or all video clips.',
         'inputSchema': {
             'type': 'object',
             'properties': {

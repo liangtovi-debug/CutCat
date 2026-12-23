@@ -24,8 +24,8 @@ from .shortcuts import (
 )
 
 _PROFILE_LABELS = {
-    'windows': 'Windows · Premiere Pro reference',
-    'macos': 'macOS · Premiere Pro reference',
+    'windows': 'Windows · Standard NLE reference',
+    'macos': 'macOS · Standard NLE reference',
 }
 _SCOPE = ('Reference subset only. C/V tools, J/K/L shuttle and general ripple trim '
           'are not implemented. Source I/O marks and ripple delete exist, but have no shortcut mapping.')

@@ -331,7 +331,7 @@ def plan_with_builtin_agent(
         if any(k in low for k in ('鲜艳', '色彩增强', 'vibrance', 'color boost')):
             custom_grade['color_boost'] = 0.45
         if custom_grade:
-            calls.append(PlannedToolCall('apply_color_grade', custom_grade, '应用达芬奇画面调色参数'))
+            calls.append(PlannedToolCall('apply_color_grade', custom_grade, '应用专业画面调色参数'))
 
     # 5. Wink v3 Portrait Beauty (with fine relight/reshape/target_face parsing!)
     for kws, preset, label in _BEAUTY_KEYWORDS:
@@ -474,7 +474,7 @@ def plan_with_builtin_agent(
         if sat < 0.20:
             grade_auto['color_boost'] = 0.35
         if grade_auto:
-            calls.append(PlannedToolCall('apply_color_grade', grade_auto, '根据画面亮度与饱和度自动优化达芬奇调色'))
+            calls.append(PlannedToolCall('apply_color_grade', grade_auto, '根据画面亮度与饱和度自动优化画面调色'))
         if not calls:
             calls.append(PlannedToolCall('apply_color_grade', {'contrast': 1.08, 'color_boost': 0.22}, '画面曝光均衡 → 轻度提升质感与通透度'))
 

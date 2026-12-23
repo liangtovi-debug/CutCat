@@ -1292,7 +1292,7 @@ class ProjectManagerMixin:
             btn.setText('⌂')
         btn.setFixedSize(28, 24)
         btn.setAccessibleName(tr('Project Manager'))
-        btn.setToolTip(tr('Project Manager (Home) · DaVinci-style project library, create, search & organize projects (Ctrl+Shift+H)'))
+        btn.setToolTip(tr('Project Manager (Home) · Visual project library, create, search & organize projects (Ctrl+Shift+H)'))
         btn.clicked.connect(lambda: self.open_project_manager(launch_mode=False))
         return btn
 

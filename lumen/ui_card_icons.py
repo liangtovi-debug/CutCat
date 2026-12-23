@@ -322,7 +322,7 @@ def effect_card_icon(kind: str) -> QIcon:
         font.setBold(True)
         p.setFont(font)
         p.setPen(QColor('#cbbaff'))
-        p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, 'Ae')
+        p.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, 'FX')
     else:
         _draw_card_base(p, w, h, '#23203b', '#141324', '#9d82ff')
 

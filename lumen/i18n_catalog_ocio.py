@@ -1,0 +1,23 @@
+"""Optional OCIO source transform UI."""
+ZH_CN = {
+    'OCIO · source and 3D LUT': 'OCIO · 源色彩与 3D LUT',
+    'ACES Studio 2.1': 'ACES Studio 2.1',
+    'Open .ocio…': '打开 .ocio…',
+    'Cube size': '采样网格',
+    'Input encoding': '输入编码',
+    'Output or display view': '输出色彩空间或显示视图',
+    'Source codes': '源素材编码值',
+    'Transformed codes': '变换后编码值',
+    'Source · {name} · {transfer} / {primaries} · {seconds:.3f}s': '源素材 · {name} · {transfer} / {primaries} · {seconds:.3f} 秒',
+    'Select a local video clip or one video in the media bin for a frame preview.': '如需预览，先在时间线选中一个本地视频片段或在素材库选择一个视频。',
+    'Source samples bypass the timeline grade and SDR tone map. Previews show clipped RGB codes on this UI, without HDR display calibration. The cube samples 0–1 only. Do not apply a camera conversion again to normalized footage.': '直接读取调色和 SDR 色调映射之前的源素材。这里显示裁切后的 RGB 编码值，未校准 HDR 显示。导出表仅覆盖 0–1。已归一化的素材请勿再次套用相机转换。',
+    'Inspect source': '预览源画面',
+    'Export .cube…': '导出 .cube…',
+    'OCIO 2.6 · {count} color spaces · {input_name} → {target}': 'OCIO 2.6 · {count} 个色彩空间 · {input_name} → {target}',
+    'Reading source codes…': '正在读取源素材…',
+    'Baking OCIO transform…': '正在采样 OCIO 变换…',
+    'This build needs the optional OpenColorIO 2.6.0 runtime. Use an OCIO-enabled build or import an existing .cube LUT.': '当前版本缺少可选组件 OpenColorIO 2.6.0。请使用带 OCIO 的版本，或直接导入已有的 .cube LUT。',
+    'Use a self-contained local .ocio config without external files or environment variables.': '请使用独立的本地 .ocio 配置，不得依赖外部文件或环境变量。',
+    'The selected OCIO transform is unavailable, dynamic or invalid.': '所选 OCIO 变换无效、不可用或需要动态参数。',
+    'Cannot sample the local source frame. Check the selected video and FFmpeg.': '读取源帧失败，请检查所选视频和 FFmpeg。',
+}

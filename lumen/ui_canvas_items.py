@@ -170,7 +170,7 @@ class CanvasItemsController:
     def _active_captions(self):
         proj = self.window.project
         frame = self._playhead()
-        return [c for c in sorted(proj.captions, key=lambda item: (item.start, item.id))
+        return [c for c in sorted(proj.captions, key=lambda item: (item.layer, item.start, item.id))
                 if c.start <= frame < c.end]
 
     def _overlay_widget_rect(self, pose_x: float, pose_y: float, pose_scale: float,
@@ -224,6 +224,9 @@ class CanvasItemsController:
         box_w = max((fm.horizontalAdvance(ln) for ln in wrapped), default=24.0) + 2.0 * outline_w + 10.0
         box_h = max(1, len(wrapped)) * line_h + 2.0 * outline_w + 6.0
 
+        if override_pos is None and caption.tracking_keyframes:
+            from .tracking_motion import position
+            override_pos = position(caption.tracking_keyframes, self._playhead() - caption.start)
         pos_x = caption.pos_x if override_pos is None else override_pos[0]
         pos_y = caption.pos_y if override_pos is None else override_pos[1]
         if pos_x is not None:
@@ -446,7 +449,14 @@ class CanvasItemsController:
                 cap = next((c for c in self.window.project.captions if c.id == item_id), None)
                 if cap is not None:
                     nx, ny = float(live_st['pos_x']), float(live_st['pos_y'])
-                    self.window.edit(lambda cid=cap.id, x=nx, y=ny: self.window.editor.update_caption(cid, pos_x=x, pos_y=y))
+                    if cap.tracking_keyframes:
+                        from .tracking_motion import position
+                        px, py = position(cap.tracking_keyframes, self._playhead() - cap.start)
+                        keys = [dict(k, x=max(0., min(1., k['x']+nx-px)), y=max(0.,min(1.,k['y']+ny-py)))
+                                for k in cap.tracking_keyframes]
+                        self.window.edit(lambda: self.window.editor.update_caption(cap.id, tracking_keyframes=keys))
+                    else:
+                        self.window.edit(lambda: self.window.editor.update_caption(cap.id, pos_x=nx, pos_y=ny))
         return True
 
     def _apply_cursor(self, handle: str | None, *, dragging: bool):

@@ -18,7 +18,7 @@ from .clip_motion import (
 FIELDS = ('x', 'y', 'scale', 'opacity')
 STALE = 'Picture animation context changed. Close and reopen this editor.'
 TIMING = ('Picture keys use clip-local project frames. Position, scale and opacity are absolute. '
-          'Speed and slip do not retime keys. Hidden keys are retained. Hold or Linear only.')
+          'Speed and slip do not retime keys. Hidden keys are retained. Use Hold, Linear or Bezier easing.')
 PREVIEW = ('No live composite preview here. Apply, then Build Preview to see the moving picture. '
            'Rotation, mirrors and transparent outside remain static; audio is unchanged.')
 
@@ -91,6 +91,8 @@ class ClipMotionDialog(QDialog):
         self.bezier_editor = BezierCurveEditor(self)
         self.bezier_editor.bezierChanged.connect(self.change_bezier)
         body.addWidget(self.bezier_editor)
+        from .ui_motion_graph import add_curve_tools
+        add_curve_tools(self, body)
         self.interpolation.currentIndexChanged.connect(self.change_interpolation)
         row = QHBoxLayout()
         self.add_button = self.button('Add / replace key', self.add_key)
@@ -209,6 +211,7 @@ class ClipMotionDialog(QDialog):
 
     def update_buttons(self,*_):
         if not hasattr(self,'apply_button'): return
+        self.value_graph.update()
         visible=[k.frame for k in self.keys if 0<=k.frame<self.duration]
         self.key_timeline.set_state(visible,self.local_frame,self.selected_frame)
         self.key_selector.blockSignals(True); self.key_selector.clear()

@@ -7,6 +7,19 @@ from dataclasses import dataclass, fields
 from fractions import Fraction
 from typing import Any
 
+from .clip_mask import has_active_mask, has_active_spatial_key
+from .timing import source_position
+
+
+# The transition bridge blends two opaque pictures. Stateful effects cannot
+# restart at the cut, and keyed transparency needs a separate alpha bridge.
+TRANSITION_SPATIAL_EFFECTS = frozenset({
+    'blur', 'vignette', 'portrait_soften', 'rgb_split', 'directional_blur',
+    'dream_glow', 'neon_edge', 'pixel_mosaic', 'fisheye_lens', 'mirror_split',
+    'portrait_glow', 'portrait_silhouette', 'face_brighten', 'face_clarity',
+    'sepia_tone', 'monochrome', 'sharpen', 'saturation_boost', 'negative',
+})
+
 
 TRANSITION_KINDS = (
     'cross_dissolve', 'dip_to_black', 'dip_to_white',
@@ -60,8 +73,8 @@ class VideoTransitionPlan:
     start: int
     end: int
     duration: int
-    left_source_start: int
-    right_source_start: int
+    left_source_start: Fraction
+    right_source_start: Fraction
     track: int
     cut: int
 
@@ -82,17 +95,14 @@ def plan_video_transition(project, transition):
     for clip in (left, right):
         if clip.media_id not in sources or not sources[clip.media_id].has_video:
             raise ValueError('Video transition requires video media')
-        mapping = clip.timing
-        if (mapping.speed != 1 or Fraction(mapping.source_in).denominator != 1
-                or Fraction(mapping.source_out).denominator != 1
-                or mapping.source_out - mapping.source_in != clip.duration):
-            raise ValueError('Video transition requires 1x clips with complete integer source frames')
         if clip.motion_keyframes or clip.grade.qualifier.window_keyframes:
             raise ValueError('Remove clip motion and window animation before adding a video transition')
-        if not clip.composite.is_legacy():
+        if not clip.composite.is_legacy() or has_active_mask(clip) or has_active_spatial_key(clip):
             raise ValueError('Video transition requires default opaque compositing')
-        if any(effect.enabled and effect.amount > 0 for effect in clip.effects):
-            raise ValueError('Disable clip effects before adding a video transition')
+        if (clip.frame_interpolation != 'none' or any(
+                effect.enabled and effect.amount > 0 and effect.kind not in TRANSITION_SPATIAL_EFFECTS
+                for effect in clip.effects)):
+            raise ValueError('Disable temporal effects, keying, cutout and interpolation before adding a video transition')
         if clip.stabilization.enabled:
             raise ValueError('Disable stabilization before adding a video transition')
     duration = transition.duration_frames
@@ -102,10 +112,12 @@ def plan_video_transition(project, transition):
     start, end = cut - before, cut + after
     if start < left.start or end > right.end:
         raise ValueError('Video transition window must fit inside its two clips')
-    left_source = int(left.source_out) - before
-    right_source = int(right.source_in) - before
+    # Extend both affine maps over the same integer output window. Deriving
+    # the left origin from source_out would shift a partial final frame.
+    left_source = source_position(left.timing, start - left.start)
+    right_source = source_position(right.timing, start - right.start)
     for clip, origin in ((left, left_source), (right, right_source)):
-        if origin < 0 or origin + duration > project.media_frames(sources[clip.media_id]):
+        if origin < 0 or origin + (duration - 1) * clip.speed >= project.media_frames(sources[clip.media_id]):
             raise ValueError('Video transition needs additional source handles')
     return VideoTransitionPlan(transition, left, right, start, end, duration,
                                left_source, right_source, left.track, cut)

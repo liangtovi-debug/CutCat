@@ -36,7 +36,8 @@ def test_independent_top_level_panels_and_workspace_visibility(
     assert effects_index != stickers_index
     assert w.side_tabs.tabText(effects_index) == labels[0]
     assert w.side_tabs.tabText(stickers_index) == labels[1]
-    assert w.side_tabs.isTabVisible(effects_index) == (mode == 'professional')
+    # Both panels are core workflows in both modes (also see test_workspace_ui).
+    assert w.side_tabs.isTabVisible(effects_index)
     assert w.side_tabs.isTabVisible(stickers_index)
     assert w.clip_effects_panel.objectName() == 'clipEffectsPanel'
     assert w.stickers_panel.objectName() == 'stickersPanel'
@@ -50,10 +51,9 @@ def test_independent_top_level_panels_and_workspace_visibility(
     w.side_tabs.setCurrentWidget(w.stickers_panel); app.processEvents()
     assert w.sticker_gallery.isVisible() and not w.sticker_choice.isVisible()
     assert not w.effect_gallery.isVisible() and not w.effect_kind.isVisible()
-    if mode == 'professional':
-        w.side_tabs.setCurrentWidget(w.clip_effects_panel); app.processEvents()
-        assert w.effect_gallery.isVisible() and not w.effect_kind.isVisible()
-        assert not w.sticker_gallery.isVisible() and not w.sticker_choice.isVisible()
+    w.side_tabs.setCurrentWidget(w.clip_effects_panel); app.processEvents()
+    assert w.effect_gallery.isVisible() and not w.effect_kind.isVisible()
+    assert not w.sticker_gallery.isVisible() and not w.sticker_choice.isVisible()
 
 
 def test_selecting_each_kind_routes_to_its_panel_without_merging_lists(window, tmp_path):
@@ -101,7 +101,7 @@ def test_panel_navigation_locale_and_workspace_retain_both_staged_editors(
         w.side_tabs.setCurrentWidget(w.stickers_panel)
         w.side_tabs.setCurrentWidget(w.clip_effects_panel)
         w.set_workspace_mode('simple', persist=False)
-        assert w.side_tabs.currentWidget() is w.stickers_panel
+        assert w.side_tabs.currentWidget() is w.clip_effects_panel
         w.set_ui_language('en' if language == 'zh-CN' else 'zh-CN', persist=False)
         w.set_workspace_mode('professional', persist=False)
         app.processEvents()
@@ -121,7 +121,7 @@ def test_panel_navigation_locale_and_workspace_retain_both_staged_editors(
         assert state(w) == snapshot
 
 
-@pytest.mark.parametrize('panel_name', ['stickers_panel', 'ai_panel', 'inspector'])
+@pytest.mark.parametrize('panel_name', ['clip_effects_panel', 'stickers_panel', 'ai_panel', 'inspector'])
 def test_visible_panels_keep_their_destination_across_modes(window, panel_name):
     panel = getattr(window, panel_name)
     window.side_tabs.setCurrentWidget(panel)
@@ -132,15 +132,16 @@ def test_visible_panels_keep_their_destination_across_modes(window, panel_name):
         assert window.side_tabs.currentWidget() is panel
 
 
-def test_retained_effect_selection_cannot_open_hidden_panel_in_simple(window, tmp_path):
+def test_retained_effect_selection_reopens_effects_not_stickers_in_simple(window, tmp_path):
     w = window
     populate(w, tmp_path)
     effect = add_effect(w)
     w.set_workspace_mode('simple', persist=False)
     before = w.project.to_dict()
     w.select_clip_effect(effect.id)
-    assert w.side_tabs.currentWidget() is w.stickers_panel
-    assert not w.side_tabs.isTabVisible(w.side_tabs.indexOf(w.clip_effects_panel))
+    assert w.side_tabs.currentWidget() is w.clip_effects_panel
+    assert w.side_tabs.isTabVisible(w.side_tabs.indexOf(w.clip_effects_panel))
+    assert w.selected_effect().id == effect.id
     assert w.project.to_dict() == before
 
 

@@ -43,6 +43,8 @@ def archive_native(dist: Path, platform: str) -> Path:
         source = dist / "LumenEdit-Draft"
         if not (source / "LumenEdit-Draft.exe").is_file():
             raise ValueError("Windows application executable is missing")
+        if (source / '_internal' / 'PYAV-QA-ONLY.txt').exists():
+            raise ValueError("PyAV QA builds cannot be archived for distribution")
         target = Path(shutil.make_archive(str(dist / "LumenEdit-Draft-Windows"), "zip", dist, source.name))
         with zipfile.ZipFile(target) as archive:
             if archive.testzip() is not None:

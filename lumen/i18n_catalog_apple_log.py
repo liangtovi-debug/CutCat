@@ -6,7 +6,10 @@ ZH_CN = {
     'Apple Log 1 / BT.2020 (experimental)': 'Apple Log 1 / BT.2020（实验性）',
     'Media (*.mp4 *.mov *.mkv);;All files (*)': '媒体 (*.mp4 *.mov *.mkv);;所有文件 (*)',
     'Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2, Apple LUT or Resolve matching claim.': '手动指定，不会自动识别相机。仅以合成素材验证；不支持 Apple Log 2，不声称匹配 Apple LUT 或 Resolve。',
-    'Assign source encoding, not a creative look. Apple Log 1 requires explicit experimental import and strict metadata; other camera Log, wide-gamut and HDR inputs remain unsupported.': '指定源编码，而非创意风格。Apple Log 1 需使用实验性专用导入并通过严格元数据检查；其他相机 Log、广色域和 HDR 输入仍不支持。',
+    'Select the source encoding. For tagged PQ or HLG, keep Rec.709 for SDR tone mapping. Apple Log 1 requires explicit experimental import.': '请选择源编码。带有 PQ 或 HLG 标记的素材请保留 Rec.709，以便映射到 SDR。Apple Log 1 需要通过实验性专用入口导入。',
+    '{transfer} HDR is tone-mapped to SDR Rec.709 for preview and standard export. Use a separate HDR export for compatible cuts.': '预览和常规导出会将 {transfer} HDR 映射到 SDR Rec.709。如需保留 HDR，请对符合条件的剪辑单独使用 HDR 导出。',
+    'Select Rec.709 for SDR tone mapping of {transfer} HDR.': '请选择 Rec.709，将 {transfer} HDR 映射到 SDR。',
+    'BT.2020 RGB16 has no transfer tag. Verify the transfer before import. Use Import Apple Log 1 only for confirmed Apple Log 1 footage.': 'BT.2020 RGB16 缺少传递函数标记。请先核实传递函数，只有确认属于 Apple Log 1 的素材才可使用「导入 Apple Log 1」。',
     'Apple Log 1 / BT.2020 is experimental and tested with synthetic inputs only. No Apple Log 2, camera compatibility, Apple LUT or Resolve matching claim. Output remains clipped SDR Rec.709; no HDR mastering.': 'Apple Log 1 / BT.2020 为实验性功能，仅用合成素材验证。不支持 Apple Log 2，不保证相机兼容性，不声称匹配 Apple LUT 或 Resolve。输出仍为截断到范围内的 SDR Rec.709，不支持 HDR 母版。',
     'Requires BT.2020 primaries and unknown transfer tags. Only full-range RGB16, or verified 10-bit YUV with BT.2020 non-constant matrix and explicit range.': '要求 BT.2020 原色标签和未知传递函数标签。仅限全范围 RGB16，或已验证的 10 位 YUV（BT.2020 非恒定亮度矩阵及明确范围标签）。',
     'Unsupported input encoding': '不支持此输入编码',
@@ -33,7 +36,9 @@ ZH_CN.update({
 # Include exact import wrappers without translating arbitrary diagnostic text.
 ZH_CN.update({'Cannot inspect media: ' + source: '无法检查媒体：' + translation
               for source, translation in list(ZH_CN.items())
-              if source.startswith(('Experimental Apple Log', 'Apple Log input', 'Unsupported media input'))})
+              if source.startswith(('Experimental Apple Log', 'Apple Log input', 'Unsupported media input', 'BT.2020 RGB16'))})
+ZH_CN.update({'Cannot interpret source color metadata: ' + source: '无法解读源色彩元数据：' + translation
+              for source, translation in list(ZH_CN.items()) if source.startswith('BT.2020 RGB16')})
 ZH_CN['Cannot interpret source color metadata: Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.'] = (
     '无法解读源色彩元数据：素材标记为 Apple Log 2，不能按实验性 Apple Log 1 读取。')
 EN = {source: source for source in ZH_CN}

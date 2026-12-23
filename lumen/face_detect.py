@@ -7,7 +7,7 @@ and gracefully degrades to an empty tuple if OpenCV or the model is absent.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 from pathlib import Path
@@ -271,6 +271,24 @@ class FaceTrackSmoother:
         self._hold_frames = max(0, int(hold_frames))
         self._prev: list[DetectedFace] = []
         self._missed: int = 0
+        self._meshes = {}
+
+    @property
+    def current_faces(self) -> tuple[DetectedFace, ...]:
+        """Snapshot for a second processing scale, without advancing history."""
+        return tuple(self._prev)
+
+    def stabilize_mesh(self, index, mesh):
+        """Reduce local jitter without delaying gross face translation."""
+        previous = self._meshes.get(index)
+        if previous is not None:
+            delta = np.mean(mesh[[468,473]] - previous[[468,473]], axis=0)
+            span = np.linalg.norm(mesh[468]-mesh[473])
+            residual = previous + delta - mesh
+            if np.linalg.norm(delta) < span and np.max(np.linalg.norm(residual,axis=1)) < .5 * span:
+                mesh = mesh + residual * (1. - self._alpha)
+        self._meshes[index] = mesh.copy()
+        return mesh
 
     def update(self, detected: tuple[DetectedFace, ...]) -> tuple[DetectedFace, ...]:
         if not detected:
@@ -278,6 +296,7 @@ class FaceTrackSmoother:
                 self._missed += 1
                 return tuple(self._prev)
             self._prev = []
+            self._meshes.clear()
             self._missed = 0
             return ()
 
@@ -289,12 +308,13 @@ class FaceTrackSmoother:
         a = self._alpha
         b = 1.0 - a
         used_prev: set[int] = set()
+        reserved = {f.index for f in self._prev}
         smoothed: list[DetectedFace] = []
 
         def _lerp_pt(p1: tuple[float, float], p2: tuple[float, float]) -> tuple[float, float]:
             return (p1[0] * a + p2[0] * b, p1[1] * a + p2[1] * b)
 
-        for idx, cur in enumerate(detected):
+        for cur in detected:
             best_j = -1
             best_dist = float('inf')
             diag = max(16.0, math.hypot(cur.w, cur.h))
@@ -309,7 +329,7 @@ class FaceTrackSmoother:
                 used_prev.add(best_j)
                 p = self._prev[best_j]
                 smoothed.append(DetectedFace(
-                    index=idx,
+                    index=p.index,
                     x=cur.x * a + p.x * b,
                     y=cur.y * a + p.y * b,
                     w=cur.w * a + p.w * b,
@@ -322,7 +342,12 @@ class FaceTrackSmoother:
                     score=cur.score,
                 ))
             else:
-                smoothed.append(cur)
+                # A partial miss changes the detector's left-to-right numbers.
+                # Keep previous slots assigned to their spatial matches.
+                slot = next(i for i in range(len(reserved) + 1) if i not in reserved)
+                reserved.add(slot)
+                smoothed.append(replace(cur, index=slot))
 
         self._prev = smoothed
+        self._meshes = {f.index:self._meshes[f.index] for f in smoothed if f.index in self._meshes}
         return tuple(smoothed)

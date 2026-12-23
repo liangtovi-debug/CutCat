@@ -1,6 +1,8 @@
 """SDR export contracts, limitations and validation in English and Chinese."""
 
 VALIDATION_MESSAGES = {
+    'ProRes 10-bit SDR export supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone. Other unverified clip effects are blocked. Disable them or choose H.264 8-bit.': 'ProRes 10 位 SDR 导出支持高斯模糊、径向暗角、负片、黑白、饱和度增强和棕褐色调。其他未经验证的片段特效会被阻止。请禁用这些特效，或选择 H.264 8 位。',
+    'This FFmpeg build cannot apply the selected color effect directly to 16-bit RGB video. Choose H.264 8-bit or install a compatible FFmpeg build.': '当前 FFmpeg 无法直接在 16 位 RGB 画面上应用所选色彩特效。请选择 H.264 8 位或安装兼容的 FFmpeg。',
     '8K delivery requires software H.265 and a project canvas up to 4K UHD.': '8K 导出需要 H.265 软件编码，项目画布最高为 4K UHD。',
     '8K delivery supports up to 30 fps, automatic quality and no optical flow.': '8K 导出最高 30 帧/秒，只支持自动画质，不支持光流。',
     'Enter a target video bitrate from 0.1 to 200 Mbps.': '请输入 0.1 到 200 Mbps 的目标视频码率。',
@@ -97,7 +99,7 @@ ZH_CN = {
     'Choose export filename…': '选择导出文件名…',
     'Cancel': '取消',
     'SDR Rec.709 only. The graded RGB16 cache clamps values to 0–1, then the export converts to 10-bit YUV 4:2:2. This is not HDR or an unbounded floating-point master.': '仅支持 SDR Rec.709。调色后的 RGB16 缓存将数值限制在 0–1，再转换为 10 位 YUV 4:2:2 输出。这不是 HDR，也不是保留超范围值的浮点母版。',
-    'Existing basic captions and verified static PNG stickers are supported without reducing the background video to 8-bit. Gaussian blur and high-precision radial vignette are supported in native RGB16. Runtime checks require working 10-bit drawtext for captions, 10-bit overlay for stickers and RGB16 effects. Failures block export; there is no silent fallback. Animated sticker packs and unverified clip effects remain blocked. Disable them or choose H.264. ProRes files are substantially larger.': '支持现有基础字幕和已验证的静态 PNG 贴纸，不会将背景视频降为 8 位。高斯模糊和高精度径向暗角支持原生 RGB16 处理。运行时会检查字幕所需的 10 位 drawtext、贴纸所需的 10 位 overlay 及 RGB16 特效能力。检查失败会阻止导出，不会静默回退。动画贴纸包和未经验证的片段特效仍会阻止导出。请禁用这些内容，或选择 H.264。ProRes 文件体积明显更大。',
+    'Existing basic captions and verified static PNG stickers are supported without reducing the background video to 8-bit. Gaussian blur and high-precision radial vignette are supported in native RGB16. Negative, monochrome, saturation boost and sepia tone also work in RGB16 on clips and FX tracks. Runtime checks require working 10-bit drawtext for captions, 10-bit overlay for stickers and RGB16 effects. Failures block export; there is no silent fallback. Animated sticker packs and unverified clip effects remain blocked. Disable them or choose H.264. ProRes files are substantially larger.': '支持现有基础字幕和已验证的静态 PNG 贴纸，不会将背景视频降为 8 位。高斯模糊和高精度径向暗角支持原生 RGB16 处理。负片、黑白、饱和度增强和棕褐色调也可在片段和特效轨上使用 RGB16 处理。运行时会检查字幕所需的 10 位 drawtext、贴纸所需的 10 位 overlay 及 RGB16 特效能力。检查失败会阻止导出，不会静默回退。动画贴纸包和未经验证的片段特效仍会阻止导出。请禁用这些内容，或选择 H.264。ProRes 文件体积明显更大。',
     'Sticker artwork is still rendered by Qt into an 8-bit RGBA layer. Legacy gamma-coded SDR numeric appearance is retained, not linear-light blending, sRGB-to-Rec.709 transfer conversion, or ICC/HDR color management.': '贴纸图像仍由 Qt 绘制到 8 位 RGBA 图层。保留旧版伽马编码 SDR 数值外观，不是线性光混合、sRGB 至 Rec.709 传递函数转换，也不包含 ICC/HDR 色彩管理。',
     'Standard SDR Rec.709 delivery: H.264, 8-bit YUV 4:2:0 in MP4. Smaller files for everyday sharing.': '常规 SDR Rec.709 输出：MP4 封装的 H.264，8 位 YUV 4:2:0。文件较小，适合日常分享。',
     'Uses the existing effects, sticker and caption pipeline. Higher-bit-depth sources are delivered as 8-bit; this profile is not HDR.': '使用现有的特效、贴纸和字幕处理流程。高位深源素材也会以 8 位输出；此格式不是 HDR。',

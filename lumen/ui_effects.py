@@ -38,6 +38,81 @@ from .overlay_render import (
 
 
 class EffectsPanelMixin:
+    def export_hdr_cut_ui(self, *, use_grade=False):
+        from .hdr_cut import _timeline, export_hdr_cut
+        if self.closing or not self._preview_tab_is_current():
+            return
+        if self.jobs:
+            self.statusBar().showMessage(tr('Finish or cancel the current task before exporting HDR.'), 5000)
+            return
+        state = self.editor, self.editor.revision, self.revision, self._preview_tab_epoch
+        project = copy.deepcopy(self.project)
+        try:
+            clips, media = _timeline(project, allow_captions=use_grade)
+        except (ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, tr('HDR export'), tr_error(exc))
+            return
+        if any(media[c.media_id].color_transfer not in ('arib-std-b67', 'smpte2084') for c in clips):
+            QMessageBox.warning(self, tr('HDR export'), tr('The source must already be tagged HLG or PQ.'))
+            return
+        grade = None
+        if use_grade:
+            from .ui_hdr_grade import HDRGradeDialog
+            dialog = HDRGradeDialog(self)
+            if not dialog.exec() or self.closing:
+                return
+            grade = dialog.value()
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr('HDR output trim · OCIO') if use_grade else tr('Original HDR cuts · lossless HEVC Main 10 · large files'),
+            'HDR-master.mov', tr('HEVC Main 10 video (*.mov)'),
+            options=QFileDialog.Option.DontConfirmOverwrite)
+        if not path or self.closing:
+            return
+        if (self.jobs or not self._preview_tab_is_current()
+                or state != (self.editor, self.editor.revision, self.revision, self._preview_tab_epoch)):
+            self.statusBar().showMessage(tr('The project changed while export was open. Review the timeline and start export again.'), 7000)
+            return
+        if not path.lower().endswith('.mov'):
+            path += '.mov'
+        def operation(cancel, progress):
+            return export_hdr_cut(project, path, cancel=cancel, progress=progress, grade=grade)
+        def done(output):
+            self.statusBar().showMessage(tr('Verified HDR master saved to {path}', path=str(output)), 8000)
+        return self.start_job(tr('Checking HDR sources and exporting hard cuts…'), operation, done, 'export')
+
+    def export_portrait_webm_ui(self):
+        if self.closing or not self._preview_tab_is_current():
+            return
+        if self.jobs:
+            self.statusBar().showMessage(tr('Finish or cancel the current task before exporting a portrait.'), 5000)
+            return
+        clip = self.selected_parameter_clip()
+        media = next((m for m in self.project.media if clip and m.id == clip.media_id), None)
+        if (media is None or media.compound_id or not media.has_video
+                or not self.project.is_video_track(clip.track)):
+            self.statusBar().showMessage(tr('Select a video clip from a local file first.'), 6000)
+            return
+        state = self.editor, self.editor.revision, self.revision, self._preview_tab_epoch
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr('Export portrait with automatic cutout · no audio, background or timeline effects'),
+            Path(media.path).stem + '-portrait.webm', tr('Transparent VP9 video (*.webm)'),
+            options=QFileDialog.Option.DontConfirmOverwrite)
+        if not path or self.closing:
+            return
+        if (self.jobs or not self._preview_tab_is_current() or self.selected_parameter_clip() is not clip
+                or state != (self.editor, self.editor.revision, self.revision, self._preview_tab_epoch)):
+            self.statusBar().showMessage(tr('The project changed while export was open. Review the timeline and start export again.'), 7000)
+            return
+        if not path.lower().endswith('.webm'):
+            path += '.webm'
+        project, clip_id = copy.deepcopy(self.project), clip.id
+        def operation(cancel, progress):
+            from .alpha_webm import export_portrait_webm
+            return export_portrait_webm(project, clip_id, path, cancel=cancel, progress=progress)
+        def done(output):
+            self.statusBar().showMessage(tr('Exported transparent portrait to {path}', path=str(output)), 8000)
+        return self.start_job(tr('Exporting transparent portrait…'), operation, done, 'export')
+
     def build_effects_panels(self):
         """Build independent top-level panels, keeping their edit state separate."""
         self.overlay_selection = ''
@@ -102,9 +177,10 @@ class EffectsPanelMixin:
         self.import_sticker_button = self._icon_button(tr('Import PNG / animation pack…'), 'icon-folder-plus.svg', self.import_sticker_dialog)
         actions = QHBoxLayout()
         actions.addWidget(self.add_original_sticker_button, 1)
-        actions.addWidget(self.more_stickers_button)
         actions.addWidget(self.import_sticker_button)
         layout.addLayout(actions)
+        # Reserve a separate row for loading the pack and its longer success label.
+        layout.addWidget(self.more_stickers_button)
         self.overlay_list = AssetGallery('timelineStickers', compact=True)
         self.overlay_list.setAccessibleName(tr('Timeline stickers'))
         self.overlay_list.currentItemChanged.connect(self.load_overlay)
@@ -241,9 +317,9 @@ class EffectsPanelMixin:
             }),
             ('portrait_fx', 'Portrait FX', {
                 'chroma_key_green', 'chroma_key_blue', 'chroma_key:#00b140',
-                'portrait_glow', 'portrait_silhouette',
+                'portrait_glow', 'portrait_silhouette', 'portrait_cutout',
             }),
-            ('transitions', 'Transitions', set()),
+            ('transitions', 'Transition effects', set()),
             ('ae_plugins', 'AE Plugins', set()),
         )
         cat_container = QWidget()
@@ -355,6 +431,9 @@ class EffectsPanelMixin:
         self.fx_clip_amount_slider.previewed.connect(lambda v: self.fx_clip_amount_label.setText(f'{v:.2f}'))
         self.fx_clip_amount_slider.committed.connect(self._on_fx_clip_amount_committed)
         fxe_v.addWidget(self.fx_clip_amount_slider)
+        self.fx_mix_button = self._button(tr('◆ FX mix at playhead…'), self.edit_fx_mix)
+        self.fx_mix_button.setMinimumWidth(0)
+        fxe_v.addWidget(self.fx_mix_button)
         fx_btns = QHBoxLayout(); fx_btns.setContentsMargins(0, 0, 0, 0); fx_btns.setSpacing(4)
         self.fx_clip_split_btn = self._button(tr('Split at playhead'), self.split_selected_effect_clip)
         self.fx_clip_delete_btn = self._button(tr('Delete FX clip'), self.delete_selected_effect_clip)
@@ -396,7 +475,7 @@ class EffectsPanelMixin:
         self.effect_kind.addItem(tr('Negative · invert color'), 'negative')
         self.effect_kind.hide()
         controls.addWidget(self.effect_kind)
-        self.effect_gallery = AssetGallery('effectGallery', min_cell_w=90)
+        self.effect_gallery = AssetGallery('effectGallery', min_cell_w=90, outer_scroll=scroll)
         self.effect_gallery.setAccessibleName(tr('Effect library'))
         self.effect_gallery.addRequested.connect(self.add_clip_effect)
         self._populate_effect_gallery()
@@ -474,6 +553,9 @@ class EffectsPanelMixin:
         self.effect_matte_button.setToolTip(tr('Render the current frame straight-alpha matte (white = keep, black = transparent)'))
         self.effect_matte_button.hide()
         form.addRow(self.effect_matte_button)
+        self.cutout_refine_button = self._button(tr('Refine cutout…'), self._refine_cutout)
+        self.cutout_refine_button.hide()
+        form.addRow(self.cutout_refine_button)
         form.addRow(self.effect_enabled)
         self.effect_apply_button = self._button(tr('Apply effect settings'), self.apply_clip_effect)
         form.addRow(self.effect_apply_button)
@@ -540,7 +622,7 @@ class EffectsPanelMixin:
         names = {
             'blur': 'Gaussian blur', 'vignette': 'Vignette',
             'chroma_key_green': 'Green screen', 'chroma_key_blue': 'Blue screen',
-            'portrait_soften': 'Soften', 'chroma_key': 'Custom key',
+            'portrait_soften': 'Skin smoothing', 'chroma_key': 'Custom key',
             'rgb_split': 'RGB split', 'film_grain': 'Film grain',
             'directional_blur': 'Speed blur',
             'dream_glow': 'Dream glow', 'vhs_retro': 'VHS retro',
@@ -706,6 +788,7 @@ class EffectsPanelMixin:
             grade = copy.deepcopy(clip.grade)
             grade.enabled = True
             grade.lut_path = entry.lut_path
+            grade.lut_before_grade = False
             updates['grade'] = grade
         if not updates:
             return
@@ -744,8 +827,8 @@ class EffectsPanelMixin:
         dlg.resize(540, 400)
         box = QVBoxLayout(dlg)
         info = QLabel(tr(
-            'CutCat runs built-in AE presets, .ccfx.json packs, .cube LUTs and recognized .aex equivalents natively in real time.\n'
-            'Proprietary binary .aex plugins or .aep templates without a native equivalent can render through a local Adobe After Effects aerender.exe.'
+            'CutCat applies local equivalents of supported presets. Native .aex plug-ins require After Effects. '
+            'Render a trusted .aep composition using an installed Adobe renderer with a MOV output module.'
         ))
         info.setWordWrap(True)
         box.addWidget(info)
@@ -786,6 +869,42 @@ class EffectsPanelMixin:
         ae_row.addWidget(aerender_edit, 1)
         ae_row.addWidget(self._button(tr('Choose…'), _pick_aerender))
         form.addRow(tr('Adobe aerender.exe'), ae_row)
+        def render_external():
+            from PySide6.QtWidgets import QInputDialog
+            if self.jobs or self.closing:
+                return
+            exe = Path(aerender_edit.text())
+            if not exe.is_file() or exe.name.lower() not in ('aerender.exe','aerender'):
+                QMessageBox.warning(dlg, tr('Adobe aerender.exe'), tr('Choose your installed Adobe renderer first.'))
+                return
+            aep,_ = QFileDialog.getOpenFileName(dlg, tr('Choose a trusted After Effects project'), '', 'After Effects (*.aep)')
+            if not aep:
+                return
+            comp,ok = QInputDialog.getText(dlg, tr('After Effects'), tr('Composition name'))
+            if not ok or not comp.strip():
+                return
+            dest,_ = QFileDialog.getSaveFileName(dlg,tr('Render composition to a new MOV'),'composition.mov','MOV (*.mov)')
+            if not dest:
+                return
+            if QMessageBox.question(dlg, tr('After Effects'),
+                    tr('Run {program} on {project}? Only continue with a trusted application and project.',
+                       program=str(exe),project=aep),
+                    QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
+                return
+            if self.jobs or self.closing:
+                return
+            editor,session = self.editor,self.editor.session_id
+            def run(cancel,progress):
+                return render_aep_via_aerender(exe, Path(aep), comp, Path(dest), cancel=cancel)
+            def done(path):
+                if self.editor is editor and editor.session_id==session:
+                    from .media import probe
+                    self.start_job(tr('Inspecting media…'),lambda stop, progress: probe(path),
+                        lambda m: self.edit(lambda:self.editor.import_media_batch([m])),
+                        'import', is_current=lambda: self.editor is editor and editor.session_id==session)
+            dlg.accept()
+            self.start_job(tr('Rendering After Effects composition…'),run,done,'external_ae')
+        form.addRow(self._button(tr('Render AEP and add to media…'),render_external))
         box.addLayout(form)
         close_btn = self._button(tr('Close'), dlg.accept, True)
         box.addWidget(close_btn)
@@ -1137,12 +1256,16 @@ class EffectsPanelMixin:
             self.update_playback_controls()
         self._refresh_effect_enabled()
         chroma_hex = parse_chroma_key_color(effect.kind) if effect is not None else None
-        has_shape_controls = effect is not None and effect.kind != 'blur'
-        for widget in (self.effect_radius_label, self.effect_radius,
-                       self.effect_feather_label, self.effect_feather):
+        has_shape_controls = effect is not None and effect.kind not in (
+            'blur', 'negative', 'sepia_tone', 'monochrome', 'saturation_boost',
+            'sharpen', 'portrait_cutout')
+        for widget in (self.effect_radius_label, self.effect_radius):
             widget.setVisible(has_shape_controls)
+        for widget in (self.effect_feather_label, self.effect_feather):
+            widget.setVisible(has_shape_controls and effect.kind != 'mirror_split')
         for widget in (self.effect_color_label, self.effect_color_row, self.effect_matte_button):
             widget.setVisible(chroma_hex is not None)
+        self.cutout_refine_button.setVisible(effect is not None and effect.kind == 'portrait_cutout')
         self.effect_vignette_note.hide()
         self.effect_studio_note.hide()
         if effect:
@@ -1160,6 +1283,8 @@ class EffectsPanelMixin:
             self.video.cancel_color_pick()
         if effect:
             blur = effect.kind == 'blur'
+            self.effect_amount_label.setText(tr('Intensity'))
+            self.effect_studio_note.clear()
             if blur:
                 self.effect_amount_label.setText(tr('Blur radius · sigma'))
             elif effect.kind == 'vignette':
@@ -1330,6 +1455,10 @@ class EffectsPanelMixin:
             return
         self.video.start_color_pick(self._stage_chroma_key_color)
 
+    def _refine_cutout(self):
+        from .ui_matte_refine import open_cutout_editor
+        return open_cutout_editor(self)
+
     def inspect_chroma_matte(self):
         clip = self.effect_clip()
         effect = self.selected_effect()
@@ -1433,17 +1562,21 @@ class EffectsPanelMixin:
         amount = 0.35 if parse_chroma_key_color(kind) is not None else defaults.get(kind, 0.4)
         return ClipEffect(id=uuid4().hex, kind=kind, amount=amount, enabled=True)
 
+    def _new_fx_span(self):
+        """Preserve the existing duration even within the last few frames."""
+        start = max(0, int(self.timeline.playhead))
+        duration = max(1, round(float(self.project.fps) * 3))
+        end = self.project.duration_frames
+        if end:
+            start = min(start, end - 1)
+            duration = min(duration, end - start)
+        return start, duration
+
     def add_effect_to_fx_track(self):
         kind = self.effect_kind.currentData() or 'dream_glow'
         effect = self._default_effect_for_kind(kind)
         label = tr(self._card_label(kind))
-        start = max(0, int(self.timeline.playhead))
-        default_dur = max(15, round(float(self.project.fps) * 3))
-        if self.project.duration_frames > 0:
-            rem = self.project.duration_frames - start
-            duration = max(15, min(default_dur, rem)) if rem >= 15 else default_dur
-        else:
-            duration = default_dur
+        start, duration = self._new_fx_span()
         ec = self.edit(lambda: self.editor.add_effect_clip([effect], start=start, duration=duration, name=label))
         if ec is not None:
             self.select_effect_track_clip(ec.id)
@@ -1459,8 +1592,7 @@ class EffectsPanelMixin:
             self.open_ae_bridge_dialog(highlight_plugin=entry)
             return
         label = entry.name_zh if get_locale() == 'zh-CN' else entry.name
-        start = max(0, int(self.timeline.playhead))
-        duration = max(15, round(float(self.project.fps) * 3))
+        start, duration = self._new_fx_span()
         ec = self.edit(lambda: self.editor.add_effect_clip(fx_list, start=start, duration=duration, name=label, color='#7c6bff'))
         if ec is not None:
             self.select_effect_track_clip(ec.id)
@@ -1512,6 +1644,41 @@ class EffectsPanelMixin:
                 self.fx_clip_amount_label.setText(f'{primary.amount:.2f}')
         finally:
             self._fx_clip_syncing = False
+
+    def edit_fx_mix(self):
+        from PySide6.QtWidgets import QInputDialog
+        from .clip_motion import ClipMotionKeyframe, evaluate_clip_motion
+        entry = self.selected_effect_track_clip()
+        if not entry or not entry.start <= self.timeline.playhead < entry.end:
+            self.statusBar().showMessage(tr('Playhead must be inside the selected clip'), 5000)
+            return
+        if any(fx.kind=='portrait_cutout' for fx in entry.effects):
+            self.statusBar().showMessage(tr('Adjust portrait cutout on the source clip.'),5000)
+            return
+        frame = self.timeline.playhead - entry.start
+        editor, revision = self.editor, self.editor.revision
+        amount = evaluate_clip_motion(entry.mix_keys,frame)[3] if entry.mix_keys else 1.
+        choices = [(tr('Linear'), 'linear'), (tr('Ease in-out · smooth'), 'ease_in_out'),(tr('Hold'), 'hold')]
+        if any(k.frame==frame for k in entry.mix_keys):
+            choices.append((tr('Remove key'), 'remove'))
+        if entry.mix_keys:
+            choices.append((tr('Clear FX mix keys'), 'clear'))
+        title = tr('◆ FX mix at playhead…')
+        label, ok = QInputDialog.getItem(self, title, tr('Outgoing interpolation'), [k for k,v in choices],0,False)
+        if not ok:
+            return
+        option = dict(choices)[label]
+        keys = [k for k in entry.mix_keys if k.frame != frame]
+        if option == 'clear':
+            keys = []
+        elif option != 'remove':
+            value, ok = QInputDialog.getDouble(self,title,tr('FX mix (%)'),amount*100,0,100,1)
+            if not ok:
+                return
+            keys.append(ClipMotionKeyframe(frame,opacity=value/100,interpolation=option))
+            keys.sort(key=lambda k:k.frame)
+        if self.editor is editor and self.editor.revision == revision and self.selected_effect_track_clip() is entry:
+            self.edit(lambda:self.editor.update_effect_clip(entry.id,mix_keys=keys))
 
     def _on_fx_clip_enabled_toggled(self, checked: bool):
         if self._fx_clip_syncing:

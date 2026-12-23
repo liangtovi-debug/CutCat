@@ -5,9 +5,10 @@ import pytest
 pytest.importorskip('PySide6')
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMessageBox
 from lumen import asr, asr_builtin, movie_plan_api, movie_plan_local
 from lumen.api_settings import validated_session
-from lumen.i18n_widgets import QDialog, QPlainTextEdit, QPushButton
+from lumen.i18n_widgets import QComboBox, QDialog, QPlainTextEdit, QPushButton
 from lumen.movie_model_plan import build_model_movie
 from test_ui import app, window, pump_until
 from test_quick_movie_ui import opened, video, install_media, launch_sentence
@@ -137,7 +138,7 @@ def test_model_output_validation_does_not_edit_or_accept_untrusted_output(respon
 
 
 @pytest.mark.parametrize('automatic', (True,False))
-def test_windows_real_whisper_and_packaged_local_planner(app, window, opened, tmp_path, automatic):
+def test_windows_real_whisper_and_packaged_local_planner(app, window, opened, tmp_path, automatic, monkeypatch):
     import os
     if os.environ.get('CUT_CAT_TEST_BUNDLED_MOVIE_MODEL') != '1':
         pytest.skip('Run explicitly with the verified bundled local model')
@@ -146,16 +147,49 @@ def test_windows_real_whisper_and_packaged_local_planner(app, window, opened, tm
     wave = Path(os.environ['CUT_CAT_NATIVE_SPEECH_FIXTURE'])
     assert wave.is_file()
     w = window
+    notices = []
+    monkeypatch.setattr(QMessageBox, 'information', lambda *args: notices.append(args[2]))
     source = video(tmp_path/'speech-video.mp4', 'purple', wave)
     install_media(w, [source])
     w.show()
     w.movie_engine_choice.setCurrentIndex(w.movie_engine_choice.findData('local'))
     before = w.project.to_dict()
     if automatic:
-        QTest.mouseClick(w.quick_movie_button, Qt.MouseButton.LeftButton)
+        # The local one-click action now requires an editable request review.
+        # Keep Qt callback assertions in pytest's own frame, outside exec().
+        reviewed = []
+        def confirm():
+            prompt = app.activeModalWidget()
+            if not prompt or prompt.objectName() != 'sentenceMovieDialog':
+                return
+            request = prompt.findChild(QPlainTextEdit, 'sentenceMovieRequest')
+            engine = prompt.findChild(QComboBox, 'movieEngineChoice')
+            submit = prompt.findChild(QPushButton, 'submitSentenceMovie')
+            if not request or not engine or not submit or engine.currentData() != 'local':
+                prompt.reject()
+                return
+            reviewed.append((bool(request.toPlainText().strip()), w.project.to_dict(),
+                             bool(w.jobs), bool(opened())))
+            QTest.mouseClick(submit, Qt.MouseButton.LeftButton)
+
+        watchdog = QTimer(w)
+        watchdog.setSingleShot(True)
+        def close_stalled_review():
+            dialog = app.activeModalWidget()
+            if dialog and dialog.objectName() == 'sentenceMovieDialog':
+                dialog.reject()
+        watchdog.timeout.connect(close_stalled_review)
+        watchdog.start(5000)
+        QTimer.singleShot(25, w, confirm)
+        try:
+            QTest.mouseClick(w.quick_movie_button, Qt.MouseButton.LeftButton)
+        finally:
+            watchdog.stop()
+        assert reviewed == [(True, before, False, False)]
     else:
         launch_sentence(w, app, '挑这一段口播高光，剪成30秒横屏，加字幕')
-    pump_until(app, lambda: opened() or w.test_warnings, timeout=165)
+    pump_until(app, lambda: opened() or w.test_warnings or notices, timeout=165)
+    assert not notices, notices
     assert not w.test_warnings, w.test_warnings
     result, = opened()
     assert result.project.clips and 0 < result.project.duration_frames <= 30*result.project.fps

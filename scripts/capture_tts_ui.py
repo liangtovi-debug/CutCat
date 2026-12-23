@@ -30,7 +30,7 @@ w.tts_model.setText(str(root.parent/'lumen-tts-test-cache/kokoro-multi-lang-v1_0
 w.tts_voice.setValue(45); w.tts_track.setCurrentIndex(1)
 assert w.tts_voice_name.text() == 'zf_xiaobei'
 w.select_caption('caption-zh'); app.processEvents()
-scroll = w.side_tabs.widget(1)
+scroll = w.captions_panel
 scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
 w.tts_status.setText('Saved and inserted full Chinese voice: artifacts/tts-validation/zh.wav (6.682833 seconds, 201 frames)')
 w.seek_frame(220); w.player.play()
@@ -39,8 +39,13 @@ while time.monotonic() < deadline: app.processEvents(); time.sleep(.02)
 w.player.pause(); w.scopes.set_image(w.video.image); app.processEvents()
 assert w.grab().save(str(root/'artifacts/tts-editor-controls.png'))
 speech = next(c for c in w.project.clips if next(m for m in w.project.media if m.id == c.media_id).speech_provenance and next(m for m in w.project.media if m.id == c.media_id).speech_provenance.source_caption_id == 'caption-zh')
-w.select_clip(speech.id); w.inspector_tabs.setCurrentIndex(2); app.processEvents()
+w.select_clip(speech.id)
+w.side_tabs.setCurrentWidget(w.audio_panel)
+app.processEvents()
+w.audio_panel.ensureWidgetVisible(w.speech_info_button)
+app.processEvents()
 assert w.speech_info_button.isEnabled()
+assert not w.speech_info_button.visibleRegion().isEmpty()
 assert w.grab().save(str(root/'artifacts/tts-editor-audio.png'))
 def capture_dialog():
     dialog = QApplication.activeModalWidget()

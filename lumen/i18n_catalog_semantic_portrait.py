@@ -1,0 +1,36 @@
+"""Optional segmentation runtime and appearance controls."""
+ZH_CN = {
+    'AI regions and tint': 'AI 分区与变色',
+    'Import face parser': '导入五官分割模型',
+    'Eyes, lips and teeth': '眼眉、唇部和牙齿分区',
+    'Refine eye, brow, lip and teeth masks with EasyPortrait.': '使用本地 EasyPortrait 划分眼睛、眉毛、嘴唇和牙齿，限定对应美颜范围。',
+    'Import six-class model': '导入六类人像模型',
+    'Choose LiteRT Python…': '选择 LiteRT 环境…',
+    'Protect skin edits': '开启六类分区与肤色保护',
+    'Keep retouching away from clothing and background. Tint affects all matching regions in the frame.':
+        '保护服装和背景，避免皮肤修饰溢出。变色作用于画面内所有同类区域。',
+    'Tint region': '变色区域',
+    'Hair': '头发',
+    'Body skin': '身体皮肤',
+    'Face skin': '面部皮肤',
+    'Clothing': '服装',
+    'Accessories': '配饰',
+    'Background': '背景',
+    'Tint strength · ': '变色强度 · ',
+    'Tint strength': '变色强度',
+    'Choose tint…': '选择颜色…',
+    'Tint · {hex}': '变色 · {hex}',
+    'Select Python in the local ai-edge-litert environment': '选择本地 ai-edge-litert 虚拟环境中的 Python 解释器',
+    'Local processing': '本地推理',
+    'Start the selected Python and installed packages for this session? Only choose a trusted environment. It receives 256 × 256 preview and render frames locally.':
+        '本次使用中启动所选 Python 与环境中的软件包？请只选择可信环境。程序将在本机接收 256 × 256 的预览与渲染画面。',
+    'LiteRT startup failed. Check the virtual environment and model version.': 'LiteRT 未能启动，请检查虚拟环境和模型版本。',
+    'Six-class model ready for this session.': '六类人像分区已就绪。',
+    'Import the selfie model, then choose a local LiteRT Python for each session. Face parsing works independently.':
+        '先导入六类人像模型，每次启动后需选择本机 LiteRT 环境。五官分割可独立使用。',
+    'LiteRT did not return a valid portrait mask.': 'LiteRT 没有返回有效的人像遮罩。',
+    'Choose an isolated LiteRT runtime in Beauty for this session.': '请先在美颜面板选择本机独立的 LiteRT 运行环境。',
+    'Choose the Python interpreter of a trusted local LiteRT virtual environment.': '请选择可信的本机 LiteRT 虚拟环境中的 Python 解释器。',
+    'Invalid face parsing output.': '五官分割模型输出无效。',
+    'Invalid portrait segmentation settings.': '人像分区设置无效。',
+}

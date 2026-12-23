@@ -32,6 +32,20 @@ def verified(tmp_path):
     return inspect_model_files('subtitle-assistant', {'runtime': binary, 'model': model}), binary, model
 
 
+@pytest.mark.parametrize('request_text, expected', [
+    ('挑这一段口播高光，剪成30秒横屏，加字幕', 'speech'),
+    ('只按访谈对白挑选最有用的回答。', 'speech'),
+    ('Pick spoken highlights with captions.', 'speech'),
+    ('按画面剪辑口播片段', 'visual'),
+    ('No speech', 'unsupported'),
+    ('不要口播', 'unsupported'),
+    ('把对白翻译为英语再配音', None),
+    ('就那个。', None),
+])
+def test_local_intent_is_conservative(request_text, expected):
+    assert local.local_intent_hint(request_text) == expected
+
+
 def test_local_launcher_uses_bounded_process_and_private_temporary_prompt(verified, monkeypatch):
     record, binary, model = verified
     actual_process = local.runner._run

@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
+import unicodedata
 
 from .file_identity import is_plain_file
 from .local_ai import LocalModelRecord, ModelFile, inference_slot, check_cancel
@@ -39,6 +41,40 @@ ws ::= [ \t\n\r]*
 
 class LocalMoviePlanError(ValueError):
     """A recoverable local model setup, inference or output error."""
+
+
+# The small local planner can misclassify spoken highlights as a montage.
+# Directly plan only requests fully accounted for by the speech vocabulary.
+_VISUAL_OR_MUSIC = re.compile(
+    r'画面|畫面|镜头|鏡頭|场景|場景|构图|構圖|动作|動作|表情|眼神|美颜|美顏|美体|美體|'
+    r'视觉|視覺|运镜|運鏡|空镜|空鏡|景别|人像|人脸|人臉|跟踪|追踪|画质|畫質|'
+    r'磨皮|瘦脸|瘦臉|美白|滤镜|濾鏡|调色|調色|转场|轉場|特效|抠像|摳像|'
+    r'贴纸|貼紙|漫剪|混剪|蒙太奇|卡点|卡點|音乐|音樂|音效|配乐|配樂|'
+    r'\b(?:visual\w*|montage|shots?|frames?|scenes?|camera|gestures?|facial|expressions?|images?|'
+    r'beaut\w*|retouch\w*|filter\w*|effects?|music|soundtrack|bgm|beats?|transitions?)\b')
+_SPEECH_SUBJECT = re.compile(
+    r'口播|对白|對白|台词|台詞|访谈|訪談|采访|採訪|'
+    r'\b(?:spoken|speech|dialogue|dialog|interview|transcript)\b')
+_SPEECH_OPTIONS = re.compile(
+    r'请|帮我|只按|根据|已有|挑选|挑|选出|这|這|段|一|最|精彩|有用|的|回答|'
+    r'高光|片段|剪辑|剪成|剪|做成|制作|秒钟|秒|分钟|分|横屏|横版|竖屏|竖版|'
+    r'带上|添加|加|不要字幕|不加字幕|字幕|视频|短片|草稿|保留|原比例|'
+    r'\b(?:please|choose|pick|select|the|best|highlights?|from|a|make|draft|short|video|'
+    r'of|up|to|seconds?|minutes?|with|without|captions?|subtitles?|portrait|landscape)\b|'
+    r'[\d\s.,!?、。]+')
+
+
+def local_intent_hint(request):
+    """Constrain the offline text model without changing provider requests."""
+    text = unicodedata.normalize('NFKC', request).casefold()
+    if _VISUAL_OR_MUSIC.search(text):
+        return 'visual'
+    if re.search(r'(?:不要|去掉|删掉|不用|不含|无|無)\s*(?:口播|对白|對白|台词|台詞)|'
+                 r'\b(?:without|no|remove)\s+(?:speech|spoken|dialogue)\b', text):
+        return 'unsupported'
+    if _SPEECH_SUBJECT.search(text) and not _SPEECH_OPTIONS.sub('', _SPEECH_SUBJECT.sub(' ', text)):
+        return 'speech'
+    return None
 
 
 _ROUTE_GRAMMAR = r"""root ::= ws "{" ws "\"route\"" ws ":" ws route ws "}" ws

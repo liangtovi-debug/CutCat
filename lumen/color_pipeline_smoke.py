@@ -194,8 +194,15 @@ def _apple_log_checks(engine, root):
                             (height, width, 3)).copy()
     source = root / 'original-experimental-apple-log-rgb16.mkv'
     digest = _rgb16_source(source, np.repeat(image[None], count, axis=0), apple_log=True)
-    ordinary = probe(source)
-    _require(ordinary.input_encoding == 'rec709', 'Apple Log was silently autodetected')
+    # RGB16 with BT.2020 primaries and no transfer tag is ambiguous. The
+    # normal importer must neither guess Log nor silently treat it as SDR.
+    try:
+        probe(source)
+    except MediaError as error:
+        _require('BT.2020 RGB16 has no transfer tag' in str(error),
+                 'Ambiguous RGB16 was rejected for an unexpected reason')
+    else:
+        raise RuntimeError('Ambiguous Apple Log RGB16 was silently interpreted')
     media = probe(source, input_encoding='apple_log_bt2020')
     project = Project(width=width, height=height, fps_num=24, media=[media], clips=[
         Clip('explicit-log', media.id, 0, 0, 0, count, grade=Grade(input_encoding='apple_log_bt2020'))])
@@ -228,6 +235,7 @@ def _apple_log_checks(engine, root):
     return {'input_encoding': 'apple_log_bt2020', 'synthetic_rgb16_only': True,
         'camera_footage_validated': False, 'apple_log_2_supported': False,
         'apple_lut_or_resolve_matching_claimed': False, 'explicit_import_required': True,
+        'ambiguous_rgb16_rejected': True,
         'independent_neutral_oracle_max_code_error': error, 'normalization_survives_grade_bypass': True,
         'metadata': metadata, 'source_sha256': digest, 'source_unchanged': True,
         'rendered_file': output.name}

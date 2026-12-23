@@ -324,7 +324,7 @@ class ColorWheel(QWidget):
             self.resize(210, 210)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.setCursor(Qt.CursorShape.CrossCursor)
-        self.setToolTip(tr('Drag RGB color bias (hold Shift for 0.2× precision fine-tune); scroll for luminance; double-click to reset.'))
+        self.setToolTip(tr('Drag color bias. Hold Shift for fine control. Use the master ring for luminance. Double-click to reset.'))
         size = 240
         half = (size - 1) / 2.0
         rad_max = half - 1.5
@@ -456,21 +456,7 @@ class ColorWheel(QWidget):
                 self.committed.emit(self.values[:])
 
     def wheelEvent(self, event):
-        if not self.isEnabled():
-            return
-        delta_y = event.angleDelta().y()
-        if not delta_y:
-            return
-        fine = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-        step = (0.004 if fine else 0.018) * (1 if delta_y > 0 else -1)
-        before = self.values[:]
-        updated = [max(self.low, min(self.high, round(v + step, 4))) for v in self.values]
-        if updated != before:
-            self.values = updated
-            self.previewed.emit(updated[:])
-            self.update()
-            self.committed.emit(updated[:])
-        event.accept()
+        event.ignore()
 
     def mouseDoubleClickEvent(self, event):
         if self.isEnabled() and event.button() == Qt.MouseButton.LeftButton:
@@ -645,7 +631,10 @@ class CurveEditor(QWidget):
 
     def display_y_bounds(self):
         """Keep the useful 0–1 tonal range large while retaining creative headroom."""
-        values = [float(point[1]) for point in self.points]
+        # Freeze the view during a gesture. Recomputing the range from the
+        # moving point would move that point again on mouse release.
+        points = self.before if self.dragging else self.points
+        values = [float(point[1]) for point in points]
         lo = min(-0.25, min(values, default=0.0) - 0.08)
         hi = max(1.25, max(values, default=1.0) + 0.08)
         return max(-1.0, lo), min(2.0, hi)
@@ -734,7 +723,7 @@ class CurveEditor(QWidget):
             p.drawText(badge, Qt.AlignmentFlag.AlignCenter, f'In {px:.2f} · Out {py:.2f}')
 
         p.setPen(QColor('#8f8ca6'))
-        p.drawText(30, self.height() - 5, tr('Input 0 → 1  ·  tonal output 0 → 1 enlarged · range −1 → 2'))
+        p.drawText(30, self.height() - 5, tr('Input 0–1 · Output {lo:g}–{hi:g}', lo=lo, hi=hi))
 
     def add_point(self, x, y):
         if len(self.points) >= 32 or not 0 < x < 1 or any(abs(x - p[0]) < 1e-5 for p in self.points):

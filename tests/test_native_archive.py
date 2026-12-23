@@ -29,6 +29,16 @@ def test_mac_archive_keeps_executable_and_symlink(tmp_path):
         assert archive.getmember("LumenEdit-Draft.app/Contents/runtime-link").issym()
 
 
+def test_windows_archive_rejects_private_decoder_qa(tmp_path):
+    source = tmp_path / "LumenEdit-Draft"
+    (source / "_internal").mkdir(parents=True)
+    (source / "LumenEdit-Draft.exe").write_bytes(b"fixture")
+    (source / "_internal" / "PYAV-QA-ONLY.txt").write_bytes(b"test fixture")
+    with pytest.raises(ValueError, match="PyAV QA"):
+        module.archive_native(tmp_path, "win32")
+    assert not (tmp_path / "LumenEdit-Draft-Windows.zip").exists()
+
+
 def test_windows_archive_roundtrip(tmp_path):
     source = tmp_path / "LumenEdit-Draft"
     source.mkdir()

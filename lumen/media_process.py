@@ -1,7 +1,7 @@
 """Launch media helpers without creating console windows for a Windows GUI.
 
 Only callers in our media pipeline opt in. No global subprocess patch, shell,
-or modification of DLL search state, process groups, or pipe ownership.
+or modification of DLL search state or pipe ownership.
 """
 import subprocess as _stdlib
 import sys
@@ -46,31 +46,99 @@ def run(*args, **kwargs):
     return _stdlib.run(*args, **options)
 
 
+if sys.platform == 'win32':
+    import ctypes
+    from ctypes import wintypes
+
+    class _JobAccounting(ctypes.Structure):
+        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        _fields_ = [('times', ctypes.c_int64 * 4),
+                    ('page_faults', wintypes.DWORD), ('total', wintypes.DWORD),
+                    ('active', wintypes.DWORD), ('terminated', wintypes.DWORD)]
+
+    _kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    _kernel.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    _kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _kernel.QueryInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID)
+    _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+
+class EncoderJob:
+    """Own just this encode, including any FFmpeg spawned by a Windows shim."""
+
+    def __enter__(self):
+        self.process = None
+        self.assigned = False
+        self.handle = _kernel.CreateJobObjectW(None, None) if sys.platform == 'win32' else None
+        return self
+
+    def watch(self, process):
+        self.process = process
+        # PID snapshots can miss a child starting while the launcher is killed.
+        # Use the new launcher's own handle and a private, unnamed job instead.
+        handle = getattr(process, '_handle', None)
+        if self.handle and handle and isinstance(process, _REAL_POPEN):
+            self.assigned = _kernel.AssignProcessToJobObject(self.handle, int(handle))
+        return process
+
+    def _active(self):
+        info = _JobAccounting()
+        if _kernel.QueryInformationJobObject(
+                self.handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+            return info.active
+        return None
+
+    def __exit__(self, *exc):
+        try:
+            if self.process is None:
+                return
+            if self.assigned and (self.process.poll() is None or self._active()):
+                if _kernel.TerminateJobObject(self.handle, 1):
+                    self.process.wait()
+                    # Termination is asynchronous for descendants. Do not let
+                    # the caller unlink their staging files while still active.
+                    while self._active():
+                        time.sleep(.01)
+                    return
+            # Non-Windows, embedded launchers or nested job restrictions.
+            if self.process.poll() is None:
+                terminate_process_tree(self.process, timeout=3)
+        finally:
+            if self.handle:
+                _kernel.CloseHandle(self.handle)
+
+
 def terminate_process_tree(process, *, timeout=3):
-    """Terminate a media helper and any Windows shim child processes without console flashes."""
+    """Stop an owned media helper and reap it before callers remove its files."""
     if process is None or process.poll() is not None:
         return
-    if sys.platform == 'win32':
+    if sys.platform == 'win32' and getattr(process, 'pid', None) is not None:
         try:
             run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
                 stdout=_stdlib.DEVNULL, stderr=_stdlib.DEVNULL, timeout=5)
-        except Exception:
+        except (OSError, _stdlib.SubprocessError):
             pass
+    if process.poll() is not None:
+        process.wait()
+        return
+    try:
+        process.terminate()
+        process.wait(timeout=timeout)
+        return
+    except (OSError, _stdlib.TimeoutExpired):
+        pass
+    # The timeout is the graceful-stop budget. After a forced kill, a second
+    # timed wait can expire before Windows releases the progress file. Always
+    # collect the exit status before returning ownership to the caller.
     if process.poll() is None:
         try:
-            process.terminate()
-            process.wait(timeout=timeout)
-        except Exception:
-            try:
-                process.kill()
-                process.wait(timeout=timeout)
-            except Exception:
-                pass
-    else:
-        try:
-            process.wait(timeout=timeout)
-        except Exception:
+            process.kill()
+        except ProcessLookupError:
             pass
+    process.wait()
 
 
 def run_cancellable(args, *, check_cancel, timeout, capture_output=False, check=False, **options):

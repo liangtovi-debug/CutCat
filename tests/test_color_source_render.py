@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from lumen import color
-from lumen.color_media import read_source_color
+from lumen.color_media import read_source_color, source_rgb_filters
+from lumen.color_source import source_color_from_stream
 from lumen.media import MediaError, ffmpeg_available, ffmpeg_binary, ffprobe_binary, probe
 from lumen.model import Clip, Grade, Project
 from lumen.render import RenderEngine, RenderError
@@ -31,11 +32,11 @@ def rgb_source(tmp_path, rgb, transfer='unknown', range_tag='pc'):
     return probe(path)
 
 
-def decoded(path):
+def decoded(path, width=WIDTH, height=HEIGHT):
     result = subprocess.run([ffmpeg_binary(), '-v', 'error', '-i', str(path), '-frames:v', '1',
                              '-pix_fmt', 'rgb48le', '-f', 'rawvideo', 'pipe:1'],
                             capture_output=True, check=True)
-    return np.frombuffer(result.stdout, '<u2').reshape(HEIGHT, WIDTH, 3).astype(np.float32) / 65535
+    return np.frombuffer(result.stdout, '<u2').reshape(height, width, 3).astype(np.float32) / 65535
 
 
 def project(media, encoding='rec709', enabled=True):
@@ -122,6 +123,72 @@ def test_actual_limited_rgb_is_rejected_instead_of_silently_compressed(tmp_path)
         rgb_source(tmp_path, rgb, 'linear', 'tv')
     with pytest.raises(RenderError, match='Limited-range RGB input is unsupported'):
         read_source_color(tmp_path / 'rgb-linear-tv.mkv', 30, RenderError)
+
+
+@pytest.mark.parametrize('changes', [
+    {'color_space': 'unknown'}, {'color_space': 'bt709'}, {'color_transfer': 'unknown'},
+    {'color_primaries': 'unknown'}, {'color_primaries': 'bt2020'}, {'color_transfer': 'linear'},
+    {'color_transfer': 'iec61966-2-1'}, {'color_transfer': 'smpte2084'},
+    {'pix_fmt': 'gbrp10le'}, {'pix_fmt': 'gbrap16le'}, {'pix_fmt': 'rgb24'},
+    {'side_data_list': [{'side_data_type': 'Mastering display metadata'}]},
+])
+def test_unverified_limited_rgb_layouts_and_tags_are_rejected(changes):
+    stream = dict(pix_fmt='gbrp16le', color_space='gbr', color_range='tv',
+                  color_primaries='bt709', color_transfer='bt709')
+    with pytest.raises(ValueError, match='Limited-range RGB input is unsupported'):
+        source_color_from_stream(stream | changes)
+
+
+def test_limited_rec709_rgb16_all_codes_reach_the_correct_channel(tmp_path):
+    codes = np.arange(65536, dtype='<u2')
+    rgb = np.stack((codes, 65535 - codes, np.roll(codes, 317)), axis=1).reshape(256, 256, 3)
+    planar = np.moveaxis(rgb[..., [1, 2, 0]], -1, 0).astype('<u2')
+    path = tmp_path / 'ramp.mkv'
+    tags = ['-colorspace', 'rgb', '-color_range', 'tv', '-color_primaries', 'bt709',
+            '-color_trc', 'bt709']
+    subprocess.run([ffmpeg_binary(), '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'gbrp16le',
+                    '-s', '256x256', '-r', '30', *tags, '-i', 'pipe:0', '-frames:v', '1',
+                    '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'gbrp16le', *tags, str(path)],
+                   input=planar.tobytes(), capture_output=True, check=True, timeout=30)
+    info = read_source_color(path, 30, RenderError)
+    assert (info.pixel_format, info.color_space, info.range) == ('gbrp16le', 'gbr', 'limited')
+    vf = ','.join(source_rgb_filters(path, 30, RenderError, info))
+    raw = subprocess.run([ffmpeg_binary(), '-v', 'error', '-i', str(path), '-vf', vf,
+                          '-frames:v', '1', '-pix_fmt', 'rgb48le', '-f', 'rawvideo', 'pipe:1'],
+                         capture_output=True, check=True, timeout=30).stdout
+    actual = np.frombuffer(raw, '<u2').reshape(rgb.shape)
+    expected = np.clip(np.rint((rgb.astype(np.float64) - 4096) * 65535 / 56064), 0, 65535)
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1)
+    assert actual[16, 0, 0] == 0 and actual[235, 0, 0] == 65535
+
+
+def test_limited_rec709_rgb16_expands_before_scale_scrub_preview_and_export(tmp_path):
+    from lumen import source_playback
+    patches = np.array([[4096]*3, [60160]*3, [4096, 32768, 60160], [50000, 10000, 28000]],
+                       dtype=np.uint16)
+    rgb = np.broadcast_to(np.repeat(patches, WIDTH//4, axis=0), (HEIGHT, WIDTH, 3))
+    source = rgb_source(tmp_path, rgb, 'bt709', 'tv')
+    assert (source.color_space, source.color_range) == ('gbr', 'tv')
+    p = project(source)
+    p.width, p.height = WIDTH*2, HEIGHT*2
+    expected = (patches.astype(np.float64) - 4096) / 56064
+    centers = np.arange(4) * (p.width//4) + p.width//8
+    assert source_playback.quick_bounds(p, 0) == (0, 0)
+    assert source_playback.needs_composite_still(p, 0)
+    engine = RenderEngine(timeout=30)
+    try:
+        stage = engine._graded_segment(source, p.clips[0], p, None)
+        values = decoded(stage, p.width, p.height)[p.height//2, centers]
+        np.testing.assert_allclose(values, expected, rtol=0, atol=3/65535)
+        for capture in (source_playback.capture_scrub_frame, source_playback.capture_crisp_still_frame):
+            w, h, data = capture(p, 0)
+            values = np.frombuffer(data, np.uint8).reshape(h, w, 3)[h//2, centers] / 255
+            np.testing.assert_allclose(values, expected, rtol=0, atol=.018)
+        for delivered in (engine.preview(p), engine.render(p, tmp_path / 'expanded.mp4')):
+            values = decoded(delivered, p.width, p.height)[p.height//2, centers]
+            np.testing.assert_allclose(values, expected, rtol=0, atol=.025)
+    finally:
+        engine.close()
 
 
 def test_input_and_source_metadata_participate_in_cache_keys(tmp_path, monkeypatch):

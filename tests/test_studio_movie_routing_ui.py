@@ -128,7 +128,14 @@ def test_one_click_api_decline_does_not_contact_model(app, make_editor, monkeypa
     assert not calls and not w.jobs
 
 
-def test_one_click_local_visual_does_not_fall_back_to_speech(app, make_editor, monkeypatch, tmp_path):
+@pytest.mark.parametrize('request_text, prediction', [
+    (MOOD, 'visual'),
+    ('从对白里挑口播高光，再美颜磨皮。', 'speech'),
+    ('按镜头里的人物表情剪辑访谈片段，加字幕。', 'speech'),
+    ('Pick spoken highlights and apply a beauty filter to every shot.', 'speech'),
+])
+def test_one_click_local_visual_does_not_fall_back_to_speech(
+        app, make_editor, monkeypatch, tmp_path, request_text, prediction):
     w = make_editor()
     setup(w, tmp_path)
     choose_mode(w, 'local')
@@ -137,15 +144,46 @@ def test_one_click_local_visual_does_not_fall_back_to_speech(app, make_editor, m
     invokes, notices, speech = [], [], []
     def fake_local(model, prompt, *, cancel, routing):
         invokes.append((model, json.loads(prompt.rsplit('\n', 1)[1])['editing_request'], routing))
-        return '{"route":"visual"}'
+        return json.dumps({'route': prediction})
     monkeypatch.setattr(movie_plan_local, 'generate_local_movie_plan', fake_local)
     monkeypatch.setattr(w, '_begin_model_movie', lambda *a, **k: speech.append(a))
     monkeypatch.setattr(QMessageBox, 'information', lambda *a: notices.append(a[2]))
-    shown = launch(w, 'quick_movie_button', MOOD)
+    shown = launch(w, 'quick_movie_button', request_text)
     assert [row[0] for row in shown] == ['request']
     wait_until(app, lambda: bool(notices) and not w.jobs)
-    assert invokes == [(record, MOOD, True)]
+    assert invokes == [(record, request_text, True)]
     assert 'image-capable API model' in notices[0] and not speech
+
+
+def test_local_default_tracks_mode_without_overwriting_user_edits(
+        app, make_editor, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QComboBox
+    from lumen.i18n import tr
+    from lumen.ui_quick_movie import LOCAL_ONE_CLICK_DEFAULT, ONE_CLICK_DEFAULT
+    w = make_editor()
+    setup(w, tmp_path)
+    choose_mode(w, 'local')
+    before = w.project.to_dict()
+    shown = []
+    def review():
+        dialog = app.activeModalWidget()
+        if dialog is None:
+            return
+        try:
+            field = dialog.findChild(QPlainTextEdit, 'sentenceMovieRequest')
+            mode = dialog.findChild(QComboBox, 'movieEngineChoice')
+            shown.append(field.toPlainText())
+            mode.setCurrentIndex(mode.findData('api'))
+            shown.append(field.toPlainText())
+            field.setPlainText(SPEECH)
+            mode.setCurrentIndex(mode.findData('local'))
+            shown.append(field.toPlainText())
+        finally:
+            dialog.reject()
+    QTimer.singleShot(0, w, review)
+    w.quick_movie_button.click()
+    assert shown == [tr(LOCAL_ONE_CLICK_DEFAULT), tr(ONE_CLICK_DEFAULT), SPEECH]
+    assert not w.jobs and w.project.to_dict() == before
 
 
 def test_one_click_quick_assembly_still_opens_draft_without_prompt(make_editor, monkeypatch):

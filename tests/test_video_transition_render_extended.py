@@ -240,7 +240,7 @@ def test_sticker_and_caption_stay_above_transition(tmp_path, high):
 
 
 @pytest.mark.parametrize('high', [False, True])
-@pytest.mark.parametrize('effect', ['blur', 'vignette'])
+@pytest.mark.parametrize('effect', ['ghost_trail', 'chroma_key_blue', 'portrait_cutout'])
 def test_active_endpoint_effect_is_explicitly_rejected_without_mutation(tmp_path, high, effect):
     from dataclasses import asdict
     project, _ = with_transition(tmp_path)
@@ -252,6 +252,56 @@ def test_active_endpoint_effect_is_explicitly_rejected_without_mutation(tmp_path
             prepare_video_transitions(engine, project, high)
         assert asdict(project) == before
         assert not list(Path(engine._cache_dir.name).rglob('*.mkv'))
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize('high', [False, True])
+@pytest.mark.parametrize('kind', ['blur', 'vignette'])
+def test_retimed_spatial_effects_are_applied_to_both_numbered_handles(tmp_path, high, kind):
+    """Exact rational samples, repeated slow frames, real source effects and odd handles."""
+    from copy import deepcopy
+    from lumen.timing import ClipTimeMap
+    project, frames = with_transition(tmp_path)
+    # 10 output frames ending on a partial source interval on each side.
+    # Keep 3/2 source phase anchored at 5/2. Do not round backward from 17.
+    project.clips = [
+        replace(project.clips[0], time_map=ClipTimeMap(Fraction(5, 2), 17, Fraction(3, 2))),
+        replace(project.clips[1], time_map=ClipTimeMap(8, Fraction(29, 2), Fraction(2, 3))),
+    ]
+    for index, clip in enumerate(project.clips):
+        clip.effects = [ClipEffect('fx', kind, (.5, .75)[index])]
+    project.validate()
+    before = deepcopy(project)
+    engine = RenderEngine()
+    try:
+        windows, _ = prepare_video_transitions(engine, project, high)
+        pixels = decode_rgb(windows[0].path, 64, 32)
+        assert pixels.shape == (5, 32, 64, 3)
+        assert project == before
+        sides = []
+        for i, indices in enumerate(([14, 16, 17, 19, 20], [6, 7, 8, 8, 9])):
+            src = frames[i][indices]
+            amount = (.5, .75)[i]
+            if high and kind == 'vignette':
+                y, x = np.mgrid[:32, :64]
+                dist = np.hypot(x - 32, y - 16) / np.hypot(32, 16)
+                result = np.floor(src * np.cos(amount * np.pi / 2 * dist)[..., None] ** 4)
+            else:
+                if kind == 'blur':
+                    graph = f'format={"gbrp16le" if high else "gbrp"},gblur=sigma={amount}:steps=3'
+                else:
+                    graph = f'format=gbrp,format=rgb24,vignette=angle={amount*np.pi/2:.12g}:mode=forward:eval=init:dither=0,format=gbrp'
+                raw = command(['-cpuflags', '0', '-filter_threads', '1', '-f', 'rawvideo',
+                               '-pix_fmt', 'gbrp16le', '-s', '64x32', '-i', 'pipe:0',
+                               '-vf', graph + ',format=gbrp16le', '-pix_fmt', 'rgb48le',
+                               '-f', 'rawvideo', 'pipe:1'],
+                              np.moveaxis(src[..., [1, 2, 0]], -1, 1).astype('<u2').tobytes())
+                result = np.frombuffer(raw, '<u2').reshape(src.shape)
+            assert np.max(np.abs(result.astype(float) - src)) > 20
+            sides.append(result)
+        weight = np.arange(5)[:, None, None, None] / 4
+        np.testing.assert_allclose(pixels, sides[0]*(1-weight) + sides[1]*weight, atol=1.01, rtol=0)
     finally:
         engine.close()
 

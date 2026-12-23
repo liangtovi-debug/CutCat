@@ -172,3 +172,17 @@ def test_known_dynamic_display_labels_are_translated_without_touching_ids():
                                   if isinstance(value, ast.Constant) and isinstance(value.value, str))
     missing = sorted(label for label in labels if label not in catalog)
     assert not missing, f'Missing known dynamic UI labels: {missing!r}'
+
+
+def test_color_tools_keep_general_labels_outside_portrait_and_mask_contexts():
+    catalog = _catalog()
+    expected = {
+        'Soften': '柔化', 'Skin smoothing': '人像磨皮',
+        'Linear': '线性', 'Linear wipe': '线性分割',
+        'Add': '添加', 'Additive': '线性减淡',
+        'None': '无', 'No mask': '无蒙版',
+        'Format': '格式', 'Canvas and frame rate': '画布与帧率',
+        'Denoise': '降噪', 'Portrait denoise': '人像降噪',
+        'Transitions': '转场', 'Transition effects': '转场特效',
+    }
+    assert {key: catalog[key] for key in expected} == expected

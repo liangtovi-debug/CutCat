@@ -198,6 +198,10 @@ def test_real_sdk_entire_lifecycle_with_ambient_keys_and_network_forbidden():
             'OTEL_SDK_DISABLED': 'false',
             'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://127.0.0.1:1',
         }})
+        from pathlib import Path
+        sys.path.insert(0, str(Path.cwd() / 'tests'))
+        from sdk_loop_sockets import reserve_wakeups
+        reserve_wakeups(setattr, atexit.register)
         attempted = []
         def forbid(*args, **kwargs):
             attempted.append('network/client/exporter')
@@ -248,9 +252,11 @@ def test_real_sdk_entire_lifecycle_with_ambient_keys_and_network_forbidden():
 
 
 @pytest.fixture
-def offline_sdk(monkeypatch):
+def offline_sdk(monkeypatch, request):
     if not adapter.sdk_available():
         pytest.skip('optional Agents SDK not installed')
+    from sdk_loop_sockets import reserve_wakeups
+    reserve_wakeups(monkeypatch.setattr, request.addfinalizer)
     def forbidden(*args, **kwargs):
         raise AssertionError('Tests must not access the network')
     monkeypatch.setattr(socket, 'create_connection', forbidden)

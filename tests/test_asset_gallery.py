@@ -86,7 +86,31 @@ def test_effect_cards_add_by_kind_and_preserve_order(window, app, tmp_path):
     populate(w, tmp_path)
     show_panel(w, w.clip_effects_panel, app)
     view = w.effect_gallery
-    assert len({view.item(i).text() for i in range(view.count())}) == 9
+    cards = [view.item(i) for i in range(view.count())]
+    kinds = [card.data(Qt.ItemDataRole.UserRole) for card in cards]
+    assert kinds == [w.effect_kind.itemData(i) for i in range(w.effect_kind.count())]
+    assert set(kinds) == {
+        'blur', 'vignette', 'chroma_key_green', 'chroma_key_blue', 'chroma_key:#00b140',
+        'rgb_split', 'film_grain', 'directional_blur', 'dream_glow', 'vhs_retro',
+        'neon_edge', 'pixel_mosaic', 'fisheye_lens', 'ghost_trail', 'mirror_split',
+        'portrait_glow', 'portrait_silhouette', 'portrait_cutout', 'sepia_tone',
+        'monochrome', 'sharpen', 'saturation_boost', 'negative',
+    }
+    assert len({card.text() for card in cards}) == len(set(kinds)) == len(cards)
+    assert all(card.text().strip() and not card.icon().isNull() for card in cards)
+    # Cache IDs also differ for identical fallback tiles. Compare actual pixels.
+    def pixels(icon):
+        image = icon.pixmap(75, 54).toImage()
+        return bytes(image.constBits())
+    from lumen.ui_card_icons import effect_card_icon
+    bitmaps = {pixels(card.icon()) for card in cards}
+    assert len(bitmaps) == len(cards)
+    assert pixels(effect_card_icon('unrecognized')) not in bitmaps
+    w.set_ui_language('zh-CN', persist=False)
+    app.processEvents()
+    assert all(any('一' <= ch <= '鿿' for ch in view.item(i).text()) for i in range(view.count()))
+    w.set_ui_language('en', persist=False)
+    app.processEvents()
     before = w.revision
     click_add(view, 1)
     click_add(view, 0)
@@ -96,6 +120,35 @@ def test_effect_cards_add_by_kind_and_preserve_order(window, app, tmp_path):
     assert w.effect_list.item(1).data(TITLE) == '2. Gaussian blur'
     assert w.effect_list.item(1).data(DETAIL) == '3 px'
     assert w.effect_list.item(0).icon().cacheKey() != w.effect_list.item(1).icon().cacheKey()
+
+
+def test_expanded_effect_gallery_keyboard_reaches_last_add_button(window, app, tmp_path):
+    w = window
+    populate(w, tmp_path)
+    show_panel(w, w.clip_effects_panel, app)
+    w.main_split.setSizes([260, 840, 320])
+    view = w.effect_gallery
+    view.setFocus()
+    for _ in range(8):
+        app.processEvents()
+    outer = w.clip_effects_panel.verticalScrollBar()
+    assert outer.maximum() > 0 and view.verticalScrollBar().maximum() == 0
+    before = w.revision
+    for key, row in ((Qt.Key.Key_End, view.count() - 1), (Qt.Key.Key_Home, 0),
+                     (Qt.Key.Key_End, view.count() - 1)):
+        QTest.keyClick(view, key)
+        app.processEvents()
+        assert view.currentRow() == row
+        assert w.effect_kind.currentData() == view.item(row).data(Qt.ItemDataRole.UserRole)
+        rect = view.visualItemRect(view.item(row))
+        assert view.viewport().visibleRegion().boundingRect().contains(rect)
+        assert view.itemAt(view.add_rect(rect).center()) == view.item(row)
+        assert w.revision == before
+    click_add(view, view.count() - 1)
+    assert [effect.kind for effect in w.project.clips[0].effects] == ['negative']
+    assert w.revision == before + 1
+    w.undo()
+    assert not w.project.clips[0].effects
 
 
 def test_reflow_uses_the_last_column_without_clipping(window, app):

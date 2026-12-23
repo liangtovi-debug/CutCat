@@ -174,13 +174,36 @@ def _grade_lut_identity(grade, cancel=None, deadline=float('inf')):
     return (*before, digest.hexdigest())
 
 
-def _run(args, budget, cancel, deadline, *, require_clean=False):
+def _run_preview(args, budget, cancel, deadline):
+    """Single-source monitor reads must not block Windows media replacement."""
+    from .preview_file_input import preview_input
+    _check(cancel, deadline)
+    with preview_input(args) as (command, stream):
+        if stream is None:
+            return _run(command, budget, cancel, deadline)
+        # Windows permits renaming a shared reader but MoveFileEx can
+        # still reject replacing an open destination. Release short sources
+        # before process startup, without copying a large camera original.
+        if os.fstat(stream.fileno()).st_size > 1024**2:
+            return _run(command, budget, cancel, deadline, stdin=stream)
+        payload = stream.read(1024**2 + 1)
+        if len(payload) > 1024**2 or len(payload) != os.fstat(stream.fileno()).st_size:
+            raise PickerSourceError('Preview input changed while reading.')
+    _check(cancel, deadline)
+    with tempfile.TemporaryFile() as seekable:
+        seekable.write(payload)
+        seekable.seek(0)
+        return _run(command, budget, cancel, deadline, stdin=seekable)
+
+
+def _run(args, budget, cancel, deadline, *, require_clean=False, stdin=None):
     """Bound output and lifetime; cancellation always kills and reaps children."""
     _check(cancel, deadline)
     process = None
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
-            process = subprocess.Popen(args, stdout=out, stderr=err)
+            extra = {} if stdin is None else {'stdin': stdin}
+            process = subprocess.Popen(args, stdout=out, stderr=err, **extra)
             while process.poll() is None:
                 _check(cancel, deadline)
                 if os.fstat(out.fileno()).st_size > budget or os.fstat(err.fileno()).st_size > 65536:
@@ -291,7 +314,7 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
             temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                         f'trim=start_frame={source_frame}:end_frame={source_frame + 1}']
         spatial = [*source_rgb_filters(source, timeout, PickerSourceError, info),
-                   *fitted_picture_filters(width, height)]
+                   *fitted_picture_filters(width, height, info)]
         _check(cancel, deadline)
         # Measure the requested frame too: a source may change dimensions midstream.
         aw, ah = active_picture_size(source, [*temporal, *spatial], width, height, deadline - time.monotonic(),

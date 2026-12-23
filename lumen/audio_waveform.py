@@ -20,7 +20,6 @@ from fractions import Fraction
 import json
 import math
 import os
-from pathlib import Path
 import queue
 from . import media_process as subprocess
 import threading
@@ -30,7 +29,7 @@ from typing import TYPE_CHECKING, Callable, Hashable
 import numpy as np
 
 from .audio_timing import SAMPLE_RATE, compile_audio_timing
-from .file_identity import is_plain_file
+from .preview_file_input import local_file, preview_input
 from .media import ffmpeg_binary, ffprobe_binary
 
 if TYPE_CHECKING:
@@ -65,12 +64,9 @@ class FileIdentity:
 def identity(path: str | os.PathLike) -> FileIdentity:
     """Snapshot a regular local file, including replacement and metadata edits."""
     try:
-        resolved = Path(path).expanduser().resolve(strict=True)
-        state = resolved.stat()
+        resolved, state = local_file(path)
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         raise WaveformError('Cannot inspect waveform source.') from exc
-    if not is_plain_file(state):
-        raise WaveformError('Waveforms require a regular local media file.')
     return FileIdentity(str(resolved), state.st_dev, state.st_ino, state.st_size,
                         state.st_mtime_ns, state.st_ctime_ns)
 
@@ -166,10 +162,12 @@ def _stream_process(command: list[str], budget: _Budget, max_bytes: int):
             deliver(None)
 
     try:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   bufsize=0,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        with preview_input(command) as (args, stream):
+            budget.check()
+            process = subprocess.Popen(args, stdin=stream if stream is not None else subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       bufsize=0,
+                                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         reader = threading.Thread(target=read, name='CutCat waveform pipe', daemon=True)
         reader.start()
         count = 0

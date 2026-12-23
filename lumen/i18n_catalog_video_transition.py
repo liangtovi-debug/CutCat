@@ -1,5 +1,6 @@
 """Explicit picture cross-dissolve controls and safe source-proof diagnostics."""
 ERROR_ZH_CN = {
+    'Disable temporal effects, keying, cutout and interpolation before adding a video transition': '添加转场前，请关闭拖影、胶片颗粒、VHS、抠像和补帧。',
     'Disable clip effects before adding a video transition': '添加视频转场前，请先关闭片段效果',
     'Video transition validation is stale; validate this edit again': '视频转场验证已过期，请重新验证此次编辑',
     'Video transition validation certificate is invalid or already used': '视频转场验证凭证无效或已使用',
@@ -52,6 +53,7 @@ ERROR_ZH_CN = {
     'Select exactly two adjacent video clips on the same track.': '请在同一视频轨上选择且仅选择两个紧邻的片段。',
 }
 ZH_CN = {
+    'Constant speeds and spatial picture effects are supported. Use opaque clips with matching project FPS. Disable animated windows, motion, keying, temporal effects, stabilization and interpolation.': '支持固定变速和逐帧画面特效。请使用与项目帧率一致的不透明片段，关闭动态窗口、画面动画、抠像、时序特效、防抖和补帧。',
     'Video transitions…': '视频转场…',
     'Checking transition source handles…': '正在检查转场素材余量…',
     'Delete selected clip / caption / sticker / effect / transition': '删除选中的片段／字幕／贴纸／效果／转场',

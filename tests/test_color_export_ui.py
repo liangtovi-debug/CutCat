@@ -204,13 +204,13 @@ def test_live_language_switch_preserves_selection_and_translates_error(app, proj
     dialog = ExportProfileDialog(project)
     choose_high_bit(dialog)
     dialog.accept()
-    assert 'supports Gaussian blur and radial vignette only' in dialog.validation_notice.text()
+    assert 'supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone' in dialog.validation_notice.text()
     set_locale('zh-CN')
     app.processEvents()
     assert dialog.windowTitle() == '选择导出格式'
     assert dialog.profile_choice.currentData() == 'prores_422_hq_10bit'
     assert '10 位 SDR' in dialog.profile_choice.currentText()
-    assert '仅支持高斯模糊和径向暗角' in dialog.validation_notice.text()
+    assert '支持高斯模糊、径向暗角、负片、黑白、饱和度增强和棕褐色调' in dialog.validation_notice.text()
     assert '限制在 0–1' in dialog.profile_detail.text()
     assert '8 位 H.264' in dialog.preview_note.text()
     assert '基础字幕和已验证的静态 PNG 贴纸' in dialog.profile_limits.text()
@@ -221,7 +221,7 @@ def test_live_language_switch_preserves_selection_and_translates_error(app, proj
     assert project.captions[0].text == '<User content>'
     set_locale('en')
     app.processEvents()
-    assert 'supports Gaussian blur and radial vignette only' in dialog.validation_notice.text()
+    assert 'supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone' in dialog.validation_notice.text()
     assert dialog.continue_button.text() == 'Choose export filename…'
     assert 'basic captions and verified static PNG stickers' in dialog.profile_limits.text()
     assert 'Qt into an 8-bit RGBA layer' in dialog.graphics_note.text()
@@ -652,10 +652,10 @@ def test_highbit_effect_preflight_errors_are_localized(source, chinese):
 
 
 def test_highbit_effect_preflight_static_errors_have_catalog_entries():
-    from lumen.highbit_effects import HIGHBIT_EFFECT_ERROR, UNSUPPORTED_EFFECT_ERROR, VIGNETTE_ERROR
+    from lumen.highbit_effects import HIGHBIT_EFFECT_ERROR, UNSUPPORTED_EFFECT_ERROR, VIGNETTE_ERROR, RGB16_COLOR_ERROR
     from lumen.i18n_catalog_errors import ZH_CN
     path = Path(__file__).resolve().parents[1] / 'lumen' / 'highbit_effects.py'
-    sources = {HIGHBIT_EFFECT_ERROR, UNSUPPORTED_EFFECT_ERROR, VIGNETTE_ERROR}
+    sources = {HIGHBIT_EFFECT_ERROR, UNSUPPORTED_EFFECT_ERROR, VIGNETTE_ERROR, RGB16_COLOR_ERROR}
     for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
         if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
             argument = node.exc.args[0]

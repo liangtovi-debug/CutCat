@@ -6,7 +6,7 @@ saved project JSON for 100% backward compatibility.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 import math
 import re
 from typing import Any
@@ -17,6 +17,14 @@ SPATIAL_KEY_MODES = ('none', 'chroma', 'luma', 'color_key')
 BLEND_MODES = ('normal', 'screen', 'multiply', 'overlay', 'lighten', 'darken', 'addition')
 
 _HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
+
+
+@dataclass(frozen=True)
+class MaskCenterKey:
+    """Normalized center at a clip-local output frame, including trimmed keys."""
+    frame: int
+    x: float
+    y: float
 
 
 @dataclass
@@ -30,6 +38,7 @@ class ClipMask:
     feather: float = 0.05
     invert: bool = False
     roundness: float = 0.0
+    center_keys: list[MaskCenterKey] = field(default_factory=list, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_clip_mask(self)
@@ -43,12 +52,26 @@ class ClipMask:
             and self.center_x == 0.5 and self.center_y == 0.5
             and self.width == 0.6 and self.height == 0.6
             and self.rotation == 0.0 and self.feather == 0.05
-            and not self.invert and self.roundness == 0.0
+            and not self.invert and self.roundness == 0.0 and not self.center_keys
         )
+
+    def center_at(self, frame: int):
+        if not self.center_keys:
+            return self.center_x, self.center_y
+        left = self.center_keys[0]
+        for right in self.center_keys[1:]:
+            if frame < right.frame:
+                t = max(0, frame - left.frame) / (right.frame - left.frame)
+                return left.x + (right.x - left.x)*t, left.y + (right.y - left.y)*t
+            left = right
+        return left.x, left.y
 
     def to_dict(self) -> dict[str, Any]:
         validate_clip_mask(self)
-        return asdict(self)
+        data = asdict(self)
+        if not self.center_keys:
+            data.pop('center_keys')
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ClipMask:
@@ -57,6 +80,12 @@ class ClipMask:
         valid = {f.name for f in fields(cls)}
         if not set(data) <= valid:
             raise ValueError('Unknown clip mask field')
+        if 'center_keys' in data:
+            keys = data['center_keys']
+            if (not isinstance(keys, list) or len(keys) > 128
+                    or any(not isinstance(k, dict) or set(k) != {'frame', 'x', 'y'} for k in keys)):
+                raise ValueError('Invalid mask center keyframes.')
+            data = dict(data, center_keys=[MaskCenterKey(**k) for k in keys])
         return cls(**data)
 
 
@@ -67,6 +96,15 @@ def validate_clip_mask(mask: ClipMask) -> None:
         raise ValueError('Unsupported clip mask shape')
     if type(mask.invert) is not bool:
         raise ValueError('Clip mask invert must be a boolean')
+    if not isinstance(mask.center_keys, list) or len(mask.center_keys) > 128:
+        raise ValueError('Invalid mask center keyframes.')
+    previous = -(2**53)
+    for key in mask.center_keys:
+        if (not isinstance(key, MaskCenterKey) or type(key.frame) is not int
+                or not previous < key.frame < 2**53
+                or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in (key.x, key.y))):
+            raise ValueError('Invalid mask center keyframes.')
+        previous = key.frame
     bounds = (
         ('center_x', 0.0, 1.0), ('center_y', 0.0, 1.0),
         ('width', 0.02, 2.0), ('height', 0.02, 2.0),
@@ -189,7 +227,7 @@ def spatial_key_filters(settings: SpatialKeySettings, *, has_alpha: bool = False
     return out
 
 
-def mask_alpha_filters(mask: ClipMask, width: int, height: int) -> list[str]:
+def mask_alpha_filters(mask: ClipMask, width: int, height: int, *, frame_offset: int = 0) -> list[str]:
     """Compile a feathered geometric video mask into deterministic FFmpeg gbrap geq."""
     validate_clip_mask(mask)
     if not mask.is_active():
@@ -210,6 +248,13 @@ def mask_alpha_filters(mask: ClipMask, width: int, height: int) -> list[str]:
     # Local rotated normalized coordinates u, v in [-1..1] inside shape bounds
     dx = f'(X-{n(cx)})'
     dy = f'(Y-{n(cy)})'
+    if mask.center_keys:
+        from .clip_motion import ClipMotionKeyframe
+        from .clip_motion_render import motion_expression
+        keys = [ClipMotionKeyframe(k.frame - frame_offset, k.x*width, k.y*height)
+                for k in mask.center_keys]
+        dx = f'(X-({motion_expression(keys, "x")}))'
+        dy = f'(Y-({motion_expression(keys, "y")}))'
     u = f'(({n(c_ang)}*{dx}+{n(s_ang)}*{dy})/{n(rx)})'
     v = f'((-{n(s_ang)}*{dx}+{n(c_ang)}*{dy})/{n(ry)})'
     setup = f'st(0,{u});st(1,{v});'

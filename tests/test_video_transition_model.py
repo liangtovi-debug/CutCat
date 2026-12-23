@@ -189,12 +189,25 @@ class VideoTransitionModelTests(unittest.TestCase):
                 entry = store.write(editor.project, str(uuid4()), project_path)
                 self.assertEqual(store.load(entry).to_dict(), before)
 
-    def test_active_effects_rejected_without_losing_settings(self):
+    def test_spatial_effects_survive_transition_and_undo(self):
         from lumen.model import ClipEffect
         for kind in ('blur', 'vignette'):
+            editor, _ = self.editor()
+            before = editor.project.to_dict()
+            editor.add_effect('a', ClipEffect('effect', kind, .5))
+            after = editor.project.to_dict()
+            self.assertEqual(Project.from_dict(after).clips[0].effects[0].kind, kind)
+            editor.undo()
+            self.assertEqual(editor.project.to_dict(), before)
+            editor.redo()
+            self.assertEqual(editor.project.to_dict(), after)
+
+    def test_active_effects_rejected_without_losing_settings(self):
+        from lumen.model import ClipEffect
+        for kind in ('ghost_trail', 'film_grain', 'vhs_retro', 'portrait_cutout', 'chroma_key_green'):
             editor, transition = self.editor()
             before = editor.project.to_dict()
-            with self.assertRaisesRegex(ValueError, 'Disable clip effects'):
+            with self.assertRaisesRegex(ValueError, 'Disable temporal effects'):
                 editor.add_effect('a', ClipEffect('effect', kind, .5))
             self.assertEqual(editor.project.to_dict(), before)
             editor.add_effect('a', ClipEffect('effect', kind, .5, enabled=False))
@@ -203,12 +216,23 @@ class VideoTransitionModelTests(unittest.TestCase):
             editor.project.validate()
 
     def test_bounds_speed_and_fractional_tail(self):
+        for mapping, expected in [(ClipTimeMap(30, Fraction(179, 2)), 85),
+                                  (ClipTimeMap(30, 150, 2), 140)]:
+            project = sample()
+            project.clips[0].time_map = mapping
+            project.video_transitions = [VideoTransition('t', 'a', 'b', 10)]
+            project.validate()
+            plan, = plan_video_transitions(project)
+            self.assertEqual(plan.left_source_start, expected)
+            self.assertEqual(Project.from_dict(project.to_dict()).clips[0].timing, mapping)
         for mutate in (lambda p: setattr(p.clips[1], 'source_in', 0),
                        lambda p: setattr(p.clips[0], 'source_in', 540),
                        lambda p: setattr(p.clips[1], 'track', 1),
                        lambda p: setattr(p.clips[1], 'start', 71),
-                       lambda p: setattr(p.clips[0], 'time_map', ClipTimeMap(30, Fraction(179, 2))),
-                       lambda p: setattr(p.clips[0], 'time_map', ClipTimeMap(30, 150, 2))):
+                       lambda p: setattr(p.clips[0], 'time_map', ClipTimeMap(30, Fraction(177, 2))),
+                       lambda p: setattr(p.clips[0], 'time_map', ClipTimeMap(30, 151, 2)),
+                       lambda p: p.clips.__setitem__(1, replace(p.clips[1], time_map=ClipTimeMap(8, 128, 2))),
+                       lambda p: p.clips.__setitem__(0, replace(p.clips[0], time_map=ClipTimeMap(480, 600, 2)))):
             project = sample()
             mutate(project)
             project.video_transitions = [VideoTransition('t', 'a', 'b', 10)]

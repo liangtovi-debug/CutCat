@@ -432,7 +432,9 @@ def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
             chroma_stage += 1
             safe_id = re.sub(r'[^a-zA-Z0-9]', '', str(effect.id))[:8] or 'fx'
             tag = f'{pad_prefix}{chroma_stage}_{safe_id}'
-            op = max(0.05, min(1.0, float(amount)))
+            # In normal mode FFmpeg weights the first input by opacity.
+            # Put the mirrored picture first so full strength is all mirror.
+            op = float(amount)
             if has_alpha_so_far:
                 result.append('format=gbrap')
                 blend_expr = (
@@ -449,7 +451,7 @@ def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
                     f'[ml_{tag}]crop=floor(iw/2):ih:0:0[ma_{tag}];'
                     f'[mr_{tag}]crop=iw-floor(iw/2):ih:0:0,hflip[mb_{tag}];'
                     f'[ma_{tag}][mb_{tag}]hstack=inputs=2[mm_{tag}];'
-                    f'[mo_{tag}][mm_{tag}]{blend_expr}'
+                    f'[mm_{tag}][mo_{tag}]{blend_expr}'
                 )
             else:
                 mirror_graph = (
@@ -457,7 +459,7 @@ def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
                     f'[mt_{tag}]crop=iw:floor(ih/2):0:0[ma_{tag}];'
                     f'[mb2_{tag}]crop=iw:ih-floor(ih/2):0:0,vflip[mb_{tag}];'
                     f'[ma_{tag}][mb_{tag}]vstack=inputs=2[mm_{tag}];'
-                    f'[mo_{tag}][mm_{tag}]{blend_expr}'
+                    f'[mm_{tag}][mo_{tag}]{blend_expr}'
                 )
             result.append(mirror_graph)
         elif effect.kind == 'portrait_silhouette':
@@ -540,7 +542,10 @@ def effect_filters(effects, *, pad_prefix: str = '') -> list[str]:
             else:
                 shaped = True
                 result.append('format=gbrp')
-            result.append('negate=negate_alpha=0')
+            # Crossfade each RGB code toward its inverse, leaving alpha alone.
+            a = format(float(amount), '.12g')
+            expr = f"'round(val+{a}*(maxval-2*val))'"
+            result.append(f'lutrgb=r={expr}:g={expr}:b={expr}')
     if alpha_active:
         if result[-1] != 'format=rgba':
             result.append('format=rgba')

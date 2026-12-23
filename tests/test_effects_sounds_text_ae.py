@@ -119,9 +119,14 @@ def test_new_clip_effects_execute_on_real_ffmpeg_and_respect_prores_guard(kind):
     )
     assert proc2.returncode == 0, f'{kind} after alpha failed: {proc2.stderr}'
 
-    # ProRes 10-bit guardrail stays intact (only blur & vignette allowed)
-    with pytest.raises(OverlayRenderError):
-        highbit_effect_filters([fx])
+    # Verified pointwise RGB16 effects never reuse the RGB8 chain.
+    if kind in {'negative', 'monochrome', 'saturation_boost', 'sepia_tone'}:
+        native = highbit_effect_filters([fx])
+        assert native[0] == native[-1] == 'format=gbrp16le'
+        assert native[1].startswith('geq=') and len(native) == 3
+    else:
+        with pytest.raises(OverlayRenderError):
+            highbit_effect_filters([fx])
 
 
 @pytest.mark.parametrize('anim', ('slide_left', 'slide_right', 'zoom_in', 'glitch_in'))

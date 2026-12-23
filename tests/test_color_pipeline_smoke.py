@@ -54,6 +54,7 @@ def test_packaged_color_smoke_real_pixels_dialogs_and_state_restoration(tmp_path
         assert animation['split_pixels_identical_and_undo_exact']
         assert animation['preview_cache_reused_and_key_edit_invalidated']
         apple = result['apple_log_experimental']
+        assert apple['ambiguous_rgb16_rejected'] is True
         assert apple['explicit_import_required'] and apple['normalization_survives_grade_bypass']
         assert not apple['camera_footage_validated'] and not apple['apple_lut_or_resolve_matching_claimed']
         chain = result['highbit_caption_sticker_chain']

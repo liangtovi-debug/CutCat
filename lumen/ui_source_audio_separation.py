@@ -112,11 +112,14 @@ class SourceAudioSeparationMixin:
     def refresh_source_audio_status(self):
         clip = self.selected_parameter_clip()
         from .ui_linked_av import av_link
+        summary = ''
         if clip is not None and av_link(self.project, clip.id):
             text = tr('Linked A/V · only the audio-track member emits source audio. Unlink does not restore embedded video audio.')
         elif clip is not None and not clip.source_audio_enabled:
+            summary = tr('Source audio separated · this video stays silent.')
             text = tr('Source audio separated · this video stays silent even when unmuted. Edit the independent audio clip; Undo reverses separation. To reattach, select this video and one matching audio clip, then use Edit → Reattach source audio… .')
         elif clip is not None and self.project.is_audio_track(clip.track) and clip.audio_mix_anchor is not None:
+            summary = tr('Independent source audio · edits do not change the video.')
             text = tr('Independent source audio · no linked editing. Moving, trimming or deleting this clip does not change its video.')
         elif clip is not None and self.project.is_video_track(clip.track) and clip.audio_mix_anchor is not None:
             text = tr('Source audio enabled · historical mixing slot retained. Gain, mute and fades belong to this video. No linked editing.')
@@ -125,6 +128,9 @@ class SourceAudioSeparationMixin:
             text = tr('Source audio is part of this clip. Separate it to edit an independent audio clip.') if clip is not None and self.project.is_video_track(clip.track) and media and media.has_audio else ''
         self.source_audio_status.setText(text)
         self.source_audio_status.setVisible(bool(text))
+        self.inspector_audio_status.setText(summary)
+        self.inspector_audio_status.setToolTip(text if summary else '')
+        self.inspector_audio_status.setVisible(bool(summary))
         self.separate_source_audio_button.setEnabled(self.can_separate_source_audio())
         self.separate_source_audio_button.setVisible(bool(clip and self.project.is_video_track(clip.track)))
 

@@ -18,12 +18,15 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QApplication
 
 from . import range_preview as rendered, source_playback as backend
+from .gpu_layers import MonitorGPU, eligible_layers
+from . import gpu_playback, live_stream
+from .ui_live_playback import LiveOutput, live_quality, decoder_preference, matte_preference
 from .i18n import tr, tr_error
 from .preview_color import preview_frame_image
 
 
 _LOCAL_PLAY_SECONDS = 4
-_CAPTURE_KINDS = ('first', 'ahead', 'local', 'proxy_first', 'music_next')
+_CAPTURE_KINDS = ('first', 'ahead', 'local', 'local_ahead', 'local_cpu', 'proxy_first', 'music_next')
 
 
 class _Work(NamedTuple):
@@ -44,6 +47,11 @@ def _decode(project, kind, argument, cancel):
         return backend.capture_scrub_frame(project, argument, cancel=cancel)
     if kind == 'crisp_still':
         if isinstance(argument, tuple):
+            if len(argument) == 4:
+                frame, bypass, override, clip_id = argument
+                return backend.capture_crisp_still_frame(
+                    project, frame, cancel=cancel, bypass_adjustments=bool(bypass),
+                    beauty_override=override, beauty_clip_id=clip_id)
             frame, bypass = argument
             return backend.capture_crisp_still_frame(project, frame, cancel=cancel, bypass_adjustments=bool(bypass))
         return backend.capture_crisp_still_frame(project, argument, cancel=cancel)
@@ -67,8 +75,10 @@ def _decode(project, kind, argument, cancel):
             raise
     if kind in ('first', 'ahead'):
         return backend.capture_source_playback(project, *argument, cancel=cancel)
-    if kind == 'local':
+    if kind in ('local', 'local_cpu'):
         return rendered.capture_range_preview(project, *argument, cancel=cancel)
+    if getattr(argument, 'stage', '') == gpu_playback.STAGE:
+        return gpu_playback.verify(argument, project, cancel)
     if kind.startswith('local_'):
         return rendered.verify_range_preview(argument, project, cancel=cancel)
     return backend.verify_source_playback(argument, project, cancel=cancel)
@@ -88,12 +98,65 @@ def _release(snapshot):
             sleep(.05)
 
 
+def _proxy_root(settings):
+    from .proxy_media import proxy_root
+    if str(settings.value('proxy/enabled', True)).lower() in ('false', '0', 'off'):
+        return None
+    return proxy_root(settings)
+
+
+def _resolve_proxies(project, root, active_ids=None):
+    """Only rewrite a detached project. Missing proxies retain the original."""
+    if root is None:
+        return project
+    try:
+        from .proxy_media import ProxyMediaStore
+        store = ProxyMediaStore(root)
+        for media in project.media:
+            if active_ids is not None and media.id not in active_ids:
+                continue
+            # A limited RGB source needs per-channel range expansion before
+            # conversion. An ordinary eight-bit YUV proxy cannot substitute it.
+            if (not media.has_video or media.compound_id or media.input_encoding != 'rec709'
+                    or (media.color_range == 'tv' and media.color_space in ('rgb', 'gbr'))):
+                continue
+            proxy = store.resolve(media.path)
+            if proxy is not None:
+                media.path = str(proxy)
+    except (OSError, ValueError):
+        pass
+    return project
+
+
+def _scrub_on_worker(gpu, project, argument, cancel, proxy_root=None):
+    """Try a bounded GL picture first, otherwise run the ordinary CPU graph."""
+    frame, bypass = argument
+    if proxy_root is not None and not cancel.is_set():
+        _resolve_proxies(project, proxy_root, {c.media_id for c in eligible_layers(project, frame)})
+    pixels = gpu.capture(project, frame, bool(bypass), cancel)
+    if pixels is not None:
+        return pixels
+    if cancel.is_set():
+        raise rendered.RangePreviewCancelled('Range preview canceled.')
+    return _decode(project, 'scrub', argument, cancel)
+
+
+def _layer_play_on_worker(gpu, project, bounds, cancel, ahead):
+    """Never expose a short or failed GL proxy to the decoder."""
+    made = gpu_playback.capture(gpu, project, *bounds, cancel)
+    if made is not None or ahead:
+        return made
+    if cancel.is_set():
+        raise rendered.RangePreviewCancelled('Range preview canceled.')
+    return _decode(project, 'local', bounds, cancel)
+
+
 def _discard_work(work):
     try:
         result = work.future.result()
     except Exception:
         return
-    if work.kind in _CAPTURE_KINDS:
+    if work.kind in _CAPTURE_KINDS and result is not None:
         _release(result)
 
 
@@ -102,6 +165,8 @@ class QuickMonitor(QObject):
         super().__init__(window)
         self.window = window
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cutcat-quick')
+        self.scrub_gpu = MonitorGPU()
+        self.live = self.live_stats = None
         self.timer = QTimer(self)
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._tick)
@@ -136,21 +201,7 @@ class QuickMonitor(QObject):
 
         The saved project and final RenderEngine always retain original media.
         """
-        project = deepcopy(self.window.project)
-        try:
-            from .proxy_media import ProxyMediaStore
-            root = self.window.workspace_settings.value('proxy/root', '') or None
-            if root is None:
-                from pathlib import Path
-                root = Path.home() / 'CutCat' / 'proxies'
-            store = ProxyMediaStore(root)
-            for media in project.media:
-                proxy = store.resolve(media.path)
-                if proxy is not None:
-                    media.path = str(proxy)
-        except (OSError, ValueError):
-            pass
-        return project
+        return _resolve_proxies(deepcopy(self.window.project), _proxy_root(self.window.workspace_settings))
 
     def enabled(self):
         w = self.window
@@ -168,6 +219,14 @@ class QuickMonitor(QObject):
         w = self.window
         frame = self._cue(frame)
         project = w.project
+        # A plain opening shot must not put a later overlay, title or
+        # effect on the cut-only transport and stop playback at its edge.
+        if (w.preview_mode == 'graded' and QApplication.platformName() == 'windows'
+                and not self.scrub_gpu.disabled and live_quality(w)!='off'
+                and (live_quality(w)=='native' or project.captions or project.effect_clips or project.overlays or project.video_transitions
+                     or any(c.start>frame for c in project.clips))
+                and live_stream.supports(project,frame)):
+            return 'local',(frame,min(project.duration_frames,frame+max(1,int(_LOCAL_PLAY_SECONDS*project.fps))))
         bounds = backend.quick_bounds(project, frame)
         if bounds != (0, 0):
             return 'first', bounds
@@ -177,6 +236,9 @@ class QuickMonitor(QObject):
         if w.preview_mode != 'graded' or not project.clips or not 0 <= frame < project.duration_frames:
             return None
         bounds = self._local_bounds(frame)
+        if (not bounds and live_quality(self.window)!='off' and QApplication.platformName() == 'windows'
+                and live_stream.supports(project,frame) and self.scrub_gpu.prepare_surface()):
+            bounds = (frame, min(project.duration_frames, frame + max(1,int(_LOCAL_PLAY_SECONDS*project.fps))))
         return ('local', bounds) if bounds else None
 
     def _local_bounds(self, frame: int):
@@ -294,6 +356,10 @@ class QuickMonitor(QObject):
         if self.closed:
             return
         was_active = self.active
+        if self.live is not None:
+            live, self.live = self.live, None
+            live.close()
+            self.timer.setInterval(16)
         self.generation += 1
         self.active = self.paused = False
         self.pending = None
@@ -328,6 +394,8 @@ class QuickMonitor(QObject):
         if self.work is not None:
             self.pool.submit(_discard_work, self.work)
             self.work = None
+        if self.scrub_gpu.surface is not None:
+            self.pool.submit(self.scrub_gpu.close)
         self.pool.shutdown(wait=False)
 
     def seek(self, frame, *, moved, prefer_scrub=False):
@@ -346,6 +414,14 @@ class QuickMonitor(QObject):
         self.context, self.anchor = anchor[0], anchor
         bypass = self.window.preview_mode == 'bypass'
         if backend.scrub_frame_available(self.window.project, frame):
+            if backend.needs_composite_still(self.window.project, frame):
+                # Show a bounded picture first for higher-resolution projects.
+                # Keep only the latest seek, then upgrade to the native frame.
+                if (max(self.window.project.width, self.window.project.height) > 640
+                        or eligible_layers(self.window.project, frame)):
+                    self._queue('scrub', (frame, bypass), delay=.025)
+                self._schedule_crisp_still(frame, bypass=bypass, delay=.06)
+                return
             if backend.crisp_still_cached(self.window.project, frame) and not moved:
                 if self.refresh_live_frame(frame, prefer_crisp=True):
                     return
@@ -395,6 +471,20 @@ class QuickMonitor(QObject):
         elif not self.enabled():
             return False
         target = w.timeline.playhead if frame is None else int(frame)
+        if backend.needs_composite_still(w.project, target):
+            if not self.enabled() or self.active or not backend.scrub_frame_available(w.project, target):
+                return False
+            self.stop(keep_picture=True, keep_local=True)
+            self.detached = None
+            self.context = self._context()
+            bypass = bool(force_bypass or w.preview_mode == 'bypass')
+            if beauty_override is None and (max(w.project.width, w.project.height) > 640
+                                            or eligible_layers(w.project, target)):
+                self._queue('scrub', (target, bypass), delay=.025)
+                self._schedule_crisp_still(target, bypass=bypass, delay=.12)
+            else:
+                self._queue('crisp_still', (target, bypass, deepcopy(beauty_override), beauty_clip_id), delay=.06)
+            return True
         use_crisp = (
             (prefer_crisp or (force_bypass and beauty_override is None))
             and backend.crisp_still_cached(w.project, target)
@@ -421,6 +511,12 @@ class QuickMonitor(QObject):
             img = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
             w.video.set_proxy(img, target, crisp=use_crisp)
             self._push_scope_image(img)
+            # A history edit or a committed adjustment can be satisfied by a
+            # cached scrub image and skip seek(). It still needs a settled,
+            # full-resolution source frame after the last change.
+            if (not use_crisp and not force_bypass and beauty_override is None
+                    and not self.active and w._preview_tab_is_current()):
+                self._schedule_crisp_still(target)
             return True
         except Exception:
             return False
@@ -428,6 +524,14 @@ class QuickMonitor(QObject):
     def toggle(self):
         self.sync()
         if self.active:
+            if self.live is not None:
+                at = max(self.live.audible_frame(),self.last_frame)
+                self.stop(keep_picture=True)
+                self.window.display_playhead(at)
+                self.paused = True
+                self.window.preview_label.setText(tr('Range playback paused.'))
+                self._schedule_crisp_still(at, delay=.02)
+                return
             if self.player is None:
                 local = self.local
                 self.stop(keep_picture=True, keep_local=True)
@@ -452,7 +556,7 @@ class QuickMonitor(QObject):
                 self.active, self.paused = False, True
                 self.window.play_button.setText(tr('Play'))
                 label = 'Range playback paused.' if self.local else 'Quick preview paused · full-res still'
-                if not self.local:
+                if not self.local or getattr(self.current, 'stage', '') == gpu_playback.STAGE:
                     self._schedule_crisp_still(self.window.timeline.playhead, delay=.02)
             self.window.preview_label.setText(tr(label))
             return
@@ -460,6 +564,8 @@ class QuickMonitor(QObject):
             return
         if self.paused and self.current is not None and self._audit():
             self.pending_crisp = None
+            if self.work is not None and self.work.kind == 'crisp_still':
+                self.work.cancel.set()
             self.active, self.paused = True, False
             self.window.play_button.setText(tr('Pause'))
             if self._video_widget is not None and self._use_gpu_video_widget():
@@ -493,38 +599,186 @@ class QuickMonitor(QObject):
         if not self.timer.isActive():
             self.timer.start()
 
+    def _begin_stream(self, start):
+        self.live_stats = None
+        try:
+            self._start_stream(start)
+        except MemoryError:
+            self._preview_memory_error()
+        except Exception as exc:
+            # A watcher or timer may already be live when submission fails.
+            if self.live is not None:
+                self.live.stats.error = str(exc) or type(exc).__name__
+            self._fail(exc)
+
+    def _preview_memory_error(self):
+        if self.live_stats is not None:
+            self.live_stats.error = 'MemoryError'
+        self.stop()
+        self.timer.stop()
+        self.window.preview_label.setText(tr('Not enough memory for preview. Close other projects or reduce preview quality.'))
+        self.window.update_preview_play_button()
+
+    def _start_stream(self, start):
+        self.detached = deepcopy(self.window.project)
+        quality=live_quality(self.window)
+        view=self.window.video
+        viewport=None
+        if quality=='native':
+            try:
+                live_stream._geometry(self.detached,quality)
+            except ValueError:
+                self._queue('local_cpu',self._local_bounds(start) or
+                            (start,min(self.detached.duration_frames,start+int(_LOCAL_PLAY_SECONDS*self.detached.fps))))
+                return
+        if quality=='native' and not view.is_zoomed():
+            ratio=view.devicePixelRatioF()
+            viewport=backend._proxy_geometry(self.detached,max(2,round(view.width()*ratio)),
+                                              max(2,round(view.height()*ratio)))[:2]
+        stream = live_stream.Stream(self.detached, start, self.scrub_gpu,
+                                    _proxy_root(self.window.workspace_settings), quality=quality,
+                                    viewport=viewport)
+        stream.decoder_policy=decoder_preference(self.window)
+        stream.matte_edge=int(matte_preference(self.window))
+        self.live = LiveOutput(self, stream)
+        self.live_stats = self.live.stats
+        stream.enable_source_watch()
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(3 if stream.fps>40 else 5)
+        self.window.preview_label.setText(tr('Preparing continuous preview…'))
+        self.pool.submit(stream.run)
+
+    def _stream_tick(self):
+        live = self.live
+        try:
+            preparing = live.sink is None or live.buffering
+            ended = live.tick()
+            if live is not self.live:
+                return
+            if not ended:
+                if live.buffering and not preparing:
+                    self.window.preview_label.setText(tr('Buffering continuous preview…'))
+                elif preparing and live.sink is not None and not live.buffering:
+                    self.window.preview_label.setText(tr('Live preview · GPU layers'))
+                return
+        except Exception as exc:
+            if live is not self.live:
+                return
+            if isinstance(exc, MemoryError):
+                self._preview_memory_error()
+                return
+            live.stats.error = str(exc)
+            if live.stream.invalidated.is_set():
+                self.stop()
+                self.window.preview_label.setText(tr('Source or proxy changed. Check the media and press Play again.'))
+                self.window.update_preview_play_button()
+                return
+            # If a decoder is late, avoid replaying sound already heard.
+            cue = max(self.last_frame+1,live.audible_frame())
+            self.stop(keep_picture=True)
+            bounds = self._local_bounds(cue)
+            if bounds:
+                self.local = self.active = True
+                self.context = self._context()
+                self.last_frame = cue - 1
+                # The local_cpu dispatch below takes its own fresh snapshot.
+                self.detached = None
+                self.window.play_button.setText(tr('Pause'))
+                self.window.preview_label.setText(tr('Rendering the bounded final range…'))
+                self._queue('local_cpu', bounds)
+            else:
+                self.window.preview_label.setText(tr('Range finished · use Build and play for the remaining edits.'))
+            return
+        self.stop(keep_picture=True)
+        self.next_cue = (*self.anchor, live.stream.start)
+        self.window.preview_label.setText(tr('Range playback finished.'))
+        self.window.update_preview_play_button()
+        self._schedule_crisp_still(self.window.timeline.playhead, delay=.04)
+
     def _tick(self):
+        try:
+            self._tick_once()
+        except MemoryError:
+            # Includes CPU fallback setup and snapshots before submission.
+            self._preview_memory_error()
+
+    def _tick_once(self):
         self.sync()
+        if self.live is not None:
+            self._stream_tick()
+            return
         if self.work is not None and self.work.future.done():
             work, self.work = self.work, None
-            if work.generation != self.generation or not self._audit():
+            if work.generation != self.generation or work.cancel.is_set() or not self._audit():
                 self.pool.submit(_discard_work, work)
             else:
                 try:
                     result = work.future.result()
                     self._accept(work, result)
                 except Exception as error:
-                    if work.kind == 'ahead' and self.current is not None:
+                    if work.kind == 'local_ahead':
+                        self.next_bounds = None
+                        if self.current is None:
+                            self._queue('local_cpu', work.argument)
+                    elif work.kind == 'ahead' and self.current is not None:
                         self.next_bounds = None  # finish the already verified proxy
+                    elif (work.kind == 'crisp_still' and isinstance(work.argument, tuple)
+                          and backend.needs_composite_still(self.window.project, work.argument[0])):
+                        self.window.video.clear_proxy()
+                        self.window.preview_label.setText(tr(
+                            'Final frame unavailable · {error} Use Build full timeline preview.',
+                            error=tr_error(error)))
                     elif work.kind not in ('still', 'scrub', 'crisp_still'):
                         self._fail(error, keep_picture=work.kind == 'music_next')
         if self.work is None and self.pending is not None and self._audit():
             kind, argument, due = self.pending
             if monotonic() >= due:
                 self.pending = None
-                if self.detached is None:
-                    self.detached = self._proxy_project()
                 cancel = Event()
-                future = self.pool.submit(_decode, self.detached, kind, argument, cancel)
+                if (kind == 'local' and live_quality(self.window)!='off'
+                        and live_stream.supports(self.window.project, argument[0])
+                        and self.scrub_gpu.prepare_surface()):
+                    self._begin_stream(argument[0])
+                    return
+                if (kind in ('local', 'local_ahead') and live_quality(self.window)!='off'
+                        and gpu_playback.window_layers(self.window.project, *argument)
+                        and self.scrub_gpu.prepare(self.window.project, argument[0])):
+                    # Use originals for the mix. A video proxy may have no
+                    # audio, a different offset, or lossy compressed audio.
+                    self.detached = deepcopy(self.window.project)
+                    future = self.pool.submit(_layer_play_on_worker, self.scrub_gpu,
+                        self.detached, argument, cancel, kind == 'local_ahead')
+                elif kind == 'local_ahead':
+                    self.next_bounds = None
+                    if self.current is None:
+                        self._queue('local_cpu', argument)
+                    return
+                elif (kind == 'scrub' and isinstance(argument, tuple)
+                        and self.scrub_gpu.prepare(self.window.project, argument[0])):
+                    # No GL driver, decoder, or proxy-registry work in Qt's
+                    # event loop. Only capture user settings and project state.
+                    future = self.pool.submit(_scrub_on_worker, self.scrub_gpu,
+                        deepcopy(self.window.project), argument, cancel, _proxy_root(self.window.workspace_settings))
+                else:
+                    if kind in ('first','proxy_first','local','local_cpu','local_replay'):
+                        # A still may have left a picture-only proxy snapshot.
+                        # Transport always starts from the actual audio files.
+                        self.detached = deepcopy(self.window.project)
+                        if kind in ('first','proxy_first'):
+                            self.detached._monitor_proxy_root = _proxy_root(self.window.workspace_settings)
+                    elif self.detached is None and kind != 'crisp_still':
+                        self.detached = self._proxy_project() if kind in ('still','scrub') else deepcopy(self.window.project)
+                    source = deepcopy(self.window.project) if kind == 'crisp_still' else self.detached
+                    future = self.pool.submit(_decode, source, kind, argument, cancel)
                 self.work = _Work(kind, argument, self.generation, cancel, future)
         elif (self.work is None and not self.active and self.pending_crisp is not None and self._audit()):
             argument, due = self.pending_crisp
             if monotonic() >= due:
                 self.pending_crisp = None
-                if self.detached is None:
-                    self.detached = self._proxy_project()
+                # A UHD still must decode the original even after a proxy scrub.
+                source = deepcopy(self.window.project)
                 cancel = Event()
-                future = self.pool.submit(_decode, self.detached, 'crisp_still', argument, cancel)
+                future = self.pool.submit(_decode, source, 'crisp_still', argument, cancel)
                 self.work = _Work('crisp_still', argument, self.generation, cancel, future)
         elif (self.active and self.current is not None and self.work is None
               and monotonic() >= self.check_at):
@@ -540,7 +794,11 @@ class QuickMonitor(QObject):
             is_crisp = (work.kind == 'crisp_still')
             self.window.video.set_proxy(image, frame_idx, crisp=is_crisp)
             self._push_scope_image(image)
-        elif work.kind == 'ahead':
+        elif work.kind == 'local_ahead' and result is None:
+            self.next_bounds = None
+            if self.current is None:
+                self._queue('local_cpu', work.argument)
+        elif work.kind in ('ahead', 'local_ahead'):
             if self.current is not None:
                 self.ahead = result
                 # Load only the native decoder. Never send audio or pixels to
@@ -552,7 +810,7 @@ class QuickMonitor(QObject):
                 self._verify_handoff(result)
         elif work.kind in ('first', 'proxy_first', 'music_next'):
             self._play(result)
-        elif work.kind == 'local':
+        elif work.kind in ('local', 'local_cpu'):
             self.local_cache = result
             self._play(result)
         elif work.kind == 'local_replay':
@@ -570,6 +828,8 @@ class QuickMonitor(QObject):
                 self._fail(tr('A quick preview source changed.'))
             else:
                 snapshot, self.handoff = self.handoff, None
+                if self.local:
+                    self.local_cache = snapshot
                 self._play(snapshot)
         elif self.current is work.argument:
             if not result:
@@ -590,7 +850,8 @@ class QuickMonitor(QObject):
         self._queue('handoff', snapshot)
 
     def _show_playing(self):
-        self.window.preview_label.setText(tr('Playing rendered range · SDR · final audio mix' if self.local
+        full = self.local and getattr(self.current, 'stage', '') != gpu_playback.STAGE
+        self.window.preview_label.setText(tr('Playing rendered range · SDR · final audio mix' if full
                                            else 'Playing quick preview · proxy only'))
 
     def _play(self, snapshot):
@@ -610,6 +871,8 @@ class QuickMonitor(QObject):
         audio.setVolume(self.window.audio.volume())
         audio.setMuted(self.window.audio.isMuted())
         player.setAudioOutput(audio)
+        if hasattr(self.window, 'audio_meter'):
+            self.window.audio_meter.attach_player(player)
         generation = self.generation
         use_gpu = self._use_gpu_video_widget()
         if use_gpu:
@@ -679,10 +942,27 @@ class QuickMonitor(QObject):
                 # Do not release native locks from within a status callback.
                 QTimer.singleShot(0, lambda: self._ended() if valid() else None)
 
+        def retry_or_fail(message):
+            if not valid():
+                return
+            # A platform decoder may reject a file even after FFmpeg decoded
+            # every frame. Retry the unplayed interval on the old renderer.
+            cue = max(start, self.last_frame + 1)
+            if self.local and getattr(snapshot, 'stage', '') == gpu_playback.STAGE and cue < end:
+                self.stop(keep_picture=True)
+                self.local = self.active = True
+                self.detached = deepcopy(self.window.project)
+                self.last_frame = cue - 1
+                self.window.play_button.setText(tr('Pause'))
+                self.window.preview_label.setText(tr('Rendering the bounded final range…'))
+                self._queue('local_cpu', (cue, end))
+            else:
+                self._fail(message)
+
         def failure(*_):
             if valid():
                 message = player.errorString()
-                QTimer.singleShot(0, lambda: self._fail(message) if valid() else None)
+                QTimer.singleShot(0, lambda: retry_or_fail(message))
 
         queued = Qt.ConnectionType.QueuedConnection
         sink.videoFrameChanged.connect(pixels, queued)
@@ -694,17 +974,22 @@ class QuickMonitor(QObject):
         player.play()
         bounds = (0, 0) if self.local else backend.quick_bounds(self.detached, end)
         self.next_bounds = bounds if bounds != (0, 0) else None
+        if self.local and getattr(snapshot, 'stage', '') == gpu_playback.STAGE:
+            upcoming = self._local_bounds(end)
+            if upcoming and gpu_playback.window_layers(self.detached, *upcoming):
+                self.next_bounds = upcoming
         self._ensure_lookahead()
 
     def _ensure_lookahead(self):
         if self.next_bounds is None or self.ahead is not None:
             return
-        if self.pending is not None and self.pending[0] == 'ahead':
+        kind = 'local_ahead' if self.local else 'ahead'
+        if self.pending is not None and self.pending[0] == kind:
             return
-        if (self.work is not None and self.work.kind == 'ahead'
+        if (self.work is not None and self.work.kind == kind
                 and self.work.generation == self.generation):
             return
-        self._queue('ahead', self.next_bounds)
+        self._queue(kind, self.next_bounds)
 
     def _ended(self):
         if self._settle_frame is not None:
@@ -713,9 +998,19 @@ class QuickMonitor(QObject):
         timeline_end = end == self.detached.duration_frames
         if self.local:
             next_bounds = None if timeline_end else self._local_bounds(end)
+            gpu_ready = (getattr(self.current, 'stage', '') == gpu_playback.STAGE
+                         and next_bounds and next_bounds == self.next_bounds)
             self._retire_current(keep_picture=True)
             self._retire_local_cache()
             self.next_cue = (*self.anchor, start if timeline_end else end)
+            if gpu_ready:
+                self.last_frame = end-1
+                if self.ahead is not None:
+                    snapshot, self.ahead = self.ahead, None
+                    self._verify_handoff(snapshot)
+                else:
+                    self._ensure_lookahead()
+                return
             if next_bounds is not None:
                 # Keep the transport active and compile the next short window
                 # before the user has to press Play again. This is the bounded

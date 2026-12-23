@@ -35,7 +35,13 @@ def test_exact_shipped_collection_and_no_implicit_original_claim():
     assert Counter(e.category for e in external) == dict(ui=9, transitions=8, notifications=5,
                                                        impacts=14, foley=12, atmosphere=5)
     assert len({e.sha256 for e in entries}) == len(entries)
-    assert {e.path.name for e in entries} == {p.name for p in ROOT.glob('*.wav')}
+    extra = sounds.extended_builtin_sounds()
+    assert len(extra) == 16
+    assert all(e.origin == 'procedural' and e.license == 'CutCat original / CC0-1.0'
+               and not e.author for e in extra)
+    assert len({e.id for e in entries + extra}) == 109
+    assert len({e.sha256 for e in entries + extra}) == 109
+    assert {e.path.name for e in entries + extra} == {p.name for p in ROOT.glob('*.wav')}
     assert sum(e.byte_count for e in external) == 11343456
     assert all(e.license == 'CC0-1.0' and e.author and e.source_name for e in external)
     assert all(e.source_sha256 != e.sha256 for e in external)

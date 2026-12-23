@@ -102,7 +102,7 @@ def _guard(cancel, timeout):
     return _Guard(cancel, time.monotonic() + min(timeout, MAX_TIMEOUT))
 
 
-def validate_range(project, start_frame, end_frame):
+def validate_range(project, start_frame, end_frame, *, monitor_still=False):
     """Pure admission checks; callers validate their detached snapshot first."""
     if (type(start_frame) is not int or type(end_frame) is not int
             or not 0 <= start_frame < end_frame <= project.duration_frames):
@@ -111,7 +111,10 @@ def validate_range(project, start_frame, end_frame):
             or Fraction(end_frame - start_frame, 1) / project.fps > MAX_SECONDS):
         raise RangePreviewError('Range preview supports at most 10 seconds and 600 frames. ' + FALLBACK)
     short_edge, long_edge = sorted((project.width, project.height))
-    if (short_edge > MAX_SHORT_EDGE or long_edge > MAX_LONG_EDGE
+    # The monitor may request a UHD still plus up to nine prior trail
+    # samples. Never widen playback/encoded-range admission for this path.
+    scale = 2 if monitor_still and end_frame - start_frame <= 10 else 1
+    if (short_edge > MAX_SHORT_EDGE * scale or long_edge > MAX_LONG_EDGE * scale
             or short_edge % 2 or long_edge % 2):
         raise RangePreviewError('Range preview needs an even SDR canvas with short edge at most '
                                 '1080 and long edge at most 1920. ' + FALLBACK)

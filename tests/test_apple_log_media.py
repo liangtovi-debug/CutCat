@@ -104,6 +104,10 @@ def test_real_yuv10_bt2020_matrix_range_and_normalization(tmp_path, pixel_format
 
 def test_real_rgb16_shared_picker_bypass_preview_export_and_tags(tmp_path):
     path, raw = _fixture(tmp_path)
+    with pytest.raises(MediaError, match='BT.2020 RGB16 has no transfer tag'):
+        probe(path)
+    with pytest.raises(RenderError, match='BT.2020 RGB16 has no transfer tag'):
+        read_source_color(path, 30, RenderError)
     media = probe(path, input_encoding=ENCODING)
     info = read_source_color(path, 30, RenderError, input_encoding=ENCODING)
     np.testing.assert_array_equal(_decode(path, source_rgb_filters(path, 30, RenderError, info)), raw)

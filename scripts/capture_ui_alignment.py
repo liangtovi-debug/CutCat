@@ -119,7 +119,7 @@ def run_worker(args):
         raise RuntimeError('Cannot save the local synthetic fixture.')
     project = Project(name='排版验收 · UI alignment',
                       media=[Media('media', str(source), '海边散步 · Coastal walk',
-                                   10, 1280, 720, color_space='Rec.709')],
+                                   10, 1280, 720, has_audio=True, color_space='Rec.709')],
                       clips=[Clip('clip', 'media', 0, 0, 0, 300,
                                   effects=[ClipEffect('blur', 'blur', 2.)])],
                       captions=[Caption('caption', 0, 150, MIXED_TEXT, 'zh')],
@@ -218,7 +218,7 @@ def run_worker(args):
     def activate(state):
         window.select_clip('clip')
         window.side_tabs.setCurrentIndex(0)
-        window.inspector_tabs.setCurrentIndex({'clip-transform-apply': 0, 'clip-transform': 0, 'clip-ripple': 0, 'clip-edit': 0, 'clip-roll': 0, 'clip-restoration': 0, 'clip-audio': 2}.get(state, 1))
+        window.inspector_tabs.setCurrentIndex({'clip-transform-apply': 0, 'clip-transform': 0, 'clip-ripple': 0, 'clip-edit': 0, 'clip-roll': 0, 'clip-restoration': 0}.get(state, 1))
         if state == 'clip-roll':
             window.roll_cut_spin.setValue(160)
         target = {'clip-transform-apply': window.apply_transform_button, 'clip-transform': window.transform_group, 'clip-ripple': window.ripple_note, 'clip-roll': window.apply_roll_button, 'clip-restoration': window.restoration_group, 'clip': window.grade_spins['contrast'], 'clip-wheels': window.wheel_controls['lift'],
@@ -231,11 +231,16 @@ def run_worker(args):
         elif state in ('local-ai', 'local-ai-search'):
             window.side_tabs.setCurrentWidget(window.ai_panel)
             target = window.ai_query if state.endswith('search') else None
-        elif state in ('stickers', 'clip-effects'):
-            window.side_tabs.setCurrentWidget(window.clip_effects_panel if state == 'clip-effects' else window.stickers_panel)
-            if state == 'stickers':
-                window.select_overlay('sticker')
-                target = window.overlay_start
+        elif state == 'clip-audio':
+            window.side_tabs.setCurrentWidget(window.audio_panel)
+            target = window.gain
+        elif state == 'clip-effects':
+            window.select_clip_effect('blur')
+            target = window.effect_amount
+        elif state == 'stickers':
+            window.side_tabs.setCurrentWidget(window.stickers_panel)
+            window.select_overlay('sticker')
+            target = window.overlay_start
         pump()
         for scroll in window.side_tabs.currentWidget().findChildren(QScrollArea):
             scroll.verticalScrollBar().setValue(0)
@@ -265,6 +270,11 @@ def run_worker(args):
         wraps = []
         def issue(code, widget, **details):
             problems.append({'code': code, 'widget': name(widget), **details})
+        # A different inspector page can pass the generic form checks while
+        # hiding the actual control that this capture is supposed to exercise.
+        target = {'clip-audio': window.gain, 'clip-effects': window.effect_amount}.get(state)
+        if target is not None and (not target.isEnabled() or target.visibleRegion().isEmpty()):
+            issue('requested_editor_control_unavailable', target)
         if (window.width(), window.height()) != size:
             issue('requested_window_size_changed', window, requested=list(size),
                   actual=[window.width(), window.height()])

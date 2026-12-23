@@ -538,7 +538,16 @@ class Scopes(QWidget):
             return
         if not _from_live_proxy:
             self._live_proxy = False
-        self.data = analyze_qimage(image)
+        self._accept_data(analyze_qimage(image))
+
+    def set_live_analysis(self, data: ScopeData) -> None:
+        """Apply a completed analysis on the Qt owner thread only."""
+        self._live_proxy = True
+        self.stale = False
+        self._accept_data(data)
+
+    def _accept_data(self,data: ScopeData) -> None:
+        self.data = data
         self.histogram = self.data.histogram
         self.waveform = self.data.waveform
         self.parade = self.data.parade

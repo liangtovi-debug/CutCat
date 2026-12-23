@@ -181,6 +181,16 @@ def test_missing_or_stale_tags_are_not_declared_rec709(tmp_path):
     with pytest.raises(backend.MusicProxyColorUnavailable, match='explicitly tagged'):
         backend.capture_music_proxy_playback(p, 0, 240)
 
+def _planning_monitor(project):
+    # Exercise the real play_plan -> _local_bounds dispatch without opening
+    # a UI or allocating a playback worker.
+    monitor = ui_quick_monitor.QuickMonitor.__new__(ui_quick_monitor.QuickMonitor)
+    monitor.enabled = lambda: True
+    monitor.next_cue = None
+    monitor.window = SimpleNamespace(project=project, preview_mode='graded')
+    return monitor
+
+
 @pytest.mark.parametrize(
     "case, expected",
     [
@@ -203,9 +213,7 @@ def test_music_first_preview_does_not_bypass_restoration(tmp_path, case, expecte
     else:
         first.restoration = settings
     project.validate()
-    monitor = SimpleNamespace(enabled=lambda: True, _cue=lambda frame: frame,
-                              window=SimpleNamespace(project=project, preview_mode="graded"))
-    assert ui_quick_monitor.QuickMonitor.play_plan(monitor, 0) == expected
+    assert _planning_monitor(project).play_plan(0) == expected
     if case == "active":
         with pytest.raises(rendered.RangePreviewError, match="restoration"):
             backend.capture_music_proxy_playback(project, 0, 240)
@@ -235,7 +243,7 @@ def test_rendered_music_picture_retains_restoration_and_audio(tmp_path):
         clean.close()
 
 
-@pytest.mark.parametrize("edit", ["grade", "caption", "layer", "music_gain", "master_gain"])
+@pytest.mark.parametrize("edit", ["grade", "caption", "layer", "music_gain", "master_gain", "music_preset"])
 def test_music_first_preview_routes_processed_windows_to_compositor(tmp_path, edit):
     from dataclasses import replace
     p = make_project(tmp_path)
@@ -247,12 +255,12 @@ def test_music_first_preview_routes_processed_windows_to_compositor(tmp_path, ed
         p.clips.append(Clip("upper", p.media[0].id, 1, 20, 0, 40))
     elif edit == "music_gain":
         p.clips[1].gain_db = -6.0
+    elif edit == "music_preset":
+        p.clips[1].audio_preset = 'robot'
     else:
         p.master_gain_db = -6.0
     p.validate()
-    monitor = SimpleNamespace(enabled=lambda: True, _cue=lambda frame: frame,
-                              window=SimpleNamespace(project=p, preview_mode="graded"))
-    assert ui_quick_monitor.QuickMonitor.play_plan(monitor, 0) == ("local", (0, 120))
+    assert _planning_monitor(p).play_plan(0) == ("local", (0, 120))
     with pytest.raises(rendered.RangePreviewError, match="processed"):
         backend.capture_music_proxy_playback(p, 0, 240)
 

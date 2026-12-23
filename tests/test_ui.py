@@ -287,11 +287,23 @@ def test_curve_gesture_constrains_x_and_stages_undo(window, app, tmp_path):
     w.undo(); assert w.project.to_dict()==before
 
 
-def test_before_after_renders_snapshot_and_preserves_history(window, app, tmp_path, monkeypatch):
+@pytest.fixture
+def playable_preview(tmp_path):
+    """Qt may asynchronously reject arbitrary bytes before the cache assertions."""
+    from lumen.media import ffmpeg_binary
+    from lumen import media_process
+    path = tmp_path / 'valid-preview.mp4'
+    media_process.run([ffmpeg_binary(), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                       'color=c=teal:s=64x48:r=30:d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+                       '-threads', '1', str(path)], check=True, timeout=20)
+    return path.read_bytes()
+
+
+def test_before_after_renders_snapshot_and_preserves_history(window, app, tmp_path, monkeypatch, playable_preview):
     import lumen.ui as ui
     snapshots=[]
     def render(self,snapshot,target,**kwargs):
-        snapshots.append(snapshot.to_dict()); target.write_bytes(b'cache fixture'); return target
+        snapshots.append(snapshot.to_dict()); target.write_bytes(playable_preview); return target
     monkeypatch.setattr(ui.RenderEngine,'render',render)
     w=window; populate(w,tmp_path); w.grade_spins['linear_exposure'].setValue(1)
     before=w.project.to_dict(); revision=w.revision
@@ -306,13 +318,13 @@ def test_before_after_renders_snapshot_and_preserves_history(window, app, tmp_pa
     w.undo(); assert w.selected_clip().grade.linear_exposure==0
 
 
-def test_preview_mode_switch_rejects_inflight_result(window, app, tmp_path, monkeypatch):
+def test_preview_mode_switch_rejects_inflight_result(window, app, tmp_path, monkeypatch, playable_preview):
     import lumen.ui as ui
     gate=threading.Event(); calls=[]
     def render(self,snapshot,target,**kwargs):
         calls.append(all(not c.grade.enabled for c in snapshot.clips))
         if len(calls)==1: assert gate.wait(3)
-        target.write_bytes(b'cache fixture'); return target
+        target.write_bytes(playable_preview); return target
     monkeypatch.setattr(ui.RenderEngine,'render',render)
     w=window; populate(w,tmp_path); w.build_preview()
     pump_until(app,lambda:len(calls)==1)

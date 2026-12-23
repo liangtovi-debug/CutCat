@@ -2,7 +2,7 @@
 
 Only the caller-supplied, sanitized planning prompt and selected model leave
 the device (plus protocol metadata and the key in its authentication header).
-No redirects, retries, tools, full media, file uploads, diagnostics or persistence.
+No redirects, retries, full media, file uploads, diagnostics or persistence.
 Optional JPEG samples are supplied only by the explicitly confirmed visual UI.
 """
 from __future__ import annotations
@@ -50,9 +50,13 @@ class _Request:
     body: bytes = field(repr=False)
     key: str = field(repr=False)
     tool: MovieToolSpec | None = field(default=None, repr=False)
+    local_http: bool = False
 
 
-def _prepare(session, prompt, images=(), tool=None):
+def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_context=''):
+    """Share validated destinations, authentication and image limits with Agent."""
+    if agent_tools and (tool is not None or len(agent_context.encode('utf-8')) > _MAX_PROMPT_BYTES):
+        raise MoviePlanApiError('invalid_prompt')
     if tool is not None and (
         not isinstance(tool, MovieToolSpec) or tool.stage not in ('route','visual','speech')
         or not isinstance(tool.context,str) or len(tool.context.encode('utf-8'))>16*1024
@@ -83,7 +87,9 @@ def _prepare(session, prompt, images=(), tool=None):
     except (ApiSettingsValidationError, ModelListError):
         raise MoviePlanApiError('invalid_configuration') from None
     parts = urlsplit(discovery.urls[0])
-    assert parts.scheme == 'https'
+    local_http = parts.scheme == 'http' and parts.hostname in ('127.0.0.1', '::1') and parts.port and not s.api_key
+    if parts.scheme != 'https' and not local_http:
+        raise MoviePlanApiError('invalid_configuration')
     prefix = parts.path.removesuffix('/models')
     headers = dict(discovery.headers, **{
         'Content-Type': 'application/json; charset=utf-8',
@@ -92,7 +98,7 @@ def _prepare(session, prompt, images=(), tool=None):
         'User-Agent': 'CutCat-Movie-Planner/1.0',
     })
     model_name = s.model
-    if s.api_key and any(s.api_key in item for item in (model_name, prompt, s.base_url, tool.context if tool else "")):
+    if s.api_key and any(s.api_key in item for item in (model_name, prompt, s.base_url, tool.context if tool else agent_context)):
         raise MoviePlanApiError('invalid_prompt')
     protocol = discovery.protocol
     content = prompt
@@ -121,30 +127,35 @@ def _prepare(session, prompt, images=(), tool=None):
         budget_name = 'max_completion_tokens' if parts.hostname == 'api.openai.com' else 'max_tokens'
         data = {'model': model_name, 'messages': messages, 'stream': False,
                 budget_name: _MAX_OUTPUT_TOKENS}
-    if tool is not None:
+    if tool is not None or agent_tools:
+        definitions = tool.definitions if tool else agent_tools
+        context = tool.context if tool else agent_context
         if protocol == 'anthropic':
             data['tools'] = [{'name':n,'description':desc,'input_schema':schema}
-                             for n,desc,schema in tool.definitions]
-            data['tool_choice'] = {'type':'any','disable_parallel_tool_use':True}
-            if tool.context:
-                data['system'] = tool.context
+                             for n,desc,schema in definitions]
+            if tool:
+                data['tool_choice'] = {'type':'any','disable_parallel_tool_use':True}
+            if context:
+                data['system'] = context
         elif protocol == 'gemini':
             data['tools'] = [{'functionDeclarations':[
                 {'name':n,'description':desc,'parametersJsonSchema':schema}
-                for n,desc,schema in tool.definitions]}]
-            data['toolConfig'] = {'functionCallingConfig':{'mode':'ANY'}}
-            if tool.context:
-                data['systemInstruction'] = {'parts':[{'text':tool.context}]}
+                for n,desc,schema in definitions]}]
+            if tool:
+                data['toolConfig'] = {'functionCallingConfig':{'mode':'ANY'}}
+            if context:
+                data['systemInstruction'] = {'parts':[{'text':context}]}
         else:
             data['tools'] = [{'type':'function','function':{'name':n,'description':desc,'parameters':schema}}
-                             for n,desc,schema in tool.definitions]
-            data['tool_choice'] = 'required'
-            if tool.context:
-                data['messages'].insert(0,{'role':'system','content':tool.context})
+                             for n,desc,schema in definitions]
+            if tool:
+                data['tool_choice'] = 'required'
+            if context:
+                data['messages'].insert(0,{'role':'system','content':context})
     encoded = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     if len(encoded) > (2304*1024 if images else 2*_MAX_PROMPT_BYTES):
         raise MoviePlanApiError('invalid_prompt')
-    return _Request(parts.hostname, parts.port, path, protocol, headers, encoded, s.api_key, tool)
+    return _Request(parts.hostname, parts.port, path, protocol, headers, encoded, s.api_key, tool, local_http)
 
 
 def _status_code(status):
@@ -177,7 +188,7 @@ def _text_blocks(blocks, protocol):
     return ''.join(output)
 
 
-def _extract_movie_calls(reply, request):
+def _extract_tool_calls(reply, request):
     calls = []
     if request.protocol == 'anthropic':
         if reply.get('stop_reason') != 'tool_use':
@@ -208,7 +219,7 @@ def _extract_movie_calls(reply, request):
             if call.get('type') != 'function':
                 raise ValueError()
             calls.append((call['function']['name'],call['function']['arguments']))
-    return normalize_tool_result(request.tool,calls)
+    return calls
 
 
 def _extract(raw, request):
@@ -218,7 +229,7 @@ def _extract(raw, request):
             raise MoviePlanApiError('bad_response')
         if request.tool is not None:
             try:
-                return _extract_movie_calls(parsed,request)
+                return normalize_tool_result(request.tool, _extract_tool_calls(parsed, request))
             except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
                 raise MoviePlanApiError('tool_response') from None
         protocol = request.protocol
@@ -259,7 +270,8 @@ def _tls_context():
 
 
 class _Job:
-    def __init__(self, request, deadline, client_cancel):
+    def __init__(self, request, deadline, client_cancel, extract=_extract):
+        self.extract = extract
         self.request = request
         self.deadline = deadline
         self.client_cancel = client_cancel
@@ -310,9 +322,13 @@ class _Job:
 
     def _run(self):
         request = self.request
-        self.connection = http.client.HTTPSConnection(request.host, request.port,
-                                                        timeout=self.check(),
-                                                        context=_tls_context())
+        if request.local_http:
+            if request.key or request.host not in ('127.0.0.1', '::1') or not request.port:
+                raise MoviePlanApiError('invalid_configuration')
+            self.connection = http.client.HTTPConnection(request.host, request.port, timeout=self.check())
+        else:
+            self.connection = http.client.HTTPSConnection(request.host, request.port,
+                                                            timeout=self.check(), context=_tls_context())
         # Default certificate and host verification remain enabled. Connect
         # separately so cancellation during DNS/TLS never sends the prompt.
         self.connection.connect()
@@ -336,7 +352,7 @@ class _Job:
                 data.extend(chunk)
                 if len(data) > _MAX_RESPONSE_BYTES:
                     raise MoviePlanApiError('too_large')
-            return _extract(bytes(data), request)
+            return self.extract(bytes(data), request)
 
 
 def generate_movie_plan(session: ApiSettingsSession, prompt: str, *, cancel=None, images=(), tool=None) -> str:
@@ -352,9 +368,16 @@ def generate_movie_plan(session: ApiSettingsSession, prompt: str, *, cancel=None
     if check_cancel():
         raise MoviePlanApiError('cancelled')
     request = _prepare(session, prompt, images, tool)
+    return _exchange(request, check_cancel)
+
+
+def _exchange(request, check_cancel, extract=_extract):
+    """One bounded POST. Parsing never runs on the Qt thread."""
+    if check_cancel():
+        raise MoviePlanApiError('cancelled')
     if not _IN_FLIGHT.acquire(blocking=False):
         raise MoviePlanApiError('network')
-    job = _Job(request, time.monotonic() + _TIMEOUT_SECONDS, check_cancel)
+    job = _Job(request, time.monotonic() + _TIMEOUT_SECONDS, check_cancel, extract)
     try:
         threading.Thread(target=job.run, name='CutCatMovieApi', daemon=True).start()
     except RuntimeError:

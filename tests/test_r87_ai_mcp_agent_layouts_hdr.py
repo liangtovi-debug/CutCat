@@ -157,7 +157,7 @@ def test_mcp_jsonrpc_and_live_localhost_http_server(qapp, tmp_path):
         init_res = win.mcp_handler.handle_jsonrpc({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize'})
         assert init_res['result']['serverInfo']['name'] == 'cutcat-studio-mcp'
         tools_res = win.mcp_handler.handle_jsonrpc({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})
-        assert len(tools_res['result']['tools']) == len(MCP_TOOLS) == 18
+        assert len(tools_res['result']['tools']) == len(MCP_TOOLS) == 21
         res_read = win.mcp_handler.handle_jsonrpc({
             'jsonrpc': '2.0', 'id': 3, 'method': 'resources/read',
             'params': {'uri': 'cutcat://project/state'},
@@ -204,7 +204,7 @@ def test_mcp_jsonrpc_and_live_localhost_http_server(qapp, tmp_path):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             health = pool.submit(_health).result(timeout=5)
-            assert health['ok'] is True and health['tools'] == 18
+            assert health['ok'] is True and health['tools'] == 21
 
             # Pump Qt events while worker thread makes QueuedConnection MCP edits!
             def _call_pumped(tool_name, arguments):

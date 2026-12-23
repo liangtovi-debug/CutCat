@@ -2,36 +2,39 @@
 
 The regular Media Bin import intentionally accepts local files only.  Audio
 library imports have a separate, explicit path so a user can choose an audio
-file, provide a direct HTTP(S) media URL, or select a video and extract its
-first audio stream.  Every result is probed before it is returned to the UI.
+file, provide an HTTP(S) file or a supported share page, or extract a video's
+first audio stream. Every result is probed before it is returned to the UI.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
+from http.client import HTTPException, IncompleteRead, InvalidURL, RemoteDisconnected
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+import socket
+import ssl
+from urllib.error import HTTPError, URLError
+import json
 import mimetypes
+import tempfile
+import time
 import os
 from pathlib import Path
 import re
-import uuid
 from urllib.parse import unquote, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 from . import media_process as subprocess
-from .media import ffmpeg_binary, probe
+from .media import ffmpeg_binary, ffprobe_binary, probe
+from .audio_links import (
+    AudioImportError, LinkHTTPHandler, LinkHTTPSHandler, check_destination,
+    is_media_url, normalize_link, pasted_link,
+)
 
 
 MAX_DOWNLOAD_BYTES = 768 * 1024 * 1024
-_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 _AUDIO_EXTENSIONS = frozenset({'.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.aif', '.aiff', '.wma'})
 _VIDEO_EXTENSIONS = frozenset({'.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.ts', '.m2ts', '.mts', '.flv', '.wmv', '.mxf', '.mpg', '.mpeg', '.3gp'})
-
-
-class AudioImportError(ValueError):
-    pass
-
-
-def is_media_url(value: str) -> bool:
-    return isinstance(value, str) and bool(_URL_RE.match(value.strip()))
 
 
 def _check_cancel(cancel) -> None:
@@ -53,106 +56,303 @@ def _url_name(url: str, content_type: str = '') -> str:
     ext = mimetypes.guess_extension((content_type or '').split(';', 1)[0].strip().lower()) or '.bin'
     if ext == '.oga':
         ext = '.ogg'
+    if ext not in _AUDIO_EXTENSIONS | _VIDEO_EXTENSIONS:
+        ext = '.bin'
     return (Path(name).stem if name else 'external-audio') + ext
 
 
-def _download(url: str, cache_dir: Path, cancel, progress) -> Path:
-    if not is_media_url(url):
-        raise AudioImportError('Audio URL must use HTTP or HTTPS.')
-    parsed = urlsplit(url.strip())
-    if parsed.username or parsed.password:
-        raise AudioImportError('Audio URL credentials are not supported.')
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(url.strip().encode('utf-8')).hexdigest()[:20]
-    temp = cache_dir / f'.{key}-{uuid.uuid4().hex}.part'
-    _check_cancel(cancel)
-    request = Request(url.strip(), headers={'User-Agent': 'CutCat-Studio/1 audio-import'})
+def _check_link(url: str):
+    normalize_link(url)
+
+
+class _MediaRedirect(HTTPRedirectHandler):
+    max_redirections = 6
+    max_repeats = 2
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = normalize_link(newurl)
+            check_destination(req.full_url, target)
+            return super().redirect_request(req, fp, code, msg, headers, target)
+        except Exception:
+            fp.close()
+            raise
+
+
+def _download_error(exc):
+    """Classify network errors without leaking the address, query or server reply."""
+    if isinstance(exc, HTTPError):
+        code = exc.code
+        exc.close()
+        if code in (401, 403, 451):
+            message = 'Access denied (HTTP {status}). Use a public media link or import the downloaded file.'
+        elif code in (404, 410):
+            message = 'Link unavailable or expired (HTTP {status}). Copy a fresh link.'
+        elif code == 429:
+            message = 'The media site is rate limiting requests (HTTP {status}). Try again later.'
+        elif code == 407:
+            message = 'The network proxy requires authentication (HTTP {status}). Check the system proxy.'
+        elif 300 <= code < 400:
+            message = 'The media site redirected the request too many times (HTTP {status}).'
+        else:
+            message = 'The media server returned HTTP {status}. Try again or import a local file.'
+        return AudioImportError(message, status=code)
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return AudioImportError('The media site certificate could not be verified. Check the system clock and certificate.')
+    if isinstance(reason, ssl.SSLError):
+        return AudioImportError('A secure connection to the media site could not be established.')
+    if isinstance(reason, socket.gaierror):
+        return AudioImportError('Could not resolve the media host. Check the address or DNS.')
+    if isinstance(reason, TimeoutError):
+        return AudioImportError('Media download timed out. Try again or import a local file.')
+    if isinstance(reason, (IncompleteRead, ConnectionResetError, RemoteDisconnected)):
+        return AudioImportError('Linked media download was incomplete.')
+    if isinstance(reason, (InvalidURL, UnicodeError)):
+        return AudioImportError('Invalid audio link.')
+    if isinstance(reason, OSError) and reason.errno in (errno.EACCES, errno.ENOSPC, errno.EROFS, errno.ENAMETOOLONG):
+        return AudioImportError('Cannot save the audio file. Check available disk space and cache permissions.')
+    if isinstance(reason, (OSError, URLError)) or isinstance(exc, URLError):
+        return AudioImportError('Could not connect to the media site. Check the network or system proxy.')
+    return AudioImportError('Could not download the linked media.')
+
+
+_PAGE_LIMIT = 2 * 1024 * 1024
+_PLAYLIST_TYPES = {'application/vnd.apple.mpegurl', 'application/x-mpegurl',
+                   'audio/mpegurl', 'audio/x-mpegurl', 'application/dash+xml'}
+
+
+def _read_response(response, target, budget, cancel, progress):
+    """Bound cumulative bytes, including failed candidates from the same page."""
+    content_type = str(response.headers.get('Content-Type', '')).partition(';')[0].strip().lower()
+    if content_type in _PLAYLIST_TYPES:
+        raise AudioImportError('Streaming playlists cannot be imported. Choose an audio or video file.')
+    if content_type in ('application/json','application/xml','application/problem+json'):
+        raise AudioImportError('Please paste a direct audio or video file link.')
     try:
-        with urlopen(request, timeout=45) as response:
-            content_type = str(response.headers.get('Content-Type', ''))
-            declared = response.headers.get('Content-Length')
-            try:
-                expected = int(declared) if declared else 0
-            except (TypeError, ValueError):
-                expected = 0
-            if expected > MAX_DOWNLOAD_BYTES:
+        expected = int(response.headers.get('Content-Length') or 0)
+        if expected < 0:
+            raise ValueError
+    except ValueError:
+        raise AudioImportError('Linked media download was incomplete.') from None
+    if expected > budget['bytes']:
+        raise AudioImportError('The linked media is larger than the 768 MiB import limit.')
+    read = getattr(response,'read1',None) or response.read
+    total = 0
+    page = content_type in ('text/html','application/xhtml+xml')
+    with target.open('xb') as output:
+        while True:
+            _check_cancel(cancel)
+            if time.monotonic() >= budget['deadline']:
+                raise TimeoutError
+            amount = min(256*1024, budget['bytes']+1)
+            if page:
+                amount = min(amount, _PAGE_LIMIT-total)
+                if amount <= 0:
+                    break
+            chunk = read(amount)
+            if not chunk:
+                break
+            if len(chunk) > budget['bytes']:
                 raise AudioImportError('The linked media is larger than the 768 MiB import limit.')
-            name = _url_name(url, content_type)
-            target = cache_dir / f'{key}-{name}'
-            total = 0
-            with temp.open('wb') as output:
-                while True:
-                    _check_cancel(cancel)
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > MAX_DOWNLOAD_BYTES:
-                        raise AudioImportError('The linked media is larger than the 768 MiB import limit.')
-                    output.write(chunk)
-                    if progress:
-                        progress(min(0.8, total / expected * 0.8) if expected else 0.05)
+            budget['bytes'] -= len(chunk)
+            if total == 0:
+                head = chunk.lstrip(b'\xef\xbb\xbf \r\n\t').lower()
+                if head.startswith(b'#extm3u'):
+                    raise AudioImportError('Streaming playlists cannot be imported. Choose an audio or video file.')
+                page = page or head.startswith((b'<!doctype html', b'<html', b'<head', b'<audio', b'<video'))
+                if not page and content_type.startswith('text/'):
+                    raise AudioImportError('Please paste a direct audio or video file link.')
+            total += len(chunk)
+            output.write(chunk)
+            if progress and expected and not page:
+                progress(min(.8, total/expected*.8))
         _check_cancel(cancel)
-        os.replace(temp, target)
-        return target
+    if not total or (expected and total != expected and not (page and total==_PAGE_LIMIT)):
+        raise AudioImportError('Linked media download was incomplete.')
+    return page
+
+
+def _fetch(url, staging, budget, cancel, progress, *, page_url=None):
+    _check_cancel(cancel)
+    request = Request(url, headers={'User-Agent':'CutCat-Studio/1 audio-import',
+                                    'Accept':'audio/*,video/*,application/octet-stream,text/html;q=0.8,*/*;q=0.5',
+                                    'Accept-Encoding':'identity'})
+    if page_url is not None:
+        check_destination(page_url,url)
+    remaining = budget['deadline']-time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    with budget['opener'].open(request, timeout=min(15,remaining)) as response:
+        _check_cancel(cancel)
+        final_url = response.geturl() if hasattr(response,'geturl') else url
+        mime = str(response.headers.get('Content-Type', ''))
+        # Never derive the project label from a redirected URL or signed CDN path.
+        name = _url_name(url, mime)
+        if page_url is not None:
+            name = 'external-audio' + Path(name).suffix
+        path = staging / ('linked-' + name)
+        is_page = _read_response(response,path,budget,cancel,progress)
+        if not is_page:
+            return path, None, None
+        if page_url is not None:
+            raise AudioImportError('This page does not expose a public media file. Import the downloaded file instead.')
+        html = path.read_bytes().decode('utf-8-sig',errors='replace')
+        path.unlink()
+        return None, html, final_url
+
+
+def _download(url: str, staging: Path, cancel, progress) -> Path:
+    url = normalize_link(url)
+    _check_cancel(cancel)
+    from .audio_page import media_candidates
+    from . import audio_douyin
+    try:
+        # Keep site-managed redirect sessions for this import only.
+        cookies = CookieJar(DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrict))
+        budget = {'bytes':MAX_DOWNLOAD_BYTES,'deadline':time.monotonic()+300,
+                  'opener':build_opener(_MediaRedirect(), HTTPCookieProcessor(cookies),
+                                        LinkHTTPHandler(url),LinkHTTPSHandler(url))}
+        identity = audio_douyin.music_id(url)
+        page_url = url
+        if not identity:
+            path,html,page_url = _fetch(url,staging,budget,cancel,progress)
+            if path is not None:
+                return path
+            if audio_douyin.is_share(url):
+                identity = audio_douyin.music_id(page_url)
+        _check_cancel(cancel)
+        if identity:
+            if progress:
+                progress(.05)
+            title,author,duration,candidates = audio_douyin.lookup(identity,lambda:_check_cancel(cancel))
+            if progress:
+                progress(.25)
+            # Reopen the public CDN file without the page session.
+            cookies.clear()
+        else:
+            candidates = media_candidates(html,page_url)
+        failure = None
+        for candidate in candidates:
+            _check_cancel(cancel)
+            try:
+                with tempfile.TemporaryDirectory(dir=staging,prefix='candidate-') as tmp:
+                    report = progress
+                    if identity and progress:
+                        report = lambda value: progress(.25+value*.6875)
+                    path,_,_ = _fetch(normalize_link(candidate),Path(tmp),budget,cancel,report,
+                                      page_url=page_url)
+                    video = _contains_video(path,cancel)
+                    if identity:
+                        if video or abs(probe(path).duration-duration)>1.5:
+                            raise AudioImportError('The audio file does not match the selected track.')
+                        label = _safe_name(' - '.join(v for v in (title,author) if v),'Douyin')[:92]
+                        return path.replace(staging/(label+path.suffix))
+                    return path.replace(staging/path.name)
+            except AudioImportError as error:
+                _check_cancel(cancel)
+                failure = error
+            except (OSError,HTTPException,URLError,UnicodeError) as error:
+                failure = _download_error(error)
+            if time.monotonic() >= budget['deadline'] or not budget['bytes']:
+                break
+        if failure is not None:
+            raise failure
+        raise AudioImportError('This page does not expose a public media file. Import the downloaded file instead.')
     except AudioImportError:
         raise
-    except Exception as exc:
-        raise AudioImportError(f'Could not download linked media: {exc}') from exc
-    finally:
-        try:
-            temp.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _extract_audio(source: Path, cache_dir: Path, cancel, progress) -> Path:
-    target = cache_dir / f'{source.stem}-audio-{uuid.uuid4().hex[:10]}.wav'
-    command = [ffmpeg_binary(), '-hide_banner', '-v', 'error', '-nostdin', '-y',
-               '-i', str(source), '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000',
-               '-c:a', 'pcm_s16le', str(target)]
-    def check():
+    except Exception as error:
         _check_cancel(cancel)
-    result = subprocess.run_cancellable(command, check_cancel=check, timeout=300,
-                                        capture_output=True)
-    _check_cancel(cancel)
+        raise _download_error(error) from None
+
+
+# No playlists, script demuxers or further network reads from downloaded data.
+_FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,flv,asf,mxf,wav,mp3,aac,flac,ogg,aiff,ac3,eac3,wv,ape'
+_INPUT_FLAGS = ['-protocol_whitelist', 'file', '-format_whitelist', _FORMATS]
+
+
+def _contains_video(path, cancel):
+    # Audio import must work even when the video transfer function is not
+    # supported by the SDR grading pipeline (Log, HDR or an unknown camera).
+    result = subprocess.run_cancellable(
+        [ffprobe_binary(), '-v', 'error', *_INPUT_FLAGS,
+         '-show_entries', 'stream=codec_type:stream_disposition=attached_pic',
+         '-of', 'json', str(path)], check_cancel=lambda: _check_cancel(cancel),
+        timeout=30, capture_output=True)
+    if result.returncode:
+        raise AudioImportError('Unsupported or damaged audio or video file.')
+    streams = json.loads(result.stdout).get('streams', [])
+    if not any(s.get('codec_type') == 'audio' for s in streams):
+        raise AudioImportError('The selected media has no audio stream.')
+    return any(s.get('codec_type') == 'video' and not s.get('disposition', {}).get('attached_pic')
+               for s in streams)
+
+
+def _extract_audio(source: Path, staging: Path, cancel, progress) -> Path:
+    target = staging / 'extracted.wav'
+    command = [ffmpeg_binary(), '-hide_banner', '-v', 'error', '-nostdin', '-n', '-xerror',
+               *_INPUT_FLAGS, '-i', str(source), '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000',
+               '-map_metadata', '-1', '-c:a', 'pcm_s16le', '-rf64', 'auto', str(target)]
+    result = subprocess.run_cancellable(command, check_cancel=lambda: _check_cancel(cancel),
+                                        timeout=300, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode or not target.is_file() or target.stat().st_size <= 44:
-        try:
-            target.unlink(missing_ok=True)
-        except OSError:
-            pass
-        error = (result.stderr or b'').decode('utf-8', errors='replace').strip()
-        raise AudioImportError(f'Could not extract an audio stream{": " + error[-240:] if error else "."}')
+        raise AudioImportError('Could not extract the audio stream.')
     if progress:
-        progress(0.9)
+        progress(.9)
     return target
 
 
-def prepare_audio_media(source: str | os.PathLike, cache_dir: str | os.PathLike, cancel=None, progress=None):
-    """Download/copy a source, extract video audio when needed, and probe it.
-
-    Returns ``(media, source_kind)`` where source_kind is ``local-audio``,
-    ``url-audio`` or ``video-extracted``.  The returned Media always has an
-    audio-only path, which makes it safe to drop directly onto an audio track.
-    """
-    raw = os.fspath(source)
-    path = _download(raw, Path(cache_dir), cancel, progress) if is_media_url(raw) else Path(raw).expanduser().resolve(strict=True)
+def _publish(path, cache, name, cancel):
+    # Content-addressed copies keep a changed URL or same-named source from
+    # silently replacing audio already referenced by a saved project.
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            _check_cancel(cancel)
+            digest.update(chunk)
+    final = cache / (digest.hexdigest()[:24] + '-' + name)
     _check_cancel(cancel)
-    media = probe(path)
-    if not media.has_audio:
-        raise AudioImportError('The selected media has no audio stream.')
-    kind = 'url-audio' if is_media_url(raw) else 'local-audio'
-    if media.has_video:
-        path = _extract_audio(path, Path(cache_dir), cancel, progress)
-        media = probe(path)
-        kind = 'video-extracted'
-    media.path = str(path)
-    media.name = Path(path).name
-    media.width = 0
-    media.height = 0
-    media.has_video = False
-    media.has_audio = True
-    media.compound_id = ''
+    if not final.exists():
+        path.replace(final)
+    return final
+
+
+def prepare_audio_media(source: str | os.PathLike, cache_dir: str | os.PathLike, cancel=None, progress=None):
+    """Return verified audio-only Media, retaining local music in place."""
+    raw = os.fspath(source)
+    linked = is_media_url(raw)
+    _check_cancel(cancel)
+    if linked:
+        raw = pasted_link(raw)
+    elif raw.startswith(('\\\\', '//')) or (':' in raw and not re.match(r'^[a-zA-Z]:[/\\]', raw)):
+        raise AudioImportError('Import supports local files only, not URLs or network shares.')
+    local = None if linked else Path(raw).expanduser().resolve(strict=True)
+    if local is not None and not local.is_file():
+        raise AudioImportError('Select a media file.')
+    video = local is not None and _contains_video(local, cancel)
+    if not linked and not video:
+        media = probe(local)
+        kind = 'local-audio'
+    else:
+        cache = Path(cache_dir).expanduser().resolve()
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cache, prefix='.import-') as tmp:
+            staging = Path(tmp)
+            path = local
+            if linked:
+                path = _download(raw, staging, cancel, progress)
+                video = _contains_video(path, cancel)
+            name = path.name
+            if video:
+                path = _extract_audio(path, staging, cancel, progress)
+                name = _safe_name(Path(name).stem, 'source') + '-audio.wav'
+            media = probe(path)
+            if not media.has_audio or media.has_video:
+                raise AudioImportError('Could not extract the audio stream.')
+            media.path = str(_publish(path, cache, name, cancel))
+            media.name = name
+            kind = 'video-extracted' if video else 'url-audio'
+    _check_cancel(cancel)
     if progress:
-        progress(1.0)
+        progress(1.)
     return media, kind

@@ -242,6 +242,59 @@ def effect_card_icon(kind: str) -> QIcon:
         p.setBrush(QColor('#110d1b'))
         p.drawEllipse(QPointF(w / 2, 13), 5.0, 5.0)
         p.drawRoundedRect(QRectF(w / 2 - 8.5, 19.5, 17, 10), 5, 5)
+    elif base_key == 'portrait_cutout':
+        _draw_card_base(p, w, h, '#123c3b', '#0c202d', '#44d4bc')
+        p.setPen(Qt.PenStyle.NoPen)
+        for y in range(4):
+            for x in range(6):
+                p.fillRect(QRectF(7 + 6*x, 6 + 6*y, 6, 6),
+                           QColor('#286761' if (x+y)%2 else '#1b4547'))
+        p.setBrush(QColor('#c7fff4'))
+        p.setPen(QPen(QColor('#0f3442'), 1.3))
+        p.drawEllipse(QPointF(25, 12.5), 5, 5)
+        p.drawRoundedRect(QRectF(16, 18, 18, 11), 5, 5)
+    elif base_key == 'sepia_tone':
+        _draw_card_base(p, w, h, '#4d3324', '#241810', '#e1ad73')
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor('#ffdaa1'))
+        p.drawEllipse(QPointF(31, 13), 5.5, 5.5)
+        p.setBrush(QColor('#cc844b'))
+        p.drawPolygon(QPolygonF([QPointF(6, 28), QPointF(18, 12), QPointF(34, 28)]))
+        p.setBrush(QColor('#ffe2a9'))
+        p.drawPolygon(QPolygonF([QPointF(17, 28), QPointF(33, 17), QPointF(44, 28)]))
+    elif base_key == 'monochrome':
+        _draw_card_base(p, w, h, '#333846', '#151821', '#b2bbcb')
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, shade in enumerate((249, 201, 149, 95, 52)):
+            p.setBrush(QColor(shade, shade, shade))
+            p.drawRoundedRect(QRectF(7.5 + i*7.3, 8, 6, 20), 1.6, 1.6)
+    elif base_key == 'sharpen':
+        _draw_card_base(p, w, h, '#1c3453', '#101729', '#6eb8fc')
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for offset, color in ((0,'#83b5ff'), (6,'#ddf6ff')):
+            p.setPen(QPen(QColor(color), 2.6, Qt.PenStyle.SolidLine,
+                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.MiterJoin))
+            p.drawPolyline(QPolygonF([QPointF(11+offset, 26), QPointF(21+offset, 9),
+                                      QPointF(31+offset, 26)]))
+    elif base_key == 'saturation_boost':
+        _draw_card_base(p, w, h, '#362042', '#1d1429', '#f49ceb')
+        p.setPen(Qt.PenStyle.NoPen)
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+        for x,y,c in ((25,13,'#e32a53'), (19,22,'#16cc7f'), (31,22,'#3245f6')):
+            p.setBrush(QColor(c))
+            p.drawEllipse(QPointF(x,y), 7.5, 7.5)
+        p.restore()
+    elif base_key == 'negative':
+        _draw_card_base(p, w, h, '#312f56', '#111226', '#b3aafa')
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor('#ebe9ff'))
+        p.drawEllipse(QPointF(25,18), 12, 12)
+        p.setBrush(QColor('#171835'))
+        p.drawPie(QRectF(14,7,22,22), -90*16, 180*16)
+        p.drawEllipse(QPointF(19,18), 2.8, 2.8)
+        p.setBrush(QColor('#ebe9ff'))
+        p.drawEllipse(QPointF(31,18), 2.8, 2.8)
     elif base_key == 'face_brighten':
         _draw_card_base(p, w, h, '#472838', '#22121b', '#ff9ec4')
         rg = QRadialGradient(QPointF(w / 2, h / 2), 13)

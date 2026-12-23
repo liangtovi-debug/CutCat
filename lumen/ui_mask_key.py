@@ -22,10 +22,10 @@ from .ui_card_icons import mask_shape_icon
 
 
 _MASK_SHAPE_SPECS = (
-    ('none', 'None', 'Disable clip video mask'),
+    ('none', 'No mask', 'Disable clip video mask'),
     ('ellipse', 'Mask ellipse', 'Circular / elliptical feathered alpha mask'),
     ('rectangle', 'Mask rectangle', 'Rectangular mask with adjustable corner roundness'),
-    ('linear', 'Linear', 'Smooth linear gradient split / wipe mask'),
+    ('linear', 'Linear wipe', 'Smooth linear gradient split / wipe mask'),
     ('mirror', 'Mirror Band', 'Dual-edge symmetric cinema band mask'),
     ('heart', 'Heart', 'Heart-shaped romantic portrait mask'),
     ('star', 'Star', '5-point radial star mask'),
@@ -38,7 +38,7 @@ _BLEND_MODE_SPECS = (
     ('overlay', 'Overlay'),
     ('lighten', 'Lighten'),
     ('darken', 'Darken'),
-    ('addition', 'Add'),
+    ('addition', 'Additive'),
 )
 
 _SKEY_MODE_SPECS = (
@@ -149,6 +149,33 @@ class MaskKeyPanelMixin:
         self.mask_reset_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         m_act.addWidget(self.mask_invert_check, 1); m_act.addWidget(self.mask_reset_button, 1)
         mp_v.addLayout(m_act)
+        self.mask_track_button = self._button(tr('Track object'), self.track_mask_object, True)
+        self.mask_track_button.setToolTip(tr(
+            'Place the mask over a distinctive target. Track translation from the playhead to the clip end. This replaces position keys in that interval.'))
+        mp_v.addWidget(self.mask_track_button)
+        row = QHBoxLayout()
+        self.mask_previous = self._button('‹', lambda: self._jump_mask_key(-1))
+        self.mask_next = self._button('›', lambda: self._jump_mask_key(1))
+        self.mask_previous.setToolTip(tr('Previous mask key'))
+        self.mask_next.setToolTip(tr('Next mask key'))
+        self.mask_key_status = QLabel('')
+        self.mask_key_status.setWordWrap(True)
+        for button in (self.mask_previous, self.mask_next):
+            button.setFixedWidth(32)
+        row.addWidget(self.mask_previous)
+        row.addWidget(self.mask_key_status, 1)
+        row.addWidget(self.mask_next)
+        mp_v.addLayout(row)
+        key_actions = QHBoxLayout()
+        self.mask_add_key = self._button(tr('Add key'), lambda: self._edit_mask_key('add'))
+        self.mask_delete_key = self._button(tr('Remove key'), lambda: self._edit_mask_key('remove'))
+        self.mask_clear_keys = self._button(tr('Clear path'), lambda: self._edit_mask_key('clear'))
+        for button in (self.mask_add_key, self.mask_delete_key, self.mask_clear_keys):
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.setObjectName('soundCatChip')
+            key_actions.addWidget(button, 1)
+        mp_v.addLayout(key_actions)
         mask_v.addWidget(self.mask_param_box)
         layout.addWidget(mask_box)
 
@@ -336,6 +363,7 @@ class MaskKeyPanelMixin:
             self.mask_invert_check.setChecked(bool(mask.invert))
             self.mask_invert_check.setEnabled(editable and mask_on)
             self.mask_reset_button.setEnabled(editable and mask_on)
+            self.refresh_mask_position()
 
             # Spatial Keying
             for mkey, btn in self.skey_mode_buttons.items():
@@ -400,6 +428,86 @@ class MaskKeyPanelMixin:
         if shape in MASK_SHAPES:
             self._commit_mask_field('shape', str(shape))
 
+    def refresh_mask_position(self):
+        if not hasattr(self, 'mask_add_key') or not hasattr(self, 'timeline'):
+            return
+        clip = self._selected_mask_clip()
+        if not clip or not clip.mask.is_active():
+            return
+        local = self.timeline.playhead - clip.start
+        editable = not self.project.is_track_edit_locked(clip.track) and 0 <= local < clip.duration
+        keys = [key.frame for key in clip.mask.center_keys if 0 <= key.frame < clip.duration]
+        self.mask_key_status.setText(tr('Position keys · {count}', count=len(keys)))
+        self.mask_previous.setEnabled(any(k < local for k in keys))
+        self.mask_next.setEnabled(any(k > local for k in keys))
+        self.mask_track_button.setEnabled(editable and local < clip.duration-1 and not clip.stabilization.enabled)
+        self.mask_add_key.setEnabled(editable and local not in keys and len(clip.mask.center_keys) < 128)
+        self.mask_delete_key.setEnabled(editable and local in keys)
+        self.mask_clear_keys.setEnabled(editable and bool(clip.mask.center_keys))
+        for name, val in zip(('center_x', 'center_y'), clip.mask.center_at(local)):
+            self.mask_sliders[name].set_value(val)
+            self._set_mk_val_text(self.mask_value_labels[name], val, '%')
+            room = local in keys or len(clip.mask.center_keys) < 128
+            self.mask_sliders[name].setEnabled((editable and room) or (not clip.mask.center_keys and
+                                                                       not self.project.is_track_edit_locked(clip.track)))
+
+    def _jump_mask_key(self, direction):
+        clip = self._selected_mask_clip()
+        if clip:
+            local = self.timeline.playhead - clip.start
+            keys = [k.frame for k in clip.mask.center_keys if 0 <= k.frame < clip.duration
+                    and (k.frame - local) * direction > 0]
+            if keys:
+                self.seek_frame(clip.start + (min(keys) if direction > 0 else max(keys)))
+
+    def _edit_mask_key(self, action, *, name=None, value=None):
+        from .mask_tracking import set_center
+        clip = self._selected_mask_clip()
+        if not clip or not clip.mask.is_active() or self.project.is_track_edit_locked(clip.track):
+            return
+        frame = self.timeline.playhead - clip.start
+        if not 0 <= frame < clip.duration:
+            return
+        updated = copy.deepcopy(clip.mask)
+        x, y = updated.center_at(frame)
+        if action == 'add':
+            if len(updated.center_keys) >= 128 and all(k.frame != frame for k in updated.center_keys):
+                self.statusBar().showMessage(tr('Clear some mask keys before tracking.'), 5000)
+                return
+            updated = set_center(updated, frame, value if name == 'center_x' else x,
+                                 value if name == 'center_y' else y)
+        else:
+            updated.center_keys = [] if action == 'clear' else [k for k in updated.center_keys if k.frame != frame]
+            if not updated.center_keys:
+                updated.center_x, updated.center_y = x, y
+        if updated != clip.mask:
+            self.edit(lambda: self.editor.update_clip(clip.id, mask=updated))
+
+    def track_mask_object(self):
+        from .mask_tracking import track_mask
+        clip = self._selected_mask_clip()
+        if (not clip or self.closing or self.jobs or not self._preview_tab_is_current()
+                or not clip.mask.is_active() or self.project.is_track_edit_locked(clip.track)):
+            return
+        editor, clip_id = self.editor, clip.id
+        state = editor.session_id, editor.revision, self.revision, self._preview_tab_epoch, self.selection_generation
+        start = self.timeline.playhead
+        snapshot = copy.deepcopy(self.project)
+        def current():
+            return (not self.closing and self.editor is editor and self._preview_tab_is_current()
+                    and editor.session_id == state[0] and self._preview_tab_epoch == state[3])
+        def operation(cancel, progress):
+            return track_mask(snapshot, clip_id, start, cancel, progress)
+        def accept(updated):
+            if (current() and state == (editor.session_id, editor.revision, self.revision,
+                                        self._preview_tab_epoch, self.selection_generation)
+                    and self._selected_mask_clip() is clip and self.project == snapshot and updated != clip.mask):
+                result = self.edit(lambda: editor.update_clip(clip_id, mask=updated))
+                if result:
+                    self.statusBar().showMessage(tr('Tracked mask with {count} editable position keys.',
+                                                    count=len(updated.center_keys)), 6000)
+        return self.start_job(tr('Tracking mask position…'), operation, accept, 'mask_tracking', is_current=current)
+
     def _commit_mask_field(self, field_name: str, value) -> None:
         if self._mk_syncing:
             return
@@ -407,6 +515,9 @@ class MaskKeyPanelMixin:
         if not c or self.project.is_track_edit_locked(c.track):
             return
         updated = copy.deepcopy(c.mask)
+        if field_name in ('center_x', 'center_y') and updated.center_keys:
+            self._edit_mask_key('add', name=field_name, value=value)
+            return
         if getattr(updated, field_name) == value:
             return
         setattr(updated, field_name, value)

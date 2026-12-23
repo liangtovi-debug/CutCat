@@ -58,7 +58,7 @@ class ApiSettingsDialog(QDialog):
         heading = _label(tr('Set up your AI, one step at a time'))
         heading.setStyleSheet('font-size: 21px; font-weight: 650;')
         root.addWidget(heading)
-        root.addWidget(_label(tr('Add a provider, then choose a model. Online chat is not connected in this version.'), muted=True))
+        root.addWidget(_label(tr('Configure an API model, then choose API in the Agent panel to use it.'), muted=True))
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget(); steps = QVBoxLayout(content)
@@ -120,7 +120,7 @@ class ApiSettingsDialog(QDialog):
         self.show_key.toggled.connect(lambda shown: self.fields['api_key'].setEchoMode(
             QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password))
         provider.addWidget(self.show_key)
-        provider.addWidget(_label(tr('The key stays in this session and authenticates model discovery and approved editing requests to this provider.'), muted=True))
+        provider.addWidget(_label(tr('Applying saves these settings on this device. Only use a provider you trust.'), muted=True))
         self.next_button = QPushButton(tr('Next: choose a model')); self.next_button.setAutoDefault(False)
         self.next_button.clicked.connect(self.next_step); provider.addWidget(self.next_button)
         model = self.step_bodies[2].layout()
@@ -135,7 +135,7 @@ class ApiSettingsDialog(QDialog):
         self.model_picker.hide(); model.addWidget(self.model_picker)
         model.addWidget(_label(tr('If your provider does not list models, enter its exact model ID below.'), muted=True))
         self._field(model, 'model', tr('Model ID'), tr('For example: gpt-4.1-mini'))
-        self.step_bodies[3].layout().addWidget(_label(tr('Not available yet. Applying these fields does not enable online chat or replace offline editing.')))
+        self.step_bodies[3].layout().addWidget(_label(tr('The Agent starts in local mode. In API mode, sending a frame is optional.')))
         self.step_bodies[3].layout().addWidget(_label(tr('The applied API model can be used for movie editing. Choose API beside the movie buttons.')))
         self.step_bodies[3].show()
         self.step_buttons[3].setEnabled(False)
@@ -157,7 +157,7 @@ class ApiSettingsDialog(QDialog):
         self.protocol.currentIndexChanged.connect(self._provider_changed)
         advanced_layout.addWidget(_label(tr('API protocol')))
         advanced_layout.addWidget(self.protocol)
-        advanced_layout.addWidget(_label(tr('Model lookup uses HTTPS and does not run a model.'), muted=True))
+        advanced_layout.addWidget(_label(tr('Model lookup does not run a model. Use HTTPS, or a local IP and port without a key.'), muted=True))
         self.advanced_body.hide(); root.addWidget(self.advanced_body)
         self.advanced.toggled.connect(self.advanced_body.setVisible)
         self.advanced.toggled.connect(self._advanced_toggled)
@@ -177,7 +177,7 @@ class ApiSettingsDialog(QDialog):
         footer = QHBoxLayout()
         self.cancel_button = QPushButton(tr('Cancel')); self.cancel_button.setAutoDefault(False)
         self.cancel_button.clicked.connect(self.reject)
-        self.apply_button = QPushButton(tr('Apply for this session')); self.apply_button.setObjectName('primary')
+        self.apply_button = QPushButton(tr('Apply')); self.apply_button.setObjectName('primary')
         self.apply_button.setAutoDefault(False); self.apply_button.clicked.connect(self.apply_settings)
         footer.addStretch(); footer.addWidget(self.cancel_button); footer.addWidget(self.apply_button)
         root.addLayout(footer)
@@ -201,7 +201,8 @@ class ApiSettingsDialog(QDialog):
         if preset.get('default_model'):
             self.fields['model'].setText(preset['default_model'])
         pid = preset.get('id', '')
-        proto = 'anthropic' if pid == 'anthropic' else ('gemini' if pid == 'gemini' else 'openai')
+        # Google's /openai bridge speaks OpenAI chats, not native generateContent.
+        proto = 'anthropic' if pid == 'anthropic' else 'openai'
         p_idx = self.protocol.findData(proto)
         if p_idx >= 0:
             self.protocol.setCurrentIndex(p_idx)
@@ -251,7 +252,7 @@ class ApiSettingsDialog(QDialog):
         self.fetch_button.setEnabled(ready and not self._finished and self._fetch is None)
         self.step_hints[1].setText(tr('Copy your provider’s API address and key.'))
         self.step_hints[2].setText(tr('Fetch models or enter a model ID.') if ready else tr('Complete step 1 first.'))
-        self.step_hints[3].setText(tr('Online chat is not connected yet.'))
+        self.step_hints[3].setText(tr('Choose API in the Agent panel.'))
         if not ready and self._active_step == 2:
             self._active_step = 1
         for number in (1, 2):
@@ -348,7 +349,10 @@ class ApiSettingsDialog(QDialog):
             self._refresh_steps()
 
     def _show_error(self, error):
-        self.status.setText(tr(VALIDATION_MESSAGES[error.code]))
+        if error.code == 'base_url_https':
+            self.status.setText(tr('Use HTTPS. HTTP is available only for 127.0.0.1 or [::1] with a port and no API key.'))
+        else:
+            self.status.setText(tr(VALIDATION_MESSAGES[error.code]))
         self.show_step(2 if error.field_name == 'model' else 1)
         self.fields[error.field_name].setFocus()
 
@@ -394,7 +398,7 @@ def open_api_settings(parent=None, session: ApiSettingsSession | None = None) ->
     """Return the original session on cancel, a replacement only after Apply.
 
     The caller retains the returned object in memory, invalidates old proposals
-    on identity change, and must never store it on the project or in settings.
+    on identity change, and may persist it separately from project files.
     """
     dialog = ApiSettingsDialog(session, parent)
     try:

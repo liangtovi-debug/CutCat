@@ -179,3 +179,26 @@ def test_caption_animation_ui_controls_and_presets():
     finally:
         w.dirty = False
         w.close()
+
+
+def test_per_cue_slide_easing_round_trip_and_pixels(tmp_path):
+    modes = ('ease-out', 'linear', 'ease-in-out', 'ease-in')
+    project = Project(width=320, height=180, fps_num=30, fps_den=1,
+                      captions=[Caption(str(i), i*20, 20, 'HELLO', slide_easing=mode)
+                                for i, mode in enumerate(modes)],
+                      caption_style=CaptionStyle(font_family=_pick_latin_font(), font_size=28,
+                                                 margin_bottom=36, animation='slide_up', animation_frames=8))
+    raw = project.to_dict()
+    assert 'slide_easing' not in raw['captions'][0] and Project.from_dict(raw) == project
+    editor = Editor(project)
+    with pytest.raises(ValueError):
+        editor.update_caption('1', slide_easing='bogus')
+    assert editor.project.to_dict() == raw
+    engine = RenderEngine(timeout=60)
+    try:
+        frames = _decode_rgb(engine.render(editor.project, tmp_path / 'easing.mp4'))
+        ys = [np.argwhere(frames[i*20+2] > 42)[:, 0].mean() for i in range(4)]
+        assert np.isfinite(ys).all() and all(b - a > 1 for a, b in zip(ys, ys[1:]))
+        assert np.ptp([np.argwhere(frames[i*20+12] > 160)[:, 0].mean() for i in range(4)]) < 1
+    finally:
+        engine.close()

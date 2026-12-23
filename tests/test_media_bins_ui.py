@@ -408,3 +408,17 @@ def test_add_audio_suggests_unlocking_when_every_audio_destination_is_locked(win
         'Unlock or add an audio track, then choose it in the track menu.')
     assert not window.project.clips and not window.test_warnings
     assert window.editor.revision == rev and len(window.editor._undo) == undo
+
+
+def test_default_bin_rail_displays_audio_library_without_scrolling(window, app):
+    from lumen.ui_media_bins import AUDIO_MEDIA, ROLE
+    window.resize(1440,900)
+    window.show()
+    for _ in range(6):
+        app.processEvents()
+    tree = window.media_tree
+    audio = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+                 if tree.topLevelItem(i).data(0,ROLE) == AUDIO_MEDIA)
+    area = tree.visualItemRect(audio)
+    assert area.isValid() and tree.viewport().rect().contains(area)
+    assert tree.itemAt(area.center()) is audio

@@ -217,6 +217,10 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
     validate_white_balance(grade.white_balance_enabled, grade.white_balance_gains)
     if bypass or not grade.enabled:
         return x
+    if grade.lut_before_grade and grade.lut_path and grade.lut_strength > 0:
+        mapped = apply_lut(x, load_cube(grade.lut_path))
+        strength = np.float32(grade.lut_strength)
+        x = mapped if strength == 1 else x*(1-strength)+mapped*strength
     if grade.qualifier.enabled and grade.qualifier.window_keyframes:
         raise ValueError('Animated windows require evaluate_grade at an explicit clip-relative timeline frame.')
     lift = _finite(getattr(grade, 'lift', [0, 0, 0]))
@@ -290,7 +294,7 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
             grade.qualifier.saturation != 1 or grade.qualifier.hue_shift != 0):
         x = (apply_qualifier(x, grade.qualifier, cancel=cancel)
              if cancel is not None else apply_qualifier(x, grade.qualifier))
-    if grade.lut_path and grade.lut_strength > 0:
+    if not grade.lut_before_grade and grade.lut_path and grade.lut_strength > 0:
         mapped = apply_lut(x, load_cube(grade.lut_path))
         # Blend at the same post-selective-curve, encoded Rec.709 stage as the full LUT.
         # Zero strength never samples/clamps; full strength preserves prior math.

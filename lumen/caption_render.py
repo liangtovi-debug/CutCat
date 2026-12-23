@@ -567,7 +567,7 @@ def _filter_path(path):
 def _write_caption_textfile(cache_dir, text: str) -> Path:
     digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
     textfile = Path(cache_dir) / (digest + '.txt')
-    textfile.write_text(text, encoding='utf-8')
+    textfile.write_text(text, encoding='utf-8', newline='\n')
     return textfile
 
 
@@ -602,31 +602,50 @@ def _fade_alpha_expr(first: int, stop: int, fade_in: int, fade_out: int) -> str:
     )
 
 
-def _caption_tracking_expr(keys, *, first: int, field: str) -> str | None:
+def _caption_tracking_expr(keys, *, first: int, field: str, rate_ratio=1, origin=None) -> str | None:
+    """Balanced piecewise expression keeps 128-point cues below parser depth limits."""
     if not keys:
         return None
     rows = sorted(keys, key=lambda item: int(item['frame']))
-    local = f'(n-{first})'
-    expression = str(float(rows[-1][field]))
-    for index in range(len(rows) - 2, -1, -1):
-        left = rows[index]
-        right = rows[index + 1]
-        lf = int(left['frame']); rf = int(right['frame'])
-        lv = float(left[field]); rv = float(right[field])
-        if right.get('interpolation', 'linear') == 'hold' or rf <= lf:
-            value = str(lv)
-        else:
-            value = f'({lv:.12g}+({rv - lv:.12g})*({local}-{lf})/{rf - lf})'
-        expression = f'if(lt({local},{rf}),{value},{expression})'
-    first_value = float(rows[0][field])
-    return f'if(lt({local},{int(rows[0]["frame"])}),{first_value:.12g},{expression})'
+    local = f'n-{first}' if first >= 0 else f'n+{-first}'
+    if rate_ratio != 1:
+        local = f'((n-({float(origin if origin is not None else first):.14g}))/{float(rate_ratio):.14g})'
+
+    def segment(i, j):
+        if i == j:
+            return str(float(rows[i][field]))
+        if i + 1 == j:
+            a, b = rows[i], rows[j]
+            if b['interpolation'] == 'hold':
+                return str(float(a[field]))
+            slope = (b[field]-a[field]) / (b['frame']-a['frame'])
+            return f'({a[field]:.12g}+({slope:.12g})*(({local})-{a["frame"]}))'
+        mid = (i+j)//2
+        return f'if(lt({local},{rows[mid]["frame"]}),{segment(i,mid)},{segment(mid,j)})'
+
+    expr = segment(0,len(rows)-1)
+    start, end = rows[0], rows[-1]
+    return (f'if(lt({local},{start["frame"]}),{start[field]:.12g},'
+            f'if(gte({local},{end["frame"]}),{end[field]:.12g},{expr}))')
+
+
+def _slide_remaining(first, fi, easing):
+    t = f"((n-{first})/{fi})"
+    if easing == 'linear':
+        return f"(1-{t})"
+    if easing == 'ease-in':
+        return f"(1-pow({t},2))"
+    if easing == 'ease-in-out':
+        return f"(1-pow({t},2)*(3-2*{t}))"
+    return f"pow(1-(n-{first})/{fi},2)"
 
 
 def _animated_caption_filters(font, layout, style, cache_dir, *,
                               first: int, stop: int, bottom_margin: int,
                               project_height: int, anim_frames: int,
                               base_x: str = '(w-text_w)/2',
-                              base_y: str | None = None) -> list[str]:
+                              base_y: str | None = None,
+                              slide_easing: str = 'ease-out') -> list[str]:
     span = stop - first
     anim = getattr(style, 'animation', 'none') or 'none'
     base_textfile = _write_caption_textfile(cache_dir, layout.text)
@@ -659,7 +678,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
     if anim in ('slide_up', 'slide_down'):
         travel = max(16, min(project_height // 4, round(style.font_size * 0.85)))
         sign = '+' if anim == 'slide_up' else '-'
-        y_expr = f"'{y_default}{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
+        y_expr = f"'{y_default}{sign}if(lt(n-{first},{fi}),{travel}*{_slide_remaining(first, fi, slide_easing)},0)'"
         return [_drawtext_stage(
             font, base_textfile,
             font_size=style.font_size, color=style.color,
@@ -673,7 +692,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
     if anim in ('slide_left', 'slide_right'):
         travel = max(24, min(project_height // 2, round(style.font_size * 2.2)))
         sign = '+' if anim == 'slide_left' else '-'
-        x_expr = f"'{base_x}{sign}if(lt(n-{first},{fi}),{travel}*pow(1-(n-{first})/{fi},2),0)'"
+        x_expr = f"'{base_x}{sign}if(lt(n-{first},{fi}),{travel}*{_slide_remaining(first, fi, slide_easing)},0)'"
         return [_drawtext_stage(
             font, base_textfile,
             font_size=style.font_size, color=style.color,
@@ -879,12 +898,12 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
     custom_available_height = project.height - 2 * v_pad
     style_offset_x = int(getattr(style, 'offset_x', 0) or 0)
     filters = []
-    for caption in sorted(project.captions, key=lambda c: (c.start, c.id)):
+    for caption in sorted(project.captions, key=lambda c: (c.layer, c.start, c.id)):
         if check is not None: check()
         horizontal_margin = base_horizontal_margin + caption_render_padding(
             style.font_size, style.outline_width, caption.text)
         available_width = project.width - 2 * horizontal_margin
-        has_custom_y = getattr(caption, 'pos_y', None) is not None
+        has_custom_y = caption.pos_y is not None or bool(caption.tracking_keyframes)
         avail_h = custom_available_height if has_custom_y else default_available_height
         try:
             layout = layout_caption(caption.text, font, style.font_size,
@@ -901,8 +920,10 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
         stop = math.ceil((caption.end - frame_offset) * rate_ratio)
         pos_x = getattr(caption, 'pos_x', None)
         pos_y = getattr(caption, 'pos_y', None)
-        tracking_x = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='x')
-        tracking_y = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='y')
+        tracking_x = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='x',
+                                            rate_ratio=rate_ratio, origin=(caption.start-frame_offset)*rate_ratio)
+        tracking_y = _caption_tracking_expr(getattr(caption, 'tracking_keyframes', ()), first=first, field='y',
+                                            rate_ratio=rate_ratio, origin=(caption.start-frame_offset)*rate_ratio)
         if tracking_x is not None:
             base_x = f"'max({horizontal_margin},min(w-text_w-{{margin}},({tracking_x})*w-text_w/2))'".format(margin=horizontal_margin)
         elif pos_x is not None:
@@ -914,7 +935,7 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
         else:
             base_x = f"'max({horizontal_margin},min(w-text_w-{horizontal_margin},(w-text_w)/2))'"
         if tracking_y is not None:
-            base_y = f"'max({v_pad},min(h-text_h,({tracking_y})*h-text_h/2))'"
+            base_y = f"'max({v_pad},min(h-text_h-{v_pad},({tracking_y})*h-text_h/2))'"
         elif pos_y is not None:
             cy_px = round(float(pos_y) * project.height)
             base_y = f"'max({v_pad},min(h-text_h-{v_pad},{cy_px}-text_h/2))'"
@@ -931,6 +952,6 @@ def caption_filters(project, cache_dir, *, check=None, frame_offset=0, run_proce
             font, layout, style, cache_dir,
             first=first, stop=stop, bottom_margin=bottom_margin,
             project_height=project.height, anim_frames=anim_frames,
-            base_x=eff_base_x, base_y=eff_base_y,
+            base_x=eff_base_x, base_y=eff_base_y, slide_easing=caption.slide_easing,
         ))
     return filters

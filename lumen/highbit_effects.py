@@ -20,9 +20,13 @@ from .media import ffmpeg_binary
 from .overlay_render import effect_filters, OverlayRenderError
 from .vignette_shape import shaped_vignette_filter, validated_vignette_shape
 
-UNSUPPORTED_EFFECT_ERROR = ('ProRes 10-bit SDR export supports Gaussian blur and radial vignette only. '
+RGB16_COLOR_EFFECTS = frozenset({'negative', 'monochrome', 'saturation_boost', 'sepia_tone'})
+RGB16_EFFECTS = RGB16_COLOR_EFFECTS | {'blur', 'vignette'}
+UNSUPPORTED_EFFECT_ERROR = ('ProRes 10-bit SDR export supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone. '
                             'Other unverified clip effects are blocked. '
                             'Disable them or choose H.264 8-bit.')
+RGB16_COLOR_ERROR = ('This FFmpeg build cannot apply the selected color effect directly to 16-bit RGB video. '
+                     'Choose H.264 8-bit or install a compatible FFmpeg build.')
 HIGHBIT_EFFECT_ERROR = ('This FFmpeg build cannot apply Gaussian blur directly to 16-bit RGB video. '
                        'Choose H.264 8-bit or install a compatible FFmpeg build.')
 
@@ -38,6 +42,38 @@ def _vignette_filter(amount):
     gain = f'pow(cos({angle}*hypot(trunc(X-W/2),trunc(Y-H/2))/hypot(W/2,H/2)),4)'
     # Nearest is essential: bilinear sampling can clamp the last row/column.
     return 'geq=' + ':'.join(f"{c}='{c}(X,Y)*{gain}'" for c in 'rgb') + ':interpolation=nearest'
+
+
+def project_picture_effects(project):
+    """Include enabled adjustment layers in profile checks and scalar dispatch."""
+    for clip in project.clips:
+        if project.is_video_track(clip.track):
+            yield from clip.effects
+    for layer in getattr(project, 'effect_clips', ()):
+        if layer.enabled:
+            yield from layer.effects
+
+
+def _color_filter(kind, amount):
+    """Pointwise, full-range encoded Rec.709, with explicit rounding before storage."""
+    channels = ('r(X,Y)', 'g(X,Y)', 'b(X,Y)')
+    luma = '(0.2126*r(X,Y)+0.7152*g(X,Y)+0.0722*b(X,Y))'
+    if kind == 'negative':
+        target = [f'(65535-{c})' for c in channels]
+    elif kind == 'monochrome':
+        target = [luma] * 3
+    elif kind == 'saturation_boost':
+        target = [f'({c}+1.4*({c}-{luma}))' for c in channels]
+    elif kind == 'sepia_tone':
+        target = ['(0.393*r(X,Y)+0.769*g(X,Y)+0.189*b(X,Y))',
+                  '(0.349*r(X,Y)+0.686*g(X,Y)+0.168*b(X,Y))',
+                  '(0.272*r(X,Y)+0.534*g(X,Y)+0.131*b(X,Y))']
+    else:
+        raise OverlayRenderError(UNSUPPORTED_EFFECT_ERROR)
+    strength = format(float(amount), '.17g')
+    planes = [f"{c[0]}='clip(round({c}+{strength}*({t}-{c})),0,65535)'"
+              for c, t in zip(channels, target)]
+    return 'geq=' + ':'.join(planes) + ':interpolation=nearest'
 
 
 def highbit_effect_filters(effects):
@@ -58,6 +94,8 @@ def highbit_effect_filters(effects):
                 ordered.append(_vignette_filter(effect.amount))
             else:
                 ordered.append(shaped_vignette_filter(effect.amount, radius, feather))
+        elif effect.kind in RGB16_COLOR_EFFECTS:
+            ordered.append(_color_filter(effect.kind, effect.amount))
         else:
             raise OverlayRenderError(UNSUPPORTED_EFFECT_ERROR)
     return ['format=gbrp16le', *ordered, 'format=gbrp16le']
@@ -105,13 +143,15 @@ def ensure_highbit_effects(project, timeout, cancel, error_type, cancelled_type)
     """Require observed native RGB16 effects, with bounded cancellation/cleanup."""
     if cancel is not None and cancel.is_set():
         raise cancelled_type('Render cancelled.')
-    effects = [e for c in project.clips if project.is_video_track(c.track) for e in getattr(c, 'effects', [])]
+    effects = list(project_picture_effects(project))
     try:
         filters = highbit_effect_filters(effects)
     except (ValueError, OverlayRenderError) as exc:
         raise error_type(str(exc)) from exc
     if not filters:
         return
+    for kind in sorted({e.kind for e in effects if e.enabled and e.amount > 0} & RGB16_COLOR_EFFECTS):
+        _run_color_probe(kind, timeout, cancel, error_type, cancelled_type)
     # Match the final compositor's scalar execution, including the narrow
     # image regression. This is a precision choice, not a format-only check.
     if any(e.enabled and e.amount > 0 and e.kind == 'blur' for e in effects):
@@ -133,8 +173,7 @@ def ensure_highbit_effects(project, timeout, cancel, error_type, cancelled_type)
 
 def highbit_effect_input_options(project):
     """Global FFmpeg flags only for exports containing effective video blur."""
-    if any(e.enabled and e.amount > 0 and e.kind == 'blur'
-           for c in project.clips if project.is_video_track(c.track) for e in getattr(c, 'effects', [])):
+    if any(e.enabled and e.amount > 0 and e.kind == 'blur' for e in project_picture_effects(project)):
         return ['-cpuflags', '0']
     return []
 
@@ -203,7 +242,7 @@ def _vignette_probe_samples(width, height):
 def _run_vignette_probe(timeout, cancel, error_type, cancelled_type, width, height):
     """No cached capability; bounded raw I/O, deterministic geometry and cleanup."""
     original, expected = _vignette_probe_samples(width, height)
-    _run_vignette_probe_data(timeout, cancel, error_type, cancelled_type, width, height,
+    _run_rgb16_probe(timeout, cancel, error_type, cancelled_type, width, height,
                             original, expected, _vignette_filter(.65))
 
 
@@ -230,12 +269,35 @@ def _shaped_vignette_probe_samples(width, height, radius, feather):
 def _run_shaped_vignette_probe(timeout, cancel, error_type, cancelled_type,
                                width, height, radius, feather):
     original, expected = _shaped_vignette_probe_samples(width, height, radius, feather)
-    _run_vignette_probe_data(timeout, cancel, error_type, cancelled_type, width, height,
+    _run_rgb16_probe(timeout, cancel, error_type, cancelled_type, width, height,
                             original, expected, shaped_vignette_filter(.65, radius, feather))
 
 
-def _run_vignette_probe_data(timeout, cancel, error_type, cancelled_type, width, height,
-                             original, expected, filter_graph):
+def _run_color_probe(kind, timeout, cancel, error_type, cancelled_type):
+    # A one-code ramp in each channel must survive this operator. Deliberately
+    # test a fractional strength, so bypass, binary-only and 8-bit paths fail.
+    rgb = [(10001+i, 21009+i, 31515+i) for i in range(32)]
+    def planar(samples):
+        return [colour[channel] for channel in (1, 2, 0) for colour in samples]
+    out = []
+    for r, g, b in rgb:
+        source = (r, g, b)
+        y = (2126*r + 7152*g + 722*b) / 10000
+        target = {
+            'negative': [65535-x for x in source],
+            'monochrome': [y]*3,
+            'saturation_boost': [y + 2.4*(x-y) for x in source],
+            'sepia_tone': [(393*r+769*g+189*b)/1000, (349*r+686*g+168*b)/1000,
+                           (272*r+534*g+131*b)/1000],
+        }[kind]
+        out.append([round(.25*x + .75*z) for x, z in zip(source, target)])
+    _run_rgb16_probe(timeout, cancel, error_type, cancelled_type, 8, 4,
+                             struct.pack('<96H', *planar(rgb)), planar(out),
+                             _color_filter(kind, .75), failure=RGB16_COLOR_ERROR)
+
+
+def _run_rgb16_probe(timeout, cancel, error_type, cancelled_type, width, height,
+                             original, expected, filter_graph, *, failure=VIGNETTE_ERROR):
     """Shared lifecycle only; default fixture, expression and probe paths stay exact."""
     command = [ffmpeg_binary(), '-hide_banner', '-v', 'error', '-nostdin',
                '-filter_threads', '1', '-noauto_conversion_filters',
@@ -267,12 +329,12 @@ def _run_vignette_probe_data(timeout, cancel, error_type, cancelled_type, width,
             output.seek(0)
             data = output.read(len(original) + 1)
             if process.returncode or len(data) != len(original):
-                raise error_type(VIGNETTE_ERROR)
+                raise error_type(failure)
             actual = struct.unpack(f'<{len(expected)}H', data)
             if any(abs(a - b) > 1 for a, b in zip(actual, expected)):
-                raise error_type(VIGNETTE_ERROR)
+                raise error_type(failure)
         except OSError as exc:
-            raise error_type(VIGNETTE_ERROR) from exc
+            raise error_type(failure) from exc
         finally:
             if process is not None:
                 if process.poll() is None:

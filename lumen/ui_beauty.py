@@ -17,12 +17,12 @@ import numpy as np
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QInputDialog, QListWidgetItem, QPushButton,
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QListWidgetItem, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .beauty import (
-    BEAUTY_FIELDS, BeautySettings, WINK_BEAUTY_PRESETS,
+    BEAUTY_FIELDS, ADVANCED_FIELDS, SIDE_FIELDS, BeautySettings, WINK_BEAUTY_PRESETS,
     delete_custom_beauty_recipe, load_custom_beauty_recipes, save_custom_beauty_recipe,
 )
 from .color_widgets import ResolveSliderBar
@@ -60,19 +60,19 @@ _WINK_GROUPS = (
         ('eye_height', 'Eye Height', 'Fine vertical eye opening control anchored to both eye landmarks'),
         ('eye_length', 'Eye Length', 'Fine horizontal eye length control inside the face ROI'),
         ('eye_distance', 'Eye Distance', 'Adjust perceived eye spacing with a bounded face-local warp'),
-        ('brow_high', 'Brow Height', 'Raise the brow expression with a bounded brow-local highlight'),
+        ('brow_high', 'Brow Height', 'Raise the estimated brow region above each eye'),
         ('bright_eyes', 'Bright Eyes', 'Iris luminance lift and crisp lash/brow sparkle'),
         ('slim_nose', 'Slim Nose', 'Delicate nose-wing contour refinement anchored at the nose tip'),
-        ('nose_shrink', 'Nose Shrink', 'Reduce nose width while protecting the surrounding skin'),
+        ('nose_shrink', 'Nose Shrink', 'Reduce the width and height of the nose tip'),
         ('nose_bridge', 'Nose Bridge', 'Lift the nose bridge highlight for a more dimensional profile'),
-        ('nose_mountain', 'Nose Mountain', 'Shape the upper bridge contour with a restrained local highlight'),
+        ('nose_mountain', 'Nose Root', 'Shape the upper bridge contour with a restrained local highlight'),
         ('mouth_width', 'Mouth Width', 'Fine mouth-width adjustment locked to the detected mouth mask'),
     )),
     ('makeup', 'Makeup', '#ff8aa8', (
         ('rosy', 'Peach Blush', 'Healthy translucent peach-pink blush anchored on apple cheeks'),
         ('rouge', 'Rouge', 'Independent cheek rouge intensity, separate from skin whitening'),
         ('lip_tint', 'Lip Tint', 'Mouth-locked rose-coral gloss without tinting red clothes or props'),
-        ('lip_plump', 'Lip Plump', 'Increase lip presence using a bounded mouth-local color and shape pass'),
+        ('lip_plump', 'Lip Plump', 'Increase lip height while keeping the mouth center fixed'),
         ('whiten_teeth', 'Whiten Teeth', 'Conservative inner-mouth de-yellowing and teeth brightening'),
         ('contour', '3D Sculpt', 'T-zone highlight and outer jawline shadow for facial dimension'),
         ('eyebrow', 'Eyebrow', 'Darken and define eyebrows within the brow semantic mask'),
@@ -80,12 +80,12 @@ _WINK_GROUPS = (
         ('eyeshadow', 'Eyeshadow', 'Add a soft color wash around the eye socket'),
         ('eyelash', 'Eyelash', 'Increase lash contrast using the protected eye and brow masks'),
         ('eye_pupil', 'Eye Sparkle', 'Lift iris and catchlight brightness inside detected eyes'),
-        ('hair_volume', 'Hair Volume', 'Reserved hair-aware control for the local hair segmentation pass'),
+        ('hair_volume', 'Hair Volume', 'Lift the crown using head geometry. Check fine background edges near the hair.'),
     )),
     ('hd', 'Light & HD', '#63d8ff', (
         ('relight', 'Face Relight', 'Wink 3D studio softbox fill light centered on the detected face'),
         ('hd_sharpen', 'HD Clarify', 'Skin-protected adaptive edge restoration for crisp hair and eyes'),
-        ('denoise', 'Denoise', 'Clean low-light chroma grain and compression artifacts'),
+        ('denoise', 'Portrait denoise', 'Clean low-light chroma grain and compression artifacts'),
     )),
 )
 
@@ -194,7 +194,32 @@ class BeautyPanelMixin:
         self.beauty_face_avatar_layout.setContentsMargins(0, 0, 0, 0)
         self.beauty_face_avatar_layout.setSpacing(6)
         face_v.addWidget(self.beauty_face_avatar_host)
+        self.mesh_enabled = QCheckBox(tr('478-point face mesh'))
+        self.mesh_enabled.setToolTip(tr('Follow eyes, eyebrows, iris and lips with a local Face Landmarker model.'))
+        self.mesh_enabled.toggled.connect(self._mesh_changed)
+        face_v.addWidget(self.mesh_enabled)
+        import_row = QHBoxLayout()
+        self.load_mesh = self._button(tr('Import mesh'), lambda: self._import_portrait_model('face'))
+        self.load_pose = self._button(tr('Import pose'), lambda: self._import_portrait_model('body'))
+        for button in (self.load_mesh, self.load_pose):
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            import_row.addWidget(button, 1)
+        face_v.addLayout(import_row)
+        self.waist_label = QLabel('')
+        self.waist_slider = ResolveSliderBar(0., 1., 0., step=.02, accent='#a98bff')
+        self.waist_slider.setAccessibleName(tr('Waist shaping'))
+        self.waist_slider.setToolTip(tr('One upright person with visible shoulders and hips. Low confidence skips this frame.'))
+        self.waist_slider.committed.connect(lambda v: self._on_beauty_slider_committed('waist_slim', v))
+        self.waist_slider.previewed.connect(self._preview_waist)
+        face_v.addWidget(self.waist_label)
+        face_v.addWidget(self.waist_slider)
+        from .portrait_models import MODELS, model_root
+        self._portrait_assets = {k for k, (name, _, _) in MODELS.items() if (model_root()/name).is_file()}
         layout.addWidget(face_card)
+        from .ui_semantic_portrait import SemanticPortraitPanel
+        self.semantic_portrait = SemanticPortraitPanel(self)
+        layout.addWidget(self.semantic_portrait)
 
         # Master Beauty Strength Slider (Wink global recipe intensity 0-100%)
         ms_row = QHBoxLayout()
@@ -215,6 +240,9 @@ class BeautyPanelMixin:
         self.beauty_master_slider.previewed.connect(self._on_beauty_master_previewed)
         self.beauty_master_slider.committed.connect(self._on_beauty_master_committed)
         layout.addWidget(self.beauty_master_slider)
+        from .ui_beauty_precision import PrecisionPanel
+        self.beauty_precision = PrecisionPanel(self)
+        layout.addWidget(self.beauty_precision)
 
         # Built-in Free Wink Beauty Recipes Gallery (7 visual cards in a tidy 4x2 compact grid)
         self.beauty_preset_gallery = AssetGallery(
@@ -387,6 +415,7 @@ class BeautyPanelMixin:
         self.beauty_master_label.setText(tr('Master strength'))
         self.beauty_save_recipe_button.setText(tr('Save recipe'))
         self._reload_custom_beauty_recipes_combo()
+        self.beauty_precision.retranslate()
         for group_key, group_label, _accent, _fields in _WINK_GROUPS:
             if group_key in self.beauty_sub_buttons:
                 self.beauty_sub_buttons[group_key].setText(tr(group_label))
@@ -599,6 +628,35 @@ class BeautyPanelMixin:
         if qm is not None:
             qm.refresh_live_frame(force_bypass=False, prefer_crisp=True)
 
+    def _import_portrait_model(self, kind):
+        from .portrait_models import install, MODELS
+        name = MODELS[kind][0]
+        title = tr('Choose local model · {name}', name=name)
+        src, _ = QFileDialog.getOpenFileName(self, title, '', name + ' (' + name + ')')
+        if not src:
+            return
+        try:
+            install(kind, src)
+        except Exception:
+            QMessageBox.warning(self, title, tr('Import failed. Check the original model file and version.'))
+            return
+        self._portrait_assets.add(kind)
+        self.refresh_beauty_controls()
+        self.statusBar().showMessage(tr('Verified and installed {name} locally.', name=name), 6000)
+
+    def _mesh_changed(self, checked):
+        if self._beauty_syncing:
+            return
+        clip = self._selected_beauty_clip()
+        if self._beauty_edit_allowed(clip):
+            updated = copy.deepcopy(clip.beauty)
+            updated.use_face_mesh = bool(checked)
+            self._commit_beauty_settings(updated, tr('Portrait beauty updated.'))
+
+    def _preview_waist(self, value):
+        self.waist_label.setText(tr('Waist shaping · {value}%', value=round(value * 100)))
+        self._on_beauty_slider_previewed('waist_slim', value)
+
     def refresh_beauty_controls(self) -> None:
         if not hasattr(self, 'beauty_sliders'):
             return
@@ -619,6 +677,12 @@ class BeautyPanelMixin:
             self.beauty_compare_button.setEnabled(editable and settings.is_active())
             self.beauty_distinguish_faces.setChecked(bool(settings.distinguish_faces))
             self.beauty_distinguish_faces.setEnabled(editable)
+            self.mesh_enabled.setChecked(settings.use_face_mesh)
+            self.mesh_enabled.setEnabled(editable and ('face' in self._portrait_assets or settings.use_face_mesh))
+            self.waist_slider.set_value(settings.waist_slim)
+            self.waist_slider.setEnabled(editable and ('body' in self._portrait_assets or settings.waist_slim > 0.))
+            self.waist_label.setText(tr('Waist shaping · {value}%', value=round(settings.waist_slim * 100)))
+            self.semantic_portrait.refresh(settings, editable)
             self.beauty_master_slider.set_value(float(settings.master_strength))
             self.beauty_master_slider.setEnabled(editable)
             self.beauty_master_value.setText(f'{int(round(float(settings.master_strength) * 100))}%')
@@ -629,7 +693,8 @@ class BeautyPanelMixin:
             self.beauty_sync_track_button.setEnabled(editable)
             self.beauty_reset_button.setEnabled(editable)
 
-            active_count = 0
+            self.beauty_precision.refresh(settings,editable)
+            active_count = sum(getattr(settings,k)!=0 for k in ADVANCED_FIELDS) + int(bool(settings.retouch_strokes))
             for field_name in BEAUTY_FIELDS:
                 val = float(getattr(settings, field_name, 0.0))
                 if val > 0.0:
@@ -694,9 +759,9 @@ class BeautyPanelMixin:
         if not self._beauty_edit_allowed(clip):
             return
         preview = copy.deepcopy(clip.beauty)
-        val = max(0.0, min(1.0, round(float(value), 4)))
+        val = max(-1. if field_name in SIDE_FIELDS else 0., min(1., round(float(value), 4)))
         setattr(preview, field_name, val)
-        if val > 0.0:
+        if val != 0.:
             preview.enabled = True
         self._push_live_beauty_preview(clip, preview)
 
@@ -734,11 +799,11 @@ class BeautyPanelMixin:
         if not self._beauty_edit_allowed(clip):
             return
         updated = copy.deepcopy(clip.beauty)
-        val = max(0.0, min(1.0, round(float(value), 4)))
+        val = max(-1. if field_name in SIDE_FIELDS else 0., min(1., round(float(value), 4)))
         if abs(getattr(updated, field_name) - val) < 1e-6 and (val == 0.0 or updated.enabled):
             return
         setattr(updated, field_name, val)
-        if val > 0.0:
+        if val != 0.:
             updated.enabled = True
         self._commit_beauty_settings(updated, tr('Portrait beauty updated.'))
 
@@ -760,6 +825,12 @@ class BeautyPanelMixin:
             # Preserve the user's current Distinguish Faces selection when switching recipes
             updated.distinguish_faces = clip.beauty.distinguish_faces
             updated.target_face_index = clip.beauty.target_face_index
+            updated.use_face_mesh = clip.beauty.use_face_mesh
+            updated.waist_slim = clip.beauty.waist_slim
+            for key in (*ADVANCED_FIELDS,'retouch_strokes'):
+                setattr(updated,key,copy.deepcopy(getattr(clip.beauty,key)))
+            for field in ('use_selfie_mask', 'use_feature_mask', 'tint_region', 'tint_rgb', 'tint_mix'):
+                setattr(updated, field, getattr(clip.beauty, field))
         if updated == clip.beauty:
             return False
         msg = tr('Portrait beauty reset.') if preset_key == 'reset' else tr('Applied portrait beauty preset.')
@@ -777,7 +848,9 @@ class BeautyPanelMixin:
             if not ok or not text.strip():
                 return None
             name = text.strip()
-        entry = save_custom_beauty_recipe(name, clip.beauty)
+        recipe=copy.deepcopy(clip.beauty)
+        recipe.retouch_strokes=[]
+        entry = save_custom_beauty_recipe(name, recipe)
         self._reload_custom_beauty_recipes_combo()
         idx = self.beauty_custom_combo.findData(entry['id'])
         if idx >= 0:
@@ -799,6 +872,7 @@ class BeautyPanelMixin:
         if not self._beauty_edit_allowed(clip):
             return
         updated = BeautySettings.from_dict(found['settings'])
+        updated.retouch_strokes = copy.deepcopy(clip.beauty.retouch_strokes)
         updated.distinguish_faces = clip.beauty.distinguish_faces
         updated.target_face_index = clip.beauty.target_face_index
         self._commit_beauty_settings(updated, tr('Applied saved recipe "{name}".', name=found['name']))
@@ -825,7 +899,11 @@ class BeautyPanelMixin:
         targets = [c for c in self.editor.project.clips if c.track == clip.track]
         if not targets:
             return False
-        payload = {c.id: {'beauty': copy.deepcopy(clip.beauty)} for c in targets}
+        payload = {}
+        for target in targets:
+            spec=copy.deepcopy(clip.beauty)
+            spec.retouch_strokes=copy.deepcopy(target.beauty.retouch_strokes)
+            payload[target.id]={'beauty':spec}
         result = self.edit(lambda: self.editor.update_clips_batch(payload))
         if result is None:
             return False

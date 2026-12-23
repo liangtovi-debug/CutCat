@@ -255,12 +255,15 @@ class RenderEngine:
             fingerprint += list(_lut_fingerprint(clip.grade.lut_path))
         from .beauty import BEAUTY_ALGORITHM, apply_beauty_rgb, has_active_beauty
         beauty_active = has_active_beauty(clip)
-        cutout_active = any(e.enabled and e.kind == 'portrait_cutout' for e in getattr(clip, 'effects', []))
+        from .foreground_matting import cutout_spans
+        cutouts = cutout_spans(project, clip)
         if beauty_active:
             fingerprint.append((BEAUTY_ALGORITHM, clip.beauty.to_dict()))
-        if cutout_active:
+        if cutouts:
             from .foreground_matting import model_path
-            fingerprint.append(('modnet-portrait-cutout-v1', str(model_path())))
+            model = model_path()
+            fingerprint.append(('modnet-straight-alpha-v2', cutouts, str(model),
+                                model.stat().st_mtime_ns if model else None))
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mkv')
         with self._cache_lock:
@@ -276,9 +279,19 @@ class RenderEngine:
                           and mapping.source_out - mapping.source_in == clip.duration)
                 sample_indices = None
                 bridge_options = {'preserve_decoded_frames': True} if exact_video_frames else {}
-                if exact_video_frames:
+                if exact_video_frames and legacy:
                     temporal = [f'trim=start_frame={int(mapping.source_in)}:end_frame={int(mapping.source_out)}',
                                 f'settb=expr={project.fps_den}/{project.fps_num}', 'setpts=N']
+                elif exact_video_frames:
+                    # CFR transition sources are proven by decoded frame index.
+                    # Trim to the needed span, then repeat/skip input pictures
+                    # on the original rational grid, never a rounded seek.
+                    origin = math.floor(mapping.source_in)
+                    last = math.floor(mapping.source_in + (end - 1) * mapping.speed)
+                    temporal = [f'trim=start_frame={origin}:end_frame={last + 1}',
+                                f'settb=expr={project.fps_den}/{project.fps_num}', 'setpts=N']
+                    sample_indices = (math.floor(mapping.source_in + k * mapping.speed) - origin
+                                      for k in range(end))
                 elif legacy:
                     start_sec = clip.source_in / fps
                     if start_sec >= 5.0:
@@ -306,7 +319,7 @@ class RenderEngine:
                     temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                                 f'trim=end_frame={last + 1}']
                 spatial = [*source_rgb_filters(source, self.timeout, RenderError, color_info),
-                           *fitted_picture_filters(project.width, project.height)]
+                           *fitted_picture_filters(project.width, project.height, color_info)]
                 filters = [*temporal, *spatial,
                            f'pad={project.width}:{project.height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
                 if frame_window is not None:
@@ -349,19 +362,15 @@ class RenderEngine:
                     bridge_options['normalized_transform'] = normalized_restoration(
                         clip.restoration, active_size, project.width, project.height,
                         cancel, RenderCancelled)
-                if beauty_active or cutout_active:
+                if beauty_active:
                     from .face_detect import FaceTrackSmoother
                     beauty_spec = deepcopy(clip.beauty)
                     beauty_tracker = FaceTrackSmoother(alpha=0.60, hold_frames=3)
-                    def post_grade(frame_rgb, s=beauty_spec, trk=beauty_tracker,
-                                   use_beauty=beauty_active, use_cutout=cutout_active):
-                        output = apply_beauty_rgb(frame_rgb, s, tracker=trk) if use_beauty else frame_rgb
-                        if use_cutout:
-                            from .foreground_matting import portrait_matte_rgb_u8
-                            matte = portrait_matte_rgb_u8(np.rint(np.clip(output, 0, 1) * 255).astype(np.uint8))
-                            output = output * matte[..., None]
-                        return output
-                    bridge_options['post_grade_transform'] = post_grade
+                    bridge_options['post_grade_transform'] = partial(
+                        apply_beauty_rgb, settings=beauty_spec, tracker=beauty_tracker)
+                if cutouts:
+                    from .foreground_matting import portrait_alpha_transform
+                    bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)
                 try:
                     grade_segment(source, temporary, clip.grade, project.width, project.height,
                                   filters, rate, self.timeout, cancel, RenderError, RenderCancelled,
@@ -509,7 +518,7 @@ class RenderEngine:
 
     def _compile(self, project, cancel=None, progress=None, export_profile='h264_8bit', *,
                  filter_complex_threads=1, frame_window=None, delivery_filters="", overlay_flow_timing=None,
-                 _compound_depth: int = 0):
+                 _compound_depth: int = 0, _monitor_still=False):
         check_cancel = _cancel_check(cancel)
         check_cancel()
         if type(filter_complex_threads) is not int or filter_complex_threads not in (1, 2, 4):
@@ -528,7 +537,7 @@ class RenderEngine:
         range_start = 0
         if frame_window is not None:
             from .range_preview import validate_range
-            validate_range(project, *frame_window)
+            validate_range(project, *frame_window, monitor_still=_monitor_still)
             if profile.high_bit:
                 raise RenderError('Range playback supports Rec.709 SDR H.264 only.')
             from .range_audio_mix import RangeAudioMixBuilder
@@ -716,6 +725,8 @@ class RenderEngine:
                     has_active_mask, has_active_spatial_key, mask_alpha_filters, spatial_key_filters,
                 )
                 beauty_active = has_active_beauty(clip)
+                from .foreground_matting import cutout_spans
+                cutout = bool(cutout_spans(project, clip))
                 mask_active = has_active_mask(clip)
                 skey_active = has_active_spatial_key(clip)
                 blend_mode = getattr(clip.composite, 'blend_mode', 'normal') or 'normal'
@@ -723,24 +734,24 @@ class RenderEngine:
                 shaped_rgb8 = not profile.high_bit and (
                     has_active_shaped_vignette(getattr(clip, 'effects', []))
                     or has_active_rgb8_effect(getattr(clip, 'effects', []))
-                    or mask_active
+                    or mask_active or cutout
                     or skey_active
                     or blend_mode != 'normal'
                 )
                 alpha_rgb8 = not profile.high_bit and (
                     has_active_alpha_effect(getattr(clip, 'effects', []))
-                    or mask_active
+                    or mask_active or cutout
                     or skey_active
                 )
                 composite_active = bool(clip.motion_keyframes) or not clip.composite.is_legacy()
                 use_composite = (composite_active and blend_mode == 'normal') or (alpha_rgb8 and not clip.transform.is_identity() and blend_mode == 'normal')
                 if profile.high_bit and beauty_active:
                     raise RenderError('ProRes 10-bit SDR export does not support portrait beauty filters yet. Disable beauty or choose H.264 8-bit.')
-                if profile.high_bit and (mask_active or skey_active or blend_mode != 'normal'):
+                if profile.high_bit and (cutout or mask_active or skey_active or blend_mode != 'normal'):
                     raise RenderError('ProRes 10-bit SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.')
                 if profile.high_bit and interp_mode != 'none':
                     raise RenderError('ProRes 10-bit SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.')
-                if profile.high_bit or (composite_active and not any(
+                if profile.high_bit or (composite_active and not alpha_rgb8 and not any(
                         e.enabled and e.amount > 0 for e in getattr(clip, 'effects', []))):
                     # _graded_segment already fits/pads the project canvas in RGB16.
                     # Do not round-trip through the legacy 8-bit YUV composition path.
@@ -752,7 +763,7 @@ class RenderEngine:
                     # it negotiates RGB output changes saturated colors. Cross
                     # only the intended explicit RGB16 -> RGB8 precision boundary.
                     vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
-                          'format=gbrp', 'setsar=1']
+                          'format=gbrap' if cutout else 'format=gbrp', 'setsar=1']
                 else:
                     vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                           f'scale={project.width}:{project.height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv',
@@ -762,6 +773,13 @@ class RenderEngine:
                 elif interp_mode == 'optical_flow':
                     vf.append(f'minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1')
                 render_effects = [e for e in getattr(clip, 'effects', []) if e.kind != 'portrait_cutout']
+                # Keep the straight matte independent of RGB-only filters.
+                # Spatial and chroma keys may replace alpha, so multiply their
+                # coverage by the portrait matte before geometry and overlay.
+                preserve_matte = cutout and (render_effects or skey_active)
+                if preserve_matte:
+                    vf.append(f'split[rgba{index}][cut{index}];[cut{index}]alphaextract[matte{index}];'
+                              f'[rgba{index}]format=gbrp')
                 if render_effects:
                     from .overlay_render import effect_filters, OverlayRenderError
                     try:
@@ -785,8 +803,16 @@ class RenderEngine:
                         raise RenderError(str(exc)) from exc
                 if skey_active and not profile.high_bit:
                     vf += spatial_key_filters(clip.spatial_key, has_alpha=alpha_rgb8)
+                if preserve_matte:
+                    if skey_active or has_active_alpha_effect(render_effects):
+                        vf.append(f'format=gbrap,split[fg{index}][cov{index}];'
+                                  f'[cov{index}]alphaextract[key{index}];'
+                                  f'[key{index}][matte{index}]blend=all_mode=multiply[coverage{index}];'
+                                  f'[fg{index}][coverage{index}]alphamerge')
+                    else:
+                        vf.append(f'format=gbrp[rgb{index}];[rgb{index}][matte{index}]alphamerge')
                 if mask_active and not profile.high_bit:
-                    vf += mask_alpha_filters(clip.mask, project.width, project.height)
+                    vf += mask_alpha_filters(clip.mask, project.width, project.height, frame_offset=local_start)
                 next_video = f'over{index}'
                 if blend_mode != 'normal' and not profile.high_bit:
                     from .clip_transform import transform_filters
@@ -883,14 +909,15 @@ class RenderEngine:
             for fx_idx, ec in enumerate(fx_clips):
                 s_local = max(0, ec.start - range_start)
                 e_local = min(total_span_frames, ec.end - range_start)
-                if e_local <= s_local:
+                remaining_fx = [effect for effect in ec.effects if effect.kind != 'portrait_cutout']
+                if e_local <= s_local or not remaining_fx:
                     continue
                 try:
                     if profile.high_bit:
                         from .highbit_effects import highbit_effect_filters
-                        fx_chain = highbit_effect_filters(ec.effects)
+                        fx_chain = highbit_effect_filters(remaining_fx)
                     else:
-                        raw_fx = effect_filters(ec.effects, pad_prefix=f'fxt{fx_idx}_')
+                        raw_fx = effect_filters(remaining_fx, pad_prefix=f'fxt{fx_idx}_')
                         fx_chain = []
                         for item in raw_fx:
                             fx_chain.extend(['format=rgb24', item, 'format=gbrp']
@@ -902,7 +929,7 @@ class RenderEngine:
                 fx_gate = f'gte(n,{s_local})*lt(n,{e_local})'
                 fx_next = f'fxtrack_{fx_idx}'
                 if profile.high_bit:
-                    conv_in = 'format=gbrp16le'
+                    conv_in = 'zscale=matrixin=709:rangein=limited:matrix=gbr:range=full:dither=none,format=gbrp16le'
                     conv_out = f'format=gbrp16le,zscale=matrixin=gbr:rangein=full:matrix=709:range=limited:dither=none,format={pix_fmt}'
                     ov_fmt = 'format=yuv422p10:'
                 else:
@@ -914,6 +941,14 @@ class RenderEngine:
                     f'[fxs_{fx_idx}]{conv_in},' + ','.join(fx_chain) + f',{conv_out}[fxe_{fx_idx}]',
                     f"[fxb_{fx_idx}][fxe_{fx_idx}]overlay={ov_fmt}eof_action=pass:repeatlast=0:shortest=0:enable='{fx_gate}'[{fx_next}]",
                 ]
+                if ec.mix_keys:
+                    from .clip_motion_render import motion_expression
+                    # Both inputs retain program PTS. Resolve clip-local time
+                    # from T, including a range preview that starts mid-effect.
+                    clock = f'(round(T*{project.fps_num}/{project.fps_den})+({range_start-ec.start}))'
+                    weight = motion_expression(ec.mix_keys, 'opacity').replace('N', clock)
+                    graph[-1] = (f"[fxb_{fx_idx}][fxe_{fx_idx}]blend=all_expr='A+(B-A)*({weight})':"
+                                 f"enable='{fx_gate}'[{fx_next}]")
                 video = fx_next
         if overlay_flow_timing is not None:
             # Interpolate the picture only. Screen-space layers are applied
@@ -1091,12 +1126,11 @@ class RenderEngine:
                       or any(c.motion_keyframes or c.audio_gain_keyframes for c in project.clips))
         fd, temporary = tempfile.mkstemp(prefix='.lumen-render-', suffix=output.suffix, dir=output.parent)
         os.close(fd)
-        process = None
         try:
             with tempfile.NamedTemporaryFile(mode='w+b', delete=False) as pf:
                 progress_path = pf.name
             try:
-                with tempfile.TemporaryFile(mode='w+b') as log:
+                with tempfile.TemporaryFile(mode='w+b') as log, subprocess.EncoderJob() as job:
                     if profile.high_bit:
                         video_codec = ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0',
                                        '-pix_fmt', 'yuv422p10le']
@@ -1131,7 +1165,7 @@ class RenderEngine:
                     command = render_command(prefix, inputs, graph, suffix, self._cache_dir.name,
                                              self._cache_lock, force_file=file_graph)
                     _cancel_check(cancel)()
-                    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log)
+                    process = job.watch(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log))
                     began = time.monotonic()
                     while process.poll() is None:
                         if cancel is not None and cancel.is_set():
@@ -1176,10 +1210,7 @@ class RenderEngine:
                     progress(1.0)
                 return output
             finally:
-                # Windows cannot unlink the progress or staged file while FFmpeg (or a
-                # Chocolatey/Scoop shim child process) holds it. Reap the entire tree first.
-                if process is not None and process.poll() is None:
-                    subprocess.terminate_process_tree(process, timeout=3)
+                # The encoder job has reaped FFmpeg and its launcher before unlink.
                 _remove_render_temporary(progress_path, 'progress')
         finally:
             _remove_render_temporary(temporary, 'staged')

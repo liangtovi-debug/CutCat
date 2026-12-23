@@ -249,8 +249,11 @@ def frozen_full_av(project, directory, *, production_threads=False):
     # The accepted frozen archive predates the current caption animation
     # fields. Keep the oracle input at its documented schema boundary while
     # leaving the candidate project untouched.
-    payload.get('caption_style', {}).pop('animation', None)
-    payload.get('caption_style', {}).pop('animation_frames', None)
+    style = payload.get('caption_style', {})
+    if style.pop('animation', 'none') != 'none':
+        raise AssertionError('Frozen renderer cannot animate captions')
+    if style.pop('animation_frames', 8) != 8:
+        raise AssertionError('Frozen renderer cannot store animation timing')
     (directory / 'project.json').write_text(json.dumps(payload), encoding='utf-8')
     env = oracle_child_environment(directory, archive)
     from scripts.provision_frozen_reference import TOOL_HASHES, verify_manifest

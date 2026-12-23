@@ -88,7 +88,10 @@ def test_obsolete_real_decode_cannot_flash_after_trim_history(app,make_editor,tm
 
     def decode(project,kind,argument,cancel):
         data=old_decode(project,kind,argument,cancel)
-        if (kind in ('scrub','still') and argument==98 and not started.is_set()
+        # Composite previews carry (frame, bypass) and may skip the scrub
+        # stage entirely on a small project. Hold the first real old picture.
+        frame = argument[0] if isinstance(argument, tuple) else argument
+        if (kind in ('scrub','still','crisp_still') and frame==98 and not started.is_set()
                 and any(c.media_id==red_id and c.end==100 for c in project.clips)):
             started.set()
             release.wait(12)

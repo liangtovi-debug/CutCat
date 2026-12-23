@@ -110,7 +110,8 @@ def native_build(tmp_path, monkeypatch):
     qt_directory = tmp_path / 'qt'; qt_directory.mkdir()
     (qt_directory / 'qtbase_zh_CN.qm').write_bytes(b'translation fixture')
     versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
-                'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
+                'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29',
+                'opencv-python-headless': '5.1.0.95'}
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
     monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
@@ -121,6 +122,31 @@ def native_build(tmp_path, monkeypatch):
     monkeypatch.setattr(qt, 'QLibraryInfo', SimpleNamespace(
         path=lambda _: str(qt_directory), LibraryPath=SimpleNamespace(TranslationsPath='translations')))
     return tmp_path
+
+
+@pytest.mark.parametrize('platform', ['win32', 'darwin'])
+@pytest.mark.parametrize('missing', [False, True], ids=['wrong-version', 'missing'])
+def test_native_build_requires_pinned_opencv(native_build, monkeypatch, platform, missing, capsys):
+    build_app.sys.platform = platform
+    installed = build_app.importlib.metadata.version
+    package = 'opencv-python-headless'
+
+    def version(name):
+        if name != package:
+            return installed(name)
+        if missing:
+            raise build_app.importlib.metadata.PackageNotFoundError(name)
+        return '0.0.0'
+
+    monkeypatch.setattr(build_app.importlib.metadata, 'version', version)
+    monkeypatch.setattr(build_app, 'capture_source_provenance',
+                        lambda root: pytest.fail('Build must stop before provenance capture'))
+    with pytest.raises(SystemExit) as error:
+        build_app.main()
+    assert error.value.code == 2
+    expected = f'Missing {package}' if missing else f'Expected {package} 5.1.0.95, found 0.0.0'
+    assert expected in capsys.readouterr().err
+    assert not (native_build / 'build').exists()
 
 
 @pytest.mark.parametrize('platform,separator', [('win32', ';'), ('darwin', ':')])

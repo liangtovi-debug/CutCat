@@ -102,13 +102,14 @@ class AssetGallery(QListWidget):
     addRequested = Signal()
     actionTriggered = Signal(str)
 
-    def __init__(self, name, *, compact=False, sound=False, action=False, no_plus=False, min_cell_w=0, max_rows=0, max_cols=0, collapse_empty=False):
+    def __init__(self, name, *, compact=False, sound=False, action=False, no_plus=False, min_cell_w=0, max_rows=0, max_cols=0, collapse_empty=False, outer_scroll=None):
         super().__init__()
         self.compact, self.sound, self.action, self.no_plus = compact, sound, action, no_plus
         self.collapse_empty = bool(collapse_empty)
         self._min_cell_w = int(min_cell_w)
         self._max_rows = int(max_rows)
         self._max_cols = int(max_cols)
+        self._outer_scroll = outer_scroll
         self.playing_id = ''
         self._press = QPersistentModelIndex()
         self._action_press = QPersistentModelIndex()
@@ -157,6 +158,10 @@ class AssetGallery(QListWidget):
         if self._max_cols:
             columns = min(columns, self._max_cols)
         limit = self._max_rows or (2 if (self.compact or self.action) else 3)
+        if self._outer_scroll is not None:
+            # Let the inspector own scrolling from the category buttons to
+            # the effect editor, including the final partial row of cards.
+            limit = max(1, self.count())
         # QListView reserves scrollbar space even when the last row fits.
         scrolling = self.count() > columns * limit
         policy = Qt.ScrollBarPolicy.ScrollBarAsNeeded if scrolling else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
@@ -178,6 +183,14 @@ class AssetGallery(QListWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.reflow()
+
+    def keyPressEvent(self, event):
+        super().keyPressEvent(event)
+        area = self._outer_scroll
+        if area is not None and self.currentIndex().isValid():
+            cell = self.visualRect(self.currentIndex())
+            center = self.viewport().mapTo(area.widget(), cell.center())
+            area.ensureVisible(center.x(), center.y(), cell.width() // 2 + 1, cell.height() // 2 + 1)
 
     def changeEvent(self, event):
         super().changeEvent(event)

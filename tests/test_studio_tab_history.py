@@ -12,8 +12,12 @@ def wait_picture(page, app, frame):
     deadline = monotonic() + 4.0
     while monotonic() < deadline:
         app.processEvents()
-        if page.video.proxy_frame == frame and not page.video.proxy_image.isNull():
+        # A fast scrub frame can arrive before the paused, full-quality one.
+        # Compare the same quality level across a cold seek and a cached resume.
+        if (page.video.proxy_frame == frame and page.video.proxy_is_crisp
+                and not page.video.proxy_image.isNull()):
             image = page.video.proxy_image
+            assert (image.width(), image.height()) == (page.project.width, page.project.height)
             return image.pixelColor(image.width() // 2, image.height() // 2).getRgb()[:3]
         QTest.qWait(10)
     pytest.fail(f'No preview for frame {frame} after switching or editing')
@@ -120,3 +124,13 @@ def test_closing_active_draft_restores_original_viewer(app, make_editor, tmp_pat
     assert original.timeline.playhead == 24
     assert wait_picture(original, app, 24) == before_rgb
 
+
+@pytest.mark.parametrize('space',['rgb','gbr'])
+def test_limited_rgb_preview_keeps_original_path(tmp_path, monkeypatch, media, space):
+    from lumen.ui_quick_monitor import _resolve_proxies
+    from lumen.proxy_media import ProxyMediaStore
+    media.color_range = 'tv'
+    media.color_space = space
+    source = media.path
+    monkeypatch.setattr(ProxyMediaStore, 'resolve', lambda *args: tmp_path/'unexpected.mp4')
+    assert _resolve_proxies(project(media,30),tmp_path).media[0].path == source

@@ -38,7 +38,10 @@ def compute_auto_balance(rgb: np.ndarray, base_grade: Grade | None = None) -> Gr
     """Compute 1-click Auto-Tone + Auto-White-Balance (DaVinci Auto Balance equivalent)."""
     f32 = _rgb_float(rgb)
     luma = f32 @ LUMA
-    p02, p50, p98 = np.percentile(luma, [2, 50, 98])
+    # Capture the spatial mask before in-place percentile partitioning.
+    # The luma array is private and no later operation needs its order.
+    mask = (luma >= 0.08) & (luma <= 0.92)
+    p02, p50, p98 = np.percentile(luma, [2, 50, 98], overwrite_input=True)
     span = max(0.08, float(p98 - p02))
 
     # Target natural dynamic range ~0.82 with midtone around 0.45.
@@ -48,8 +51,8 @@ def compute_auto_balance(rgb: np.ndarray, base_grade: Grade | None = None) -> Gr
     exp_stops = max(-1.5, min(1.5, math.log2(0.45 / mid) * 0.55))
 
     # Gray-World neutral reference white balance on non-clipped midtones (0.1..0.9 luma).
-    mask = (luma >= 0.08) & (luma <= 0.92)
-    sample = f32[mask] if np.count_nonzero(mask) > 64 else f32.reshape(-1, 3)
+    count = np.count_nonzero(mask)
+    sample = f32[mask] if 64 < count < mask.size else f32.reshape(-1, 3)
     means = np.mean(sample, axis=0)
     gray = float(np.mean(means))
     if gray > 1e-3 and np.all(means > 1e-3):

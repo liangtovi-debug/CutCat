@@ -28,11 +28,13 @@ def test_subtitle_style_studio_colors_outline_presets_and_undo(tmp_path, monkeyp
         w.changed()
         w.select_caption(cue.id)
 
-        # Verify all 8 creator presets exist in combo box
+        # Verify all 16 creator presets exist in combo box
         presets = [w.caption_style_preset.itemData(i) for i in range(1, w.caption_style_preset.count())]
         assert presets == [
             'viral_yellow', 'cinema_white', 'anime_lavender', 'variety_bold',
             'cyber_cyan', 'makoto_sky', 'sunset_gold', 'minimal_doc',
+            'neon_magenta', 'black_gold', 'electric_lime', 'flame_red',
+            'sakura_pink', 'retro_film', 'ice_crystal', 'ink_china',
         ]
 
         # Apply Cyberpunk Cyan Neon preset -> updates model + swatches + preview card in 1 undo step

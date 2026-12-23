@@ -120,8 +120,14 @@ with tempfile.TemporaryDirectory(prefix='cutcat-reattach-ui-capture-') as raw:
                 assert d._closed_flag and [c.id for c in w.project.clips] == ['video-keep', 'other-audio-retain']
                 assert w.project.clips[0].source_audio_enabled and w.project.clips[0].muted
                 assert len(w.editor._undo) == before[1] + 1 and w.selected_clip_ids == ('video-keep',)
-                w.side_tabs.setCurrentWidget(w.inspector); w.inspector_tabs.setCurrentIndex(2); app.processEvents()
-                panel = w.inspector_tabs.widget(2); w.inspector.ensureWidgetVisible(w.source_audio_status); app.processEvents()
+                w.side_tabs.setCurrentWidget(w.audio_panel); app.processEvents()
+                panel = w.audio_panel.viewport()
+                w.audio_panel.ensureWidgetVisible(w.source_audio_status); app.processEvents()
+                assert panel.isAncestorOf(w.source_audio_status)
+                assert w.source_audio_status.isVisible() and w.source_audio_status.wordWrap()
+                assert w.source_audio_status.height() >= w.source_audio_status.heightForWidth(w.source_audio_status.width())
+                assert w.source_audio_status.visibleRegion().boundingRect() == w.source_audio_status.rect()
+                assert not w.inspector_audio_status.isVisibleTo(w.inspector)
                 paths.append(shot(panel, tag, 'retained-video-audio-status'))
                 after = snapshot(w); w.undo(); assert w.project.to_dict() == before[0]
                 w.redo(); assert w.project.to_dict() == after[0]; w.undo(); pair(w)

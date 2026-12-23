@@ -5,6 +5,22 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Enter up to 256 characters.': '请输入不超过 256 字符的表达式。',
+    'Invalid expression.': '表达式格式无效。',
+    'Expression is too complex.': '表达式过于复杂。',
+    'Unsupported expression. Use numeric operators and the listed functions only.': '只支持四则运算和列出的数学函数。',
+    'Expression result is out of range.': '表达式结果超出范围。',
+    'Add a visible motion key first.': '请先在片段内添加运动关键帧。',
+    'Select a primary storyline clip.': '请选择主轨视频片段。',
+    'Tracking cancelled.': '跟踪已取消。',
+    'Video source is missing.': '视频源文件缺失。',
+    'Cannot open the selected video source.': '无法打开所选视频源。',
+    'The source ended during tracking.': '跟踪期间视频源提前结束。',
+    'Keep the tracking range within one video clip.': '请将跟踪范围限制在一个视频片段内。',
+    'Track up to 18000 frames at once.': '每次最多跟踪 18000 帧。',
+    'Choose an untransformed video for automatic reframing.': '请先选择没有应用变换或运动关键帧的视频片段。',
+    'No stable face was detected in this caption interval.': '此字幕区间未检测到稳定的人脸。',
+    'Invalid track mute state': '轨道静音状态无效。',
     'Extended sound assets are missing.': '扩展音效素材缺失。',
     'Extended sound catalog contains duplicate identifiers.': '扩展音效目录包含重复标识。',
     'Could not save frame PNG.': '无法保存这帧的 PNG 图像。',
@@ -787,6 +803,12 @@ ZH_CN.update({
 
 # Explicit SDR delivery-policy and encoder validation errors.
 from .i18n_catalog_color_foundation import ERROR_MESSAGES
+from .i18n_catalog_alpha_webm import ERROR_ZH_CN as _ALPHA_WEBM_ERRORS
+ZH_CN.update(_ALPHA_WEBM_ERRORS)
+from .i18n_catalog_mask_tracking import ERROR_ZH_CN as _MASK_TRACKING_ERRORS
+ZH_CN.update(_MASK_TRACKING_ERRORS)
+from .i18n_catalog_hdr_cut import ERROR_ZH_CN as _HDR_CUT_ERRORS
+ZH_CN.update(_HDR_CUT_ERRORS)
 ZH_CN.update(ERROR_MESSAGES)
 
 from .i18n_catalog_grade_transfer import ERROR_ZH_CN as _GRADE_TRANSFER_ERRORS
@@ -941,6 +963,19 @@ ZH_CN.update({
     'Clip is too short for a speed ramp (minimum 6 source frames)': '片段太短，无法应用曲线变速（至少需要 6 帧源素材）',
     'Speed ramp is not supported on separated source audio clips': '暂不支持对已分离源音频的片段应用曲线变速',
     'Ripple shift cannot move a clip before timeline start': '波纹顺移不能将片段移动到时间线起点之前',
+    'WebM verification failed. Check FFmpeg VP9 and Opus support.': 'WebM 校验失败。请检查 FFmpeg 是否支持 VP9 与 Opus。',
+    'Choose a .webm or .html filename.': '请选择扩展名为 .webm 或 .html 的文件名。',
+    'Invalid HDR exposure or saturation.': 'HDR 曝光或饱和度无效。',
+    'Playback device unavailable': '播放设备不可用',
+    'Cannot allocate monitor picture': '内存不足，无法分配预览画面。',
+    'Invalid live picture': '实时预览帧无效',
+    'Short playback': '播放提前结束',
+    'Decoder stalled': '解码器长时间无响应',
+    'Audio device error': '音频设备出错',
+    'PCM write failed': '写入音频数据失败',
+    'Audio clock stopped': '音频时钟停止',
+    'Discontinuous PCM': '音频采样不连续',
+    'Unsupported caption slide easing': '不支持的字幕滑入缓动方式',
     'Unsupported caption animation': '不支持的字幕动画类型',
     'Unsupported batch grade scope': '不支持的批量调色同步范围',
     'No other unlocked picture clips need this grade': '没有其他需要同步此调色的未锁定视频片段',
@@ -983,6 +1018,7 @@ ZH_CN.update({
     'CutCat main UI thread did not respond to MCP request in time.': '剪辑猫主界面线程未能及时响应 MCP 请求。',
     'Project name cannot be empty.': '工程名称不能为空。',
     'Video stream has invalid dimensions.': '视频流分辨率元数据无效。',
+    'Invalid picture dimensions': '画面尺寸无效。',
     'ProRes 10-bit SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.': 'ProRes 10-bit SDR 导出暂不支持单片段补帧。请选择 H.264 8-bit 导出。',
     'CutCat window is closing.': '剪辑猫窗口正在关闭。',
     'Cancel or finish the current job before running MCP edits.': '请先取消或等待当前任务完成后再执行 MCP 剪辑操作。',

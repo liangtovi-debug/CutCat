@@ -64,3 +64,29 @@ def test_unsupported_hdr_status_is_actionable(window):
     text = window.input_color_status.text().lower()
     assert any(word in text for word in ('hdr','unsupported','pq'))
     assert window.selected_clip().grade.input_encoding == 'rec709'
+
+
+@pytest.mark.parametrize('tag, label', [('smpte2084', 'PQ'), ('arib-std-b67', 'HLG')])
+def test_hdr_input_reports_true_transfer_and_sdr_boundary_in_both_languages(window, tag, label):
+    from lumen.color_source import input_encoding_status
+    from lumen.i18n import get_locale, set_locale
+    original_locale = get_locale()
+    media = window.project.media[0]
+    media.color_transfer = tag
+    media.color_primaries = 'bt2020'
+    before = copy.deepcopy(window.project)
+    try:
+        set_locale('en')
+        window.refresh_input_color_controls()
+        text = window.input_color_status.text()
+        assert input_encoding_status(media) in text
+        assert label in text and tag in text and 'SDR Rec.709' in text
+        assert 'separate HDR export' in text and 'Source transfer: Rec.709' not in text
+        set_locale('zh-CN')
+        translated = window.input_color_status.text()
+        assert label in translated and tag in translated
+        assert '映射到 SDR Rec.709' in translated and '单独使用 HDR 导出' in translated
+        assert window.project == before
+        assert window.input_encoding_choice.currentData() == 'rec709'
+    finally:
+        set_locale(original_locale)

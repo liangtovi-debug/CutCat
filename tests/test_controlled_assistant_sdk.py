@@ -12,7 +12,9 @@ pytestmark = pytest.mark.skipif(not sdk_available(), reason='optional openai-age
 
 
 @pytest.mark.parametrize('edit_before_apply', [False, True], ids=['apply-and-undo', 'stale-after-sdk'])
-def test_real_sdk_candidate_passes_owned_gate_without_edit_capabilities(monkeypatch, edit_before_apply):
+def test_real_sdk_candidate_passes_owned_gate_without_edit_capabilities(monkeypatch, edit_before_apply, request):
+    from sdk_loop_sockets import reserve_wakeups
+    reserve_wakeups(monkeypatch.setattr, request.addfinalizer)
     def blocked(*args, **kwargs):
         pytest.fail('Optional local fake SDK test attempted network access')
     monkeypatch.setattr(socket.socket, 'connect', blocked)

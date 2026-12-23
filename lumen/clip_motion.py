@@ -230,4 +230,8 @@ def shift_clip_motion(clip: Clip, delta: int) -> Clip:
     validate_motion_keyframes(shifted)
     result = deepcopy(clip)
     result.motion_keyframes = shifted
+    if result.mask.center_keys:
+        from .clip_mask import validate_clip_mask
+        result.mask.center_keys = [replace(k, frame=k.frame-delta) for k in result.mask.center_keys]
+        validate_clip_mask(result.mask)
     return result

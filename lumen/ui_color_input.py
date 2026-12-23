@@ -24,7 +24,7 @@ class InputColorPanelMixin:
                              (tr('Apple Log 1 / BT.2020 (experimental)'), 'apple_log_bt2020')]:
             self.input_encoding_choice.addItem(label, value)
         self.input_encoding_choice.setToolTip(
-            tr('Assign source encoding, not a creative look. Apple Log 1 requires explicit experimental import and strict metadata; other camera Log, wide-gamut and HDR inputs remain unsupported.'))
+            tr('Select the source encoding. For tagged PQ or HLG, keep Rec.709 for SDR tone mapping. Apple Log 1 requires explicit experimental import.'))
         self.input_encoding_choice.currentIndexChanged.connect(self.apply_input_encoding)
         form.addRow(tr('Source transfer'), self.input_encoding_choice)
         norm_tip = tr('Normalized to the SDR Rec.709 working space before grading. Before/After and correction bypass keep this normalization.')
@@ -60,7 +60,8 @@ class InputColorPanelMixin:
 
     def refresh_input_color_controls(self):
         from .color_source import (validate_input_assignment, matching_input_encoding,
-                                   INPUT_LABELS, UNKNOWN_TAGS, input_encoding_status)
+                                   INPUT_LABELS, UNKNOWN_TAGS, input_encoding_status,
+                                   HDR_TRANSFERS, HDR_SDR_STATUS)
         clip = self.selected_parameter_clip()
         self.input_encoding_choice.blockSignals(True)
         try:
@@ -77,6 +78,8 @@ class InputColorPanelMixin:
             validate_input_assignment(media, clip.grade.input_encoding)
             if clip.grade.input_encoding == 'apple_log_bt2020':
                 status = tr(input_encoding_status(media, clip.grade.input_encoding))
+            elif media.color_transfer in HDR_TRANSFERS:
+                status = tr(HDR_SDR_STATUS, transfer=HDR_TRANSFERS[media.color_transfer])
             else:
                 known = matching_input_encoding(media.color_transfer)
                 encoding = tr(INPUT_LABELS[known or clip.grade.input_encoding])

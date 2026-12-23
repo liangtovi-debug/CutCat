@@ -83,7 +83,7 @@ def test_hover_rejects_batch_collision_and_recovers_in_the_same_drag(app, make_e
     mime, ids, _ = setup(w, tmp_path, grid=True, incumbent=95)
     before, revision = w.project.to_dict(), w.editor.revision
     timeline = w.timeline
-    pos = lambda frame, y=46: QPoint(round(88 + frame * timeline.scale), y)
+    pos = lambda frame, y=46 + 53*w.project.track_row_index(0): QPoint(round(88 + frame * timeline.scale), y)
     action = Qt.DropAction.CopyAction
     mouse = Qt.MouseButton.LeftButton
     keys = Qt.KeyboardModifier.NoModifier
@@ -111,7 +111,7 @@ def test_hover_and_drop_share_live_legality(app, make_editor, tmp_path, changed)
     w = make_editor()
     mime, _, _ = setup(w, tmp_path, grid=False, mixed=changed == "incompatible")
     timeline = w.timeline
-    pos = QPoint(round(88 + 16 * timeline.scale), 46)
+    pos = QPoint(round(88 + 16 * timeline.scale), 46 + 53*w.project.track_row_index(0))
     action = Qt.DropAction.CopyAction
     mouse = Qt.MouseButton.LeftButton
     keys = Qt.KeyboardModifier.NoModifier
@@ -142,10 +142,10 @@ def test_real_bin_drag_paints_each_legal_slot_without_editing(app, make_editor, 
     mime, _, _ = setup(w, tmp_path, grid=False, incumbent=95)
     t = w.timeline
     assert t.isVisible()
-    pos = lambda frame: QPoint(round(88 + frame * t.scale), 46)
+    pos = lambda frame: QPoint(round(88 + frame * t.scale), 46 + 53*w.project.track_row_index(0))
     copy, mouse, keys = Qt.DropAction.CopyAction, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
     before, revision = w.project.to_dict(), w.editor.revision
-    sample = [QPoint(pos(frame).x(), 70) for frame in (22, 59)]
+    sample = [QPoint(pos(frame).x(), pos(frame).y()+24) for frame in (22, 59)]
     pixels = lambda: [t.grab().toImage().pixelColor(point).rgba() for point in sample]
     empty = pixels()
 

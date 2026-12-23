@@ -452,25 +452,38 @@ def render_aep_via_aerender(
     comp_name: str,
     output_path: Path,
     *,
-    timeout: float = 300.0,
+    timeout: float = 3600.0, cancel=None,
 ) -> Path:
-    """Invoke local Adobe After Effects ``aerender.exe`` cleanly without console popups."""
-    aerender = Path(aerender_path)
-    if not aerender.is_file():
-        raise FileNotFoundError(f'Adobe aerender executable not found: {aerender}')
-    aep = Path(project_path)
-    if not aep.is_file():
-        raise FileNotFoundError(f'After Effects project not found: {aep}')
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        str(aerender),
-        '-project', str(aep),
-        '-comp', str(comp_name),
-        '-output', str(out),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    if proc.returncode != 0 or not out.is_file():
-        detail = (proc.stderr or proc.stdout or '').strip()[-600:]
-        raise RuntimeError(f'aerender failed (code {proc.returncode}): {detail}')
-    return out
+    """Use the separately installed Adobe renderer and publish a new verified movie."""
+    from tempfile import TemporaryDirectory
+    from .media import probe
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError('After Effects render cancelled.')
+    check()
+    aerender = Path(aerender_path).resolve(strict=True)
+    aep = Path(project_path).resolve(strict=True)
+    out = Path(output_path).absolute()
+    if (not aerender.is_file() or aerender.name.lower() not in ('aerender.exe','aerender')
+            or not aep.is_file() or aep.suffix.lower() != '.aep'
+            or not comp_name.strip() or comp_name.lstrip().startswith('-')
+            or any(ord(ch)<32 for ch in comp_name) or out.suffix.lower() != '.mov'):
+        raise ValueError('Select a local aerender executable, AEP project, composition and new MOV file.')
+    if out.exists():
+        raise FileExistsError('Output already exists. Choose a new filename; overwriting is disabled.')
+    with TemporaryDirectory(prefix='.cutcat-ae-',dir=out.parent) as work:
+        staged=Path(work)/'result.mov'
+        cmd = [str(aerender), '-project', str(aep), '-comp', comp_name, '-output', str(staged)]
+        with (Path(work)/'render.log').open('w+b') as log:
+            proc = subprocess.run_cancellable(cmd, check_cancel=check, timeout=timeout,
+                                              stdout=log,stderr=subprocess.STDOUT)
+        check()
+        if proc.returncode or not staged.is_file() or staged.is_symlink() or not probe(staged).has_video:
+            raise RuntimeError('After Effects did not produce a readable MOV. Check the composition and output module.')
+        check()
+        # No overwrite even if another program created the file during rendering.
+        if os.name=='nt':
+            staged.rename(out)
+        else:
+            os.link(staged,out)
+        return out

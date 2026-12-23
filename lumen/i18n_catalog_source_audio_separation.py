@@ -2,6 +2,8 @@
 from .ui_source_audio_separation import SEPARATION_SCOPE, SEPARATION_LIMITS, SEPARATION_CHECK
 
 ZH_CN = {
+    'Source audio separated · this video stays silent.': '源音频已分离，视频保持静音。',
+    'Independent source audio · edits do not change the video.': '独立源音频，编辑时不影响视频。',
     'Edit → Separate source audio… creates independent clips after explicit preview and Apply.': '编辑 → 分离源音频…：明确预览并应用后创建独立片段。',
     'Separate source audio…': '分离源音频…',
     'Separate source audio — independent clips': '分离源音频 — 独立片段',

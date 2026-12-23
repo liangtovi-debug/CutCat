@@ -17,7 +17,7 @@ from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
 from shiboken6 import isValid
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QComboBox, QFormLayout, QLabel, QLineEdit,
-    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QStatusBar, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QStatusBar, QWidget,
 )
 
 from .i18n import TranslatedText
@@ -460,6 +460,7 @@ QListWidget::item:selected, QTreeWidget::item:selected {
     color: #ffffff;
     border: 1px solid #9677fa;
 }
+QTreeWidget#mediaBinTree::item { padding: 1px 7px; margin: 0px 1px; }
 QTreeWidget::branch { background: #101019; }
 QTreeWidget::branch:selected { background: #101019; }
 QListWidget::item:focus { border: 1px solid #a88eff; }
@@ -702,10 +703,32 @@ class _FormLayoutController(QObject):
         self._pending = False
         self._refreshing = False
         self._queued_refresh = False
+        self._playing_video = False
+        self._transport_layout_pending = False
         root.installEventFilter(self)
         self.refresh()
 
+    def set_transport_running(self, running):
+        """Fold timecode-only root requests into the next idle layout pass."""
+        self._playing_video = running
+        if not running and self._transport_layout_pending:
+            self._transport_layout_pending = False
+            self.schedule()
+
     def eventFilter(self, watched, event):
+        # A changing timecode posts a root layout request on each playback
+        # update. Qt still runs its own layout. Defer only our full scan of
+        # all form labels, never a resize, new control, font or locale change.
+        if (self._playing_video and watched is self.root
+                and event.type() == QEvent.Type.LayoutRequest):
+            self._transport_layout_pending = True
+            return False
+        # Include controls created directly from Qt, outside i18n_widgets.
+        # Ignore to propagate to a surrounding scroll area. Preserve the
+        # actual scrollbar, combo popup, viewer and timeline wheel handlers.
+        if event.type() == QEvent.Type.Wheel and isinstance(watched, (QAbstractSpinBox, QComboBox, QSlider)):
+            event.ignore()
+            return True
         if event.type() == QEvent.Type.ToolTip and isinstance(watched, QComboBox):
             self._refresh_combo_tip(watched)
         if event.type() in (
@@ -809,6 +832,9 @@ class _FormLayoutController(QObject):
             for control in self.root.findChildren(QWidget):
                 if not self._owns(control, ownership):
                     continue
+                if isinstance(control, (QAbstractSpinBox, QComboBox, QSlider)) and control not in self._watched:
+                    control.installEventFilter(self)
+                    self._watched.add(control)
                 if not self._inside_scopes(control, scopes):
                     continue
                 # Fixed-height timeline headers contain compact, keyboard-

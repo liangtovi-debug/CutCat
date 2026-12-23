@@ -132,11 +132,11 @@ def _snapshot_locked(source, cache, deadline, cancel):
             name.unlink()
 
 
-def _probe(path, deadline, cancel):
+def _probe(path, deadline, cancel, *, entries='frame=best_effort_timestamp:stream=time_base'):
     command = [ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file',
                '-format_whitelist', CONTAINERS, '-select_streams', 'V:0',
                '-show_frames', '-show_streams', '-show_entries',
-               'frame=best_effort_timestamp:stream=time_base', '-of', 'json', str(path)]
+               entries, '-of', 'json', str(path)]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     chunks = [bytearray(), bytearray()]
     overflow = threading.Event()
@@ -234,7 +234,8 @@ def prepare_transition_sources(project, cache_dir, timeout=30, cancel=None):
                     path, digest = _snapshot(sources[clip.media_id].path, cache, deadline, cancel)
                     count = _decoded_count(_probe(path, deadline, cancel), Fraction(project.fps_num, project.fps_den), deadline, cancel)
                     proofs[clip.media_id] = TransitionSourceProof(path, digest, count)
-                if start < 0 or start + plan.duration > proofs[clip.media_id].frame_count:
+                last = start + (plan.duration - 1) * clip.speed
+                if start < 0 or last >= proofs[clip.media_id].frame_count:
                     if side == 'left':
                         raise TransitionSourceError('Video transition is missing decoded left source handles')
                     raise TransitionSourceError('Video transition is missing decoded right source handles')

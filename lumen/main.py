@@ -3,8 +3,23 @@ import os
 import sys
 from pathlib import Path
 
+def configure_vision_workers():
+    """Set OpenCV parallelism once, before creating any editor workers."""
+    if sys.platform != 'win32' or (os.cpu_count() or 1)<12:
+        return
+    try:
+        import cv2
+    except (ImportError, OSError):
+        return
+    if cv2.getNumThreads()>4:
+        cv2.setNumThreads(4)
+
+
 def main(argv=None):
     args = list(argv or sys.argv)
+    if len(args) == 3 and args[1] == '--lumen-public-music':
+        from .audio_music_worker import main as worker_main
+        return worker_main(args[2:])
     if len(args) == 4 and args[1] == '--lumen-tts-worker':
         from .tts_worker import main as worker_main
         return worker_main(args[2:])
@@ -55,6 +70,7 @@ def main(argv=None):
         instance_guard = SingleInstanceGuard()
         if not instance_guard.acquire(activate_payload={'action': 'activate', 'args': args[1:]}):
             return 0
+    configure_vision_workers()
     from .ui import MainWindow
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / 'assets' / 'app' / 'cutcat.png')))
     app.setApplicationName('Lumen Edit')

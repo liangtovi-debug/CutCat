@@ -6,6 +6,7 @@ PyInstaller may apply its default ad-hoc macOS signatures, without an identity.
 from __future__ import annotations
 import argparse
 import importlib.metadata
+import hashlib
 import json
 from pathlib import Path
 import os
@@ -20,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ''):
     sys.path.insert(0, str(ROOT))
 from scripts.source_provenance import capture_source_provenance
+from scripts.directml_bundle import dml_bundle_args, verify_dml_payload
+from scripts.pyav_bundle import pyav_bundle_args, verify_pyav_payload
+from scripts.build_qtav import bundle_args as qtav_bundle_args
 from lumen.build_provenance import validate_source_provenance
 
 
@@ -47,6 +51,58 @@ def caption_bundle_args(platform_name):
     for name in ('receipt.json', 'COPYING', 'fribidi-source.tar.xz', 'BUILDING.txt'):
         arguments.extend(['--add-data', str(directory / name) + ';' + destination])
     return arguments
+
+
+# PyPI opencolorio-2.6.0-cp312-cp312-win_amd64.whl
+# SHA256 89fd094448a0cacc8998fcc8e3631f3721548c106c592aad90bd8cbaf1165d5d
+_OCIO_FILES = {
+    "PyOpenColorIO/__init__.py": "af4992f6fc0bddd0ce4e4b1184108b055fe485c435361dc887f2004f6efa6683",
+    "PyOpenColorIO/PyOpenColorIO.pyd": "49af6fe19172a82097d03e1a9f6f4855deb7b8f2d82e26bdc6a4b7221a122c82",
+    "PyOpenColorIO/bin/OpenColorIO_2_6.dll": "67efbf135b3bb8eff388a9810e685829e366ca9b666df2b271ee6e712a1c0e4d",
+    "opencolorio-2.6.0.dist-info/licenses/LICENSE": "8850b0c83cd41d26ad0e080861d47ee00afb685386a459a1cbe8c347555621a7",
+}
+
+
+_WEBENGINE_EXCLUDES = (
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtWebEngineQuick",
+    "PySide6.QtWebChannel",
+    "PySide6.QtPdf",
+    "PySide6.QtPdfWidgets",
+    "PySide6.QtPositioning",
+)
+
+
+def webengine_bundle_args() -> list[str]:
+    """Exclude Chromium/QtWebEngine (~94 MB compressed) unless explicitly opted in."""
+    if os.environ.get("CUTCAT_BUNDLE_WEBENGINE") == "1":
+        return []
+    args: list[str] = []
+    for module in _WEBENGINE_EXCLUDES:
+        args.extend(["--exclude-module", module])
+    return args
+
+
+def ocio_bundle_args(staging: Path, platform_name: str):
+    if os.environ.get("CUTCAT_BUNDLE_OCIO") != "1":
+        return ["--exclude-module", "PyOpenColorIO"]
+    if platform_name != "win32":
+        raise ValueError("The optional OCIO wheel is pinned for Windows x64 only.")
+    site = Path(os.environ.get("CUTCAT_OCIO_SITE", ROOT / "build/beta5-ocio/Lib/site-packages"))
+    # Stage only digest-checked files, never add a third-party site directory
+    # (including its optional plugins and hooks) to the build interpreter.
+    for relative, expected in _OCIO_FILES.items():
+        content = (site / relative).read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected:
+            raise ValueError(f"Unexpected optional OCIO file: {relative}")
+        output = staging / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(content)
+    return ["--paths", str(staging), "--hidden-import", "PyOpenColorIO.PyOpenColorIO",
+            "--add-binary", str(staging / "PyOpenColorIO/bin/OpenColorIO_2_6.dll") + ";PyOpenColorIO/bin",
+            "--add-data", str(staging / "opencolorio-2.6.0.dist-info/licenses/LICENSE") +
+            ";lumen/assets/licenses/opencolorio"]
 
 
 def main() -> int:
@@ -86,7 +142,7 @@ def main() -> int:
                "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build" / "pyinstaller"),
                "--specpath", str(generated), "--exclude-module", "PyQt5", "--exclude-module", "PyQt6",
                "--exclude-module", "sherpa_onnx", "--exclude-module", "sherpa_onnx_core",
-               "--exclude-module", "onnxruntime", "--exclude-module", "tokenizers"]
+               "--exclude-module", "tokenizers"]
     command.extend(caption_bundle_args(sys.platform))
     command.extend(['--add-data', str(provenance_path) +
                     (';' if sys.platform == 'win32' else ':') + 'lumen/assets'])
@@ -101,15 +157,30 @@ def main() -> int:
         command.extend(['--hidden-import', 'lumen.' + catalog.stem])
     if not args.console:
         command.append("--windowed")
-    with tempfile.TemporaryDirectory(prefix='assets-', dir=generated) as assets:
+    with (tempfile.TemporaryDirectory(prefix='assets-', dir=generated) as assets,
+          tempfile.TemporaryDirectory(prefix='dml-', dir=generated) as dml_dir,
+          tempfile.TemporaryDirectory(prefix='pyav-', dir=generated) as pyav_dir,
+          tempfile.TemporaryDirectory(prefix='qtav-', dir=generated) as qtav_dir,
+          tempfile.TemporaryDirectory(prefix='ocio-', dir=generated) as ocio_dir):
+        command.extend(dml_bundle_args(Path(dml_dir), sys.platform))
+        command.extend(pyav_bundle_args(Path(pyav_dir), sys.platform))
+        command.extend(qtav_bundle_args(Path(qtav_dir), sys.platform, os.environ))
+        command.extend(ocio_bundle_args(Path(ocio_dir), sys.platform))
+        command.extend(webengine_bundle_args())
         stage_assets(ROOT, Path(assets))
         separator = ';' if sys.platform == 'win32' else ':'
         command.extend(['--add-data', assets + separator + 'lumen/assets', str(launcher)])
         subprocess.run(command, cwd=ROOT, check=True)
+    if os.environ.get("CUTCAT_BUNDLE_DML") == "1":
+        verify_dml_payload(ROOT / 'dist' / 'LumenEdit-Draft' / '_internal')
+        print("DirectML included for local Windows QA. Review the bundled license and privacy notices before distribution.")
+    if os.environ.get("CUTCAT_BUNDLE_PYAV") == "1":
+        verify_pyav_payload(ROOT / 'dist' / 'LumenEdit-Draft' / '_internal')
+        print("PyAV decoder QA only. Do not distribute this build.")
     if validate_source_provenance(capture_source_provenance(ROOT)) != source:
         raise RuntimeError('Source changed while PyInstaller was running; this draft is not verified')
     print("Draft created under dist/. FFmpeg/ffprobe remain external runtime prerequisites.")
-    print("Optional TTS/search runtimes are deliberately excluded pending component license and native packaging review.")
+    print("Optional TTS and search-specific tokenizer runtimes are excluded.")
     print("No release signing, notarization, license audit, or public release has been performed.")
     return 0
 

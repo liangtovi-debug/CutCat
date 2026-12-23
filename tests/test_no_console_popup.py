@@ -60,7 +60,8 @@ def test_capcut_style_icon_grids_for_stickers_sounds_and_effects():
 
         # Effects visual icon-card gallery synced with effect_kind (beauty moved to Beauty tab)
         assert w.effect_gallery.viewMode() == QListWidget.ViewMode.IconMode
-        assert w.effect_gallery.count() == w.effect_kind.count() == 17
+        assert w.effect_gallery.count() == w.effect_kind.count() == 23
+        assert len({w.effect_kind.itemData(i) for i in range(w.effect_kind.count())}) == 23
         assert not w.effect_gallery.item(0).icon().isNull()
         w.effect_gallery.setCurrentRow(6)
         assert w.effect_kind.currentIndex() == 6

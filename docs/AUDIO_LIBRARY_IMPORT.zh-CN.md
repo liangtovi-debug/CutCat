@@ -6,18 +6,26 @@
 
 素材树中的“音频素材”是一个虚拟分类，兼容旧工程并始终存在。筛选只显示音频素材，拖动到音频轨即可使用。原始文件仍保持只读，导出的音频副本保存在应用的 `CutCat/audio-cache` 目录。
 
-“从链接导入音频”只接受 HTTP 或 HTTPS 直链。应用会读取响应类型和 URL 文件名，自动补全扩展名，限制单文件 768 MiB，并在下载完成后用 FFprobe 解析时长、采样率和音频流。如果链接返回视频，随后自动提取音频。下载、解析和提取都可取消，失败不会向项目提交半成品。
+点击“从链接导入音频”，粘贴一条 HTTP 或 HTTPS 地址，也可以直接粘贴带有口令尾码的抖音音乐分享文案。不要在地址前手动添加第二个协议头。导入成功会切换到音频素材库并选中新素材，支持撤销。
+
+- 文件直链支持中文路径、空格、签名查询参数、重定向和临时会话。视频会自动提取第一条音轨。
+- 普通网页会尝试识别公开的 audio、video、source 和媒体元数据。优先选择音频，最多尝试 6 个来源。不会解析嵌套网页、播放列表或任意网页脚本。
+- 抖音音乐分享页在独立、静音、无持久化用户资料的 Qt WebEngine 进程中读取公开曲目信息。页面加载可能需要数十秒。只接受与目标音乐 ID 一致、提供完整公开音频且允许下载的曲目。不会拿相关视频的音轨替代。登录可见、仅能试听、禁止下载或页面结构改变时，导入可能失败。请仅使用有权使用的素材。
+- 当网站返回 403、404、410 或 429 时，提示会显示 HTTP 状态和处理建议。也会分别提示超时、域名解析、证书、缓存写入和文件不完整。在线解析取决于网站和网络可用性，仍可通过本地音视频文件导入。
+- 同次导入的累计下载上限为 768 MiB，普通页面解析限制为 2 MiB，下载完成后通过 FFprobe 核验媒体。取消或失败不向工程提交半成品。
 
 ## 开发边界
 
 - 常规 Media Bin 的本地导入仍拒绝 URL 和网络共享路径，避免普通拖放产生隐式网络访问。
-- 网络导入是用户点击后触发的独立工作流，使用固定 User-Agent、超时和大小上限。
+- 只有用户明确触发链接导入后才发起请求。每次使用新的内存 CookieJar，保留 TLS 证书校验，限制重定向和跨站目标。不会从用户的浏览器导入登录信息。
+- `lumen/audio_links.py` 处理分享文案、编码和目的地址，`lumen/audio_page.py` 仅读取显式标注的公开媒体来源。抖音音乐解析入口为 `lumen/audio_douyin.py`，独立进程为 `lumen/audio_music_worker.py`。进程参数只传数字 ID，短时媒体地址通过匿名管道传回，不写入工程。不要把原始链接、签名或用户素材放进测试仓库。
 - `lumen/audio_media_import.py` 负责下载、视频抽音频和探测。`lumen/ui_media_bins.py` 负责后台任务生命周期和原子导入。
 - 生成的 `Media` 始终是 `has_video=False, has_audio=True`，因此不会把视频副本误放进音频轨。
 
 ## 回归入口
 
-```powershell
-G:\CutCat-native-test\.venv\Scripts\python.exe -m pytest tests/test_audio_media_import.py tests/test_media_bins_ui.py -q
-```
+本地打包验证可以设置进程级环境变量 `CUTCAT_VERIFY_AUDIO_LINK=1`，然后执行原生 smoke。该检查只使用合成媒体和本机回环服务器，核对签名链接重定向、视频抽音轨、拒绝访问、提示脱敏和临时目录清理。抖音的在线验证使用当前用户明确提供的公开曲目，独立于离线回归。
 
+```powershell
+python -m pytest tests/test_audio_media_import.py tests/test_audio_links.py tests/test_audio_page.py tests/test_audio_douyin.py tests/test_audio_link_smoke.py tests/test_media_bins_ui.py -q
+```

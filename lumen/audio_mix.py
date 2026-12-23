@@ -63,13 +63,15 @@ class AudioMixBuilder:
 
     def __init__(self, project: Project):
         self.master_gain_db = project.master_gain_db
+        self.strips = getattr(project, 'audio_strips', {})
+        self.preroll = 0
         self.clips = ordered_clips(project)
         self.fps = Fraction(project.fps_num, project.fps_den)
         self.end_sample = sample_boundary(project.duration_frames, self.fps, SAMPLE_RATE)
 
     @property
     def silence_fragment(self) -> str:
-        return f'anullsrc=r=48000:cl=stereo,atrim=end_sample={self.end_sample}[silence]'
+        return f'anullsrc=r=48000:cl=stereo,atrim=end_sample={self.end_sample + self.preroll}[silence]'
 
     def clip_fragment(self, index: int, media: Media, *,
                       input_index: int | None = None) -> AudioMixClip | None:
@@ -110,6 +112,10 @@ class AudioMixBuilder:
                     or len(set(ordered_labels)) != len(ordered_labels)):
                 raise ValueError('Anchored audio mixing requires distinct known clip labels')
             ordered_labels = tuple(sorted(ordered_labels, key=order.__getitem__))
+        if self.strips:
+            from .audio_bus import compile_strips
+            return compile_strips(self.strips, self.clips, ordered_labels, self.master_gain_db,
+                                  self.end_sample, prefix=self.preroll)
         audio = ('silence', *ordered_labels)
         # Preserve legacy graphs exactly at unity. Float precision retains
         # overload headroom until this post-sum, post-duration gain stage.

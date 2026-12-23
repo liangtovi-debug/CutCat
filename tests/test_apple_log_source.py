@@ -31,8 +31,16 @@ def test_explicit_yuv_profile_without_default_relaxation(pixel_format, range_tag
 
 @pytest.mark.parametrize('pixel_format', ['rgb48le', 'rgb48be', 'gbrp16le', 'gbrp16be'])
 def test_rgb16_explicit_full_profile(pixel_format):
-    source = source_color_from_stream(log_stream(pix_fmt=pixel_format, color_space='gbr',
-                                      color_range='pc'), APPLE_LOG_ENCODING)
+    stream = log_stream(pix_fmt=pixel_format, color_space='gbr', color_range='pc')
+    for missing in ['unknown', 'unspecified', 'reserved', None]:
+        record = stream | {'color_transfer': missing}
+        if missing is None:
+            del record['color_transfer']
+        with pytest.raises(ValueError, match='BT.2020 RGB16 has no transfer tag'):
+            source_color_from_stream(record)
+    tagged = source_color_from_stream(stream | {'color_transfer': 'bt709'})
+    assert tagged.input_encoding == 'rec709' and tagged.primaries_zscale == '2020'
+    source = source_color_from_stream(stream, APPLE_LOG_ENCODING)
     assert source.is_rgb and source.matrix == 'gbr' and source.range == 'full'
 
 

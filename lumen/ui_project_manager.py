@@ -845,7 +845,7 @@ class ProjectManagerDialog(QDialog):
         self.list_tree.setAlternatingRowColors(True)
         self.list_tree.setRootIsDecorated(False)
         self.list_tree.setHeaderLabels([
-            tr('Project Name'), tr('Format'), tr('Clips'), tr('Duration'), tr('Modified'),
+            tr('Project Name'), tr('Canvas and frame rate'), tr('Clips'), tr('Duration'), tr('Modified'),
         ])
         self.list_tree.itemSelectionChanged.connect(self._on_list_selection_changed)
         self.list_tree.itemDoubleClicked.connect(self._on_list_double_clicked)

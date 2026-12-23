@@ -181,8 +181,7 @@ def validate_export_profile(project, profile='h264_8bit', *, output_size=None):
                for o in getattr(project, 'overlays', [])):
             from .highbit_stickers import STATIC_PNG_ERROR
             raise ValueError(STATIC_PNG_ERROR)
-        if any(e.enabled and e.amount > 0 and e.kind not in ('blur', 'vignette') for c in project.clips if project.is_video_track(c.track)
-               for e in getattr(c, 'effects', [])):
-            from .highbit_effects import UNSUPPORTED_EFFECT_ERROR
+        from .highbit_effects import RGB16_EFFECTS, UNSUPPORTED_EFFECT_ERROR, project_picture_effects
+        if any(e.enabled and e.amount > 0 and e.kind not in RGB16_EFFECTS for e in project_picture_effects(project)):
             raise ValueError(UNSUPPORTED_EFFECT_ERROR)
     return selected

@@ -43,6 +43,7 @@ from .qualifier import (QualifierSettings, QualifierRange, validate_qualifier,
 
 from .audio_gain import (AudioGainKeyframe, MAX_AUDIO_GAIN_KEYFRAMES, MAX_AUDIO_GAIN_SAMPLE,
                          validate_audio_gain_keyframes, shift_audio_gain_keyframes)
+from .audio_bus import AudioStrip, DEFAULT_STRIP, parse_strips, track_key, validate_strips
 from .white_balance import validate_white_balance
 from .window_animation import shift_window_animation
 from .video_transition import VideoTransition, validate_video_transitions
@@ -384,6 +385,7 @@ class Grade:
     log_highlights: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     color_boost: float = 0.0
     midtone_detail: float = 0.0
+    lut_before_grade: bool = field(default=False, kw_only=True)
     # Encoded Rec.709 RGB code value, not linear-light middle gray. Appended
     # to preserve every earlier positional Grade constructor and field-order
     # compatibility for the historical white-balance tail.
@@ -412,6 +414,12 @@ class ClipEffect:
     enabled: bool = True
     radius: float = 1.0
     feather: float = 1.0
+
+
+@dataclass
+class RefinedCutout(ClipEffect):
+    """Only edited portrait clip effects carry this optional project field."""
+    matte: dict = field(kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -449,6 +457,10 @@ class Clip:
     muted: bool = False
     fade_in: int = 0
     fade_out: int = 0
+    # Keyword-only to preserve every existing positional Clip constructor.
+    # Include in dataclass equality so history, track locks and cache invalidation
+    # all see a preset-only edit, including clearing a preset.
+    audio_preset: str = field(default="", kw_only=True)
     effects: list[ClipEffect] = field(default_factory=list)
     # Legacy positional construction remains supported. For ordinary integral
     # 1x clips the effective map derives from source_in/duration. Every retimed
@@ -738,6 +750,11 @@ def validate_clip_effects(effects: list[ClipEffect], track: int, *, is_audio: bo
             raise ValueError("Duplicate effect id within clip")
         ids.add(effect.id)
         _text(effect.kind, "effect kind", True)
+        if isinstance(effect, RefinedCutout):
+            from .matte_refine import validate
+            if effect.kind != 'portrait_cutout':
+                raise ValueError("Unsupported clip effect kind")
+            validate(effect.matte)
         if effect.kind not in (
             "blur", "vignette", "chroma_key_green", "chroma_key_blue",
             "portrait_soften", "rgb_split", "film_grain", "directional_blur",
@@ -825,6 +842,8 @@ class Caption:
     pos_x: float | None = None
     pos_y: float | None = None
     tracking_keyframes: list[dict[str, float | int | str]] = field(default_factory=list)
+    layer: int = field(default=0, kw_only=True)
+    slide_easing: str = field(default='ease-out', kw_only=True)
 
     def __post_init__(self):
         self.text = normalize_caption_text(self.text)
@@ -833,6 +852,8 @@ class Caption:
     def end(self) -> int:
         return self.start + self.duration
 
+
+CAPTION_SLIDE_EASINGS = ('ease-out', 'ease-in-out', 'linear', 'ease-in')
 
 CAPTION_ANIMATIONS = (
     "none", "fade", "slide_up", "slide_down",
@@ -872,6 +893,9 @@ def validate_captions(captions: list[Caption]) -> None:
         if caption.id in ids:
             raise ValueError("Duplicate caption id")
         ids.add(caption.id)
+        _integer(caption.layer, "caption layer", 0, 7)
+        if caption.slide_easing not in CAPTION_SLIDE_EASINGS:
+            raise ValueError("Unsupported caption slide easing")
         _integer(caption.start, "caption start", 0, MAX_CAPTION_FRAME)
         _integer(caption.duration, "caption duration", 1, MAX_CAPTION_FRAME)
         if caption.end > MAX_CAPTION_FRAME:
@@ -899,8 +923,8 @@ def validate_captions(captions: list[Caption]) -> None:
             _number(key['x'], 'caption tracking x', 0.0, 1.0)
             _number(key['y'], 'caption tracking y', 0.0, 1.0)
             previous = key['frame']
-    ordered = sorted(captions, key=lambda c: c.start)
-    if any(a.end > b.start for a, b in zip(ordered, ordered[1:])):
+    ordered = sorted(captions, key=lambda c: (c.layer, c.start))
+    if any(a.layer == b.layer and a.end > b.start for a, b in zip(ordered, ordered[1:])):
         raise ValueError("Captions on the subtitle track may not overlap")
 
 
@@ -953,6 +977,9 @@ class Project:
     effect_clips: list[EffectTrackClip] = field(default_factory=list, kw_only=True)
     compounds: list[CompoundClipSpec] = field(default_factory=list, kw_only=True)
     auto_match_first_clip: bool = field(default=False, kw_only=True)
+    muted_tracks: list[int] = field(default_factory=list, kw_only=True)
+    track_clip_mutes: dict[str, bool] = field(default_factory=dict, kw_only=True)
+    audio_strips: dict[str, AudioStrip] = field(default_factory=dict, kw_only=True)
 
     @property
     def fx_track_indices(self) -> list[int]:
@@ -978,18 +1005,24 @@ class Project:
     def is_audio_track(self, track: int) -> bool:
         return track in self.audio_tracks
 
+    @property
+    def timeline_rows(self) -> list[int]:
+        # Painter, hit testing and drop feedback must use the same visual
+        # order. Track IDs, project schema order and render order stay stable.
+        return [*reversed(self.video_tracks), *self.audio_tracks]
+
     def track_row_index(self, track: int) -> int:
-        ordered = self.all_tracks
+        ordered = self.timeline_rows
         return ordered.index(track) if track in ordered else 0
 
     def track_at_row(self, row: int) -> int:
-        ordered = self.all_tracks
+        ordered = self.timeline_rows
         if not ordered:
             return 0
         return ordered[max(0, min(len(ordered) - 1, int(row)))]
 
     def clip_manually_muted(self, clip: Clip) -> bool:
-        return self.solo_original_mutes.get(clip.id, clip.muted)
+        return self.track_clip_mutes.get(clip.id, self.solo_original_mutes.get(clip.id, clip.muted))
 
     def is_track_edit_locked(self, track: int) -> bool:
         valid = self.all_tracks
@@ -1054,6 +1087,7 @@ class Project:
         _text(self.name, "project name")
         _boolean(self.auto_match_first_clip, "auto_match_first_clip")
         _number(self.master_gain_db, "master output gain", -96, 24)
+        validate_strips(self.audio_strips, self.all_tracks)
         # Canonical float and positive zero keep saved state and cache keys stable.
         self.master_gain_db = float(self.master_gain_db) if self.master_gain_db else 0.0
         _integer(self.width, "width", 1, 16384)
@@ -1184,6 +1218,9 @@ class Project:
                     > MAX_AUDIO_GAIN_SAMPLE):
                 raise ValueError("Audio gain envelope output sample budget exceeds the supported bound")
             _number(clip.gain_db, "gain_db", -96, 24)
+            if clip.audio_preset != "":
+                from .audio_presets import audio_preset_filters
+                audio_preset_filters(clip.audio_preset)
             _boolean(clip.muted, "muted")
             _boolean(clip.source_audio_enabled, "source_audio_enabled")
             if clip.audio_mix_anchor is not None:
@@ -1210,6 +1247,7 @@ class Project:
             validate_white_balance(clip.grade.white_balance_enabled, clip.grade.white_balance_gains)
             _boolean(clip.grade.enabled, "grade enabled")
             _text(clip.grade.lut_path, "lut_path")
+            _boolean(clip.grade.lut_before_grade, "LUT before grade")
             _number(clip.grade.lut_strength, "lut_strength", 0, 1)
             if clip.grade.input_encoding not in ("rec709", "srgb", "linear_rec709", "apple_log_bt2020"):
                 raise ValueError("Input encoding must be rec709, srgb, linear_rec709 or apple_log_bt2020")
@@ -1233,6 +1271,12 @@ class Project:
                     for key, value in self.solo_original_mutes.items()) or
                 (self.solo_track_id is None and self.solo_original_mutes)):
             raise ValueError("Invalid solo mute state")
+        if (type(self.muted_tracks) is not list
+                or any(type(t) is not int or t not in valid_tracks for t in self.muted_tracks)
+                or len(self.muted_tracks) != len(set(self.muted_tracks))
+                or type(self.track_clip_mutes) is not dict
+                or any(type(k) is not str or type(v) is not bool for k, v in self.track_clip_mutes.items())):
+            raise ValueError("Invalid track mute state")
         validate_video_transitions(self)
         validate_av_links(self)
         validate_effect_track_clips(self.effect_clips, validate_clip_effects, MAX_CAPTION_FRAME)
@@ -1245,6 +1289,8 @@ class Project:
     def to_dict(self) -> dict[str, Any]:
         self.validate()
         data = asdict(self)
+        if not self.audio_strips:
+            data.pop("audio_strips")
         if self.solo_track_id is None:
             data.pop("solo_track_id")
             data.pop("solo_original_mutes")
@@ -1254,17 +1300,33 @@ class Project:
         if self.video_tracks == [0, 1] and self.audio_tracks == [2, 3]:
             data.pop("video_tracks", None)
             data.pop("audio_tracks", None)
+        for entry in data["effect_clips"]:
+            if not entry["mix_keys"]:
+                entry.pop("mix_keys")
         if not self.effect_clips:
             data.pop("effect_clips", None)
         if not self.compounds:
             data.pop("compounds", None)
+        if not self.muted_tracks:
+            data.pop('muted_tracks')
+            data.pop('track_clip_mutes')
+        else:
+            data['track_clip_mutes'] = {c.id: self.clip_manually_muted(c) for c in self.clips
+                                         if c.track in self.muted_tracks}
         if not self.auto_match_first_clip:
             data.pop("auto_match_first_clip", None)
         if self.caption_style.offset_x == 0:
             data["caption_style"].pop("offset_x", None)
         for key in getattr(self, '_legacy_caption_style_omissions', ()):
-            data["caption_style"].pop(key, None)
+            # Preserve a legacy omission only while its value is still implicit.
+            # Otherwise a newly applied animation disappears on the next load.
+            if getattr(self.caption_style, key) == getattr(CaptionStyle(), key):
+                data["caption_style"].pop(key, None)
         for cap, ser_cap in zip(self.captions, data["captions"]):
+            if not cap.layer:
+                ser_cap.pop("layer", None)
+            if cap.slide_easing == 'ease-out':
+                ser_cap.pop("slide_easing", None)
             if cap.pos_x is None:
                 ser_cap.pop("pos_x", None)
             if cap.pos_y is None:
@@ -1275,9 +1337,8 @@ class Project:
             if not media_item.compound_id:
                 ser_m.pop("compound_id", None)
         for clip, serialized in zip(self.clips, data["clips"]):
-            audio_preset = getattr(clip, 'audio_preset', '')
-            if audio_preset:
-                serialized["audio_preset"] = audio_preset
+            if not clip.audio_preset:
+                serialized.pop("audio_preset")
             if clip.composite.split_side is None:
                 serialized["composite"].pop("split_side", None)
             if clip.composite.blend_mode == "normal":
@@ -1286,11 +1347,17 @@ class Project:
                 serialized.pop("frame_interpolation", None)
             if clip.beauty.is_default():
                 serialized.pop("beauty", None)
+            else:
+                serialized['beauty']=clip.beauty.to_dict()
             if clip.mask.is_default():
                 serialized.pop("mask", None)
+            elif not clip.mask.center_keys:
+                serialized["mask"].pop("center_keys", None)
             if clip.spatial_key.is_default():
                 serialized.pop("spatial_key", None)
             ser_grade = serialized["grade"]
+            if not clip.grade.lut_before_grade:
+                ser_grade.pop('lut_before_grade', None)
             for vec_key in ("offset", "log_shadows", "log_midtones", "log_highlights"):
                 if getattr(clip.grade, vec_key) == [0.0, 0.0, 0.0]:
                     ser_grade.pop(vec_key, None)
@@ -1480,7 +1547,6 @@ class Project:
                     item["audio_gain_keyframes"] = _audio_gain_keyframes_from_dict(item["audio_gain_keyframes"])
                 elif "audio_gain_keyframes" in item:
                     raise ValueError("Legacy clips cannot contain audio_gain_keyframes")
-                item.setdefault("audio_preset", "")
                 audio_fields = {"source_audio_enabled", "audio_mix_anchor"}
                 if version >= 40:
                     if not audio_fields <= item.keys():
@@ -1604,19 +1670,15 @@ class Project:
                         raise ValueError("Version 28 effects require vignette radius and feather")
                     if version < 28 and shape_fields & effect.keys():
                         raise ValueError("Legacy projects cannot contain vignette radius or feather")
-                item["effects"] = [ClipEffect(**effect) for effect in effects]
+                item["effects"] = [(RefinedCutout if 'matte' in effect else ClipEffect)(**effect)
+                                   for effect in effects]
                 if "beauty" in item:
                     item["beauty"] = BeautySettings.from_dict(item["beauty"])
                 if "mask" in item:
                     item["mask"] = ClipMask.from_dict(item["mask"])
                 if "spatial_key" in item:
                     item["spatial_key"] = SpatialKeySettings.from_dict(item["spatial_key"])
-                audio_preset = item.pop('audio_preset', '')
                 clip_obj = Clip(**item)
-                if audio_preset:
-                    from .audio_presets import audio_preset_filters
-                    audio_preset_filters(audio_preset)
-                    clip_obj.audio_preset = audio_preset
                 clips.append(clip_obj)
             data["clips"] = clips
             raw_fx = data.pop("effect_clips", [])
@@ -1628,6 +1690,10 @@ class Project:
                     raise ValueError("Invalid effect track clip")
                 ec = dict(entry)
                 ec["effects"] = [ClipEffect(**e) for e in ec.get("effects", [])]
+                if 'mix_keys' in ec:
+                    if not isinstance(ec['mix_keys'],list):
+                        raise ValueError("Invalid effect track clip")
+                    ec['mix_keys'] = [ClipMotionKeyframe.from_dict(k) for k in ec['mix_keys']]
                 parsed_fx.append(EffectTrackClip(**ec))
             data["effect_clips"] = parsed_fx
             raw_compounds = data.pop("compounds", [])
@@ -1636,6 +1702,8 @@ class Project:
             data["compounds"] = [CompoundClipSpec.from_dict(item) for item in raw_compounds]
             if "auto_match_first_clip" in data:
                 _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
+            if "audio_strips" in data:
+                data["audio_strips"] = parse_strips(data["audio_strips"])
             project = cls(**data)
             missing_caption_fields = {
                 key for key in ('animation', 'animation_frames')
@@ -1646,6 +1714,10 @@ class Project:
             project.validate()
             if version == SPLIT_SCREEN_VERSION and not any(clip.composite.split_side for clip in clips):
                 raise ValueError('Version 47 projects require a split-screen clip')
+            lane_clips = {c.id for c in project.clips if c.track in project.muted_tracks}
+            if (set(project.track_clip_mutes) != lane_clips
+                    or any(not c.muted for c in project.clips if c.id in lane_clips)):
+                raise ValueError("Invalid track mute state")
             if project.solo_track_id is not None and set(project.solo_original_mutes) != {c.id for c in project.clips}:
                 raise ValueError("Incomplete solo mute state in saved project")
             embedded = project._validate_soundtrack_beats(allow_embedded=version >= EMBEDDED_BEAT_VERSION)
@@ -2039,7 +2111,8 @@ class Editor:
                     self._handoff_soundtrack_beats(before, self.project, removed_id, retained.id)
                 elif timeline_markers is None:
                     self._sync_soundtrack_beats(before, self.project, previous, current, soundtrack_splits)
-                if before.solo_track_id is not None and before.solo_track_id == self.project.solo_track_id:
+                if (before.muted_tracks or self.project.muted_tracks
+                        or (before.solo_track_id is not None and before.solo_track_id == self.project.solo_track_id)):
                     self._sync_solo_edits(before, soundtrack_splits)
                 self.project.validate()
             except Exception:
@@ -2198,6 +2271,7 @@ class Editor:
         expected = Clip(detached_clip.id, source.media_id, detached_clip.track,
                         source.start, source.source_in, source.duration,
                         gain_db=source.gain_db, muted=source.muted,
+                        audio_preset=source.audio_preset,
                         fade_in=source.fade_in, fade_out=source.fade_out,
                         time_map=deepcopy(source.time_map),
                         audio_gain_keyframes=deepcopy(source.audio_gain_keyframes),
@@ -2228,7 +2302,7 @@ class Editor:
         def change():
             video = self._clip(video_clip_id)
             for name in ('source_audio_enabled', 'audio_mix_anchor', 'gain_db',
-                         'muted', 'fade_in', 'fade_out', 'audio_gain_keyframes'):
+                         'muted', 'fade_in', 'fade_out', 'audio_gain_keyframes', 'audio_preset'):
                 setattr(video, name, deepcopy(getattr(retained, name)))
             self.project.clips = [c for c in self.project.clips if c.id != audio_clip_id]
             return video
@@ -2373,6 +2447,29 @@ class Editor:
             _number(gain_db, "master output gain", -96, 24)
             self.project.master_gain_db = float(gain_db) if gain_db else 0.0
         return self._commit(change)
+
+    def set_mixer_gains(self, master_db: float, deltas: dict[int, float], *,
+                        strips: dict[str, AudioStrip] | None = None) -> None:
+        """Apply all track-relative trims and master gain in one guarded undo."""
+        def change():
+            _number(master_db, "master output gain", -96, 24)
+            if strips is not None:
+                validate_strips(strips, self.project.all_tracks)
+                for tid in self.project.all_tracks:
+                    key = track_key(tid)
+                    if strips.get(key, DEFAULT_STRIP) != self.project.audio_strips.get(key, DEFAULT_STRIP):
+                        self.guard_track_editable(tid)
+                self.project.audio_strips = {k: s for k, s in strips.items() if s != DEFAULT_STRIP}
+            for track, delta in deltas.items():
+                if not self.project.is_audio_track(track):
+                    raise ValueError("Unknown track")
+                _number(delta, "track gain delta", -120, 120)
+                self.guard_track_editable(track)
+            for clip in self.project.clips:
+                if clip.track in deltas:
+                    clip.gain_db = min(24., max(-96., clip.gain_db + deltas[clip.track]))
+            self.project.master_gain_db = float(master_db)
+        self._commit(change)
 
     def _clip(self, clip_id: str) -> Clip:
         for clip in self.project.clips:
@@ -2567,6 +2664,7 @@ class Editor:
                 self.project.video_tracks.remove(track_id)
             elif track_id in self.project.audio_tracks:
                 self.project.audio_tracks.remove(track_id)
+            self.project.audio_strips.pop(track_key(track_id), None)
             needed = max(self.project.all_tracks) + 1
             del self.project.track_edit_locks[needed:]
         self.__commit(change, track_layout_change=True)
@@ -2581,6 +2679,8 @@ class Editor:
             rem_set = set(removable)
             self.project.video_tracks = [t for t in self.project.video_tracks if t not in rem_set]
             self.project.audio_tracks = [t for t in self.project.audio_tracks if t not in rem_set]
+            for tid in rem_set:
+                self.project.audio_strips.pop(track_key(tid), None)
             needed = max(self.project.all_tracks) + 1
             del self.project.track_edit_locks[needed:]
             return len(removable)
@@ -2588,24 +2688,32 @@ class Editor:
 
     def _sync_solo_edits(self, before: Project, splits) -> None:
         project = self.project
-        manual = project.solo_original_mutes
-        inherited = {child: before.solo_original_mutes[parent]
-                     for parent, children in (splits or {}).items() if parent in before.solo_original_mutes
-                     for child in children}
+        project.muted_tracks = [track for track in project.muted_tracks if track in project.all_tracks]
+        manual = {**project.solo_original_mutes, **project.track_clip_mutes}
+        inherited = {child: manual[parent] for parent, children in (splits or {}).items()
+                     if parent in manual for child in children}
         active = project.solo_track_id in project.all_tracks and bool(project.clips)
-        current = {}
+        current, track_state = {}, {}
         for clip in project.clips:
             current[clip.id] = manual.get(clip.id, inherited.get(clip.id, clip.muted))
-            clip.muted = current[clip.id] or (active and clip.track != project.solo_track_id)
+            if clip.track in project.muted_tracks:
+                track_state[clip.id] = current[clip.id]
+            clip.muted = (current[clip.id] or clip.id in track_state
+                          or (active and clip.track != project.solo_track_id))
+        project.track_clip_mutes = track_state
         project.solo_original_mutes = current if active else {}
         if not active:
             project.solo_track_id = None
 
-    def _set_manual_mute_during_solo(self, clip: Clip, value: bool) -> None:
+    def _set_manual_mute(self, clip: Clip, value: bool) -> None:
         _boolean(value, 'clip mute')
         self.guard_track_editable(clip.track)
-        self.project.solo_original_mutes[clip.id] = value
-        clip.muted = value or clip.track != self.project.solo_track_id
+        p = self.project
+        if p.solo_track_id is not None:
+            p.solo_original_mutes[clip.id] = value
+        if clip.track in p.muted_tracks:
+            p.track_clip_mutes[clip.id] = value
+        clip.muted = value or clip.track in p.muted_tracks or p.solo_track_id not in (None, clip.track)
 
     def solo_track(self, track: int) -> bool:
         """Toggle one solo track while retaining the manual mix for undo, save and restore."""
@@ -3305,6 +3413,7 @@ class Editor:
             )
             shifted = shift_clip_motion(clip, delta)
             clip.motion_keyframes = shifted.motion_keyframes
+            clip.mask = shifted.mask
             clip.grade = shift_window_animation(clip.grade, delta)
             self._set_clip_timing(clip, ClipTimeMap(new_in, mapping.source_out, mapping.speed))
             clip.fade_in = min(clip.fade_in, clip.duration)
@@ -3668,7 +3777,9 @@ class Editor:
             clip.audio_gain_keyframes = shift_audio_gain_keyframes(clip.audio_gain_keyframes,
                 sample_boundary(clip.start + frames, self.project.fps) - sample_boundary(clip.start, self.project.fps))
             clip.start += frames
-            clip.motion_keyframes = shift_clip_motion(clip, frames).motion_keyframes
+            shifted = shift_clip_motion(clip, frames)
+            clip.motion_keyframes = shifted.motion_keyframes
+            clip.mask = shifted.mask
             clip.grade = shift_window_animation(clip.grade, frames)
             return clip
         return self._commit(change)
@@ -3741,6 +3852,7 @@ class Editor:
             if edge == "left":
                 current.grade = candidate.grade
                 current.motion_keyframes = candidate.motion_keyframes
+                current.mask = candidate.mask
                 current.audio_gain_keyframes = candidate.audio_gain_keyframes
             return current
         return self._commit(change)
@@ -3773,7 +3885,7 @@ class Editor:
                 if item.id in replacements:
                     approved = replacements[item.id]
                     for name in ('time_map', 'source_in', 'duration', 'start',
-                                 'grade', 'motion_keyframes', 'audio_gain_keyframes'):
+                                 'grade', 'motion_keyframes', 'audio_gain_keyframes', 'mask'):
                         setattr(item, name, getattr(approved, name))
             return self._clip(clip_id)
         return self.__commit(change, linked_av_candidate=candidate)
@@ -3807,7 +3919,7 @@ class Editor:
                 if item.id in replacements:
                     approved = replacements[item.id]
                     for name in ('time_map', 'source_in', 'duration', 'start',
-                                 'grade', 'motion_keyframes', 'audio_gain_keyframes'):
+                                 'grade', 'motion_keyframes', 'audio_gain_keyframes', 'mask'):
                         setattr(item, name, getattr(approved, name))
             return tuple(self._clip(key) for key in ids)
         return self.__commit(change, linked_av_candidate=candidate)
@@ -3846,7 +3958,7 @@ class Editor:
                 if item.id in replacements:
                     approved = replacements[item.id]
                     for name in ('time_map', 'source_in', 'duration', 'start',
-                                 'grade', 'motion_keyframes', 'audio_gain_keyframes'):
+                                 'grade', 'motion_keyframes', 'audio_gain_keyframes', 'mask'):
                         setattr(item, name, getattr(approved, name))
             desired = {link.id: link for link in candidate.av_links}
             self.project.av_links[:] = [desired[link.id] if desired[link.id] != link else link
@@ -3927,9 +4039,27 @@ class Editor:
             right.start = b.start
             right.grade = b.grade
             right.motion_keyframes = b.motion_keyframes
+            right.mask = b.mask
             right.audio_gain_keyframes = b.audio_gain_keyframes
             return left, right
         return self._commit(change)
+
+    def magnetic_move(self, clip_id: str, delta: int, *, preview=False):
+        """Apply one V1 reorder including attached layers or fail atomically."""
+        from .magnetic import reorder
+        self._assert_owner()
+        before = self.project
+        proposal = reorder(before, clip_id, delta)
+        if preview:
+            self._sync_soundtrack_beats(before, proposal)
+            proposal.validate()
+            return [c for c,old in zip(proposal.clips,before.clips)
+                    if c.id == clip_id or c.start != old.start]
+        def change():
+            for kind in ('clips', 'captions', 'overlays', 'effect_clips'):
+                for old,new in zip(getattr(self.project,kind), getattr(proposal,kind)):
+                    old.start = new.start
+        return self.__commit(change, linked_av_candidate=proposal)
 
     def move_clip(self, clip_id: str, start: int, track: int | None = None) -> Clip:
         return self.update_clip(clip_id, start=start, **({"track": track} if track is not None else {}))
@@ -4037,8 +4167,8 @@ class Editor:
             for cid, props in updates.items():
                 clip = self._clip(cid)
                 for key, value in props.items():
-                    if key == 'muted' and self.project.solo_track_id is not None:
-                        self._set_manual_mute_during_solo(clip, value)
+                    if key == 'muted' and (self.project.solo_track_id is not None or self.project.muted_tracks):
+                        self._set_manual_mute(clip, value)
                         continue
                     if key == "motion_keyframes" and isinstance(value, list):
                         value = list(value)
@@ -4067,6 +4197,8 @@ class Editor:
             self.project.media.append(deepcopy(freeze_media))
 
             insert_at = playhead
+            center = clip.mask.center_at(playhead - clip.start)
+            held_mask = replace(clip.mask, center_x=center[0], center_y=center[1], center_keys=[])
             if clip.start < playhead < clip.end:
                 # Split clip at playhead inside the same atomic transaction
                 left_length = playhead - clip.start
@@ -4094,6 +4226,7 @@ class Editor:
                     start=insert_at, source_in=0, duration=freeze_frames,
                     grade=deepcopy(clip.grade), beauty=deepcopy(clip.beauty),
                     effects=deepcopy(clip.effects), transform=deepcopy(clip.transform),
+                    mask=held_mask, spatial_key=deepcopy(clip.spatial_key),
                 )
                 pos = self.project.clips.index(clip) + 1
                 self.project.clips.insert(pos, freeze_clip)
@@ -4109,6 +4242,7 @@ class Editor:
                     start=insert_at, source_in=0, duration=freeze_frames,
                     grade=deepcopy(clip.grade), beauty=deepcopy(clip.beauty),
                     effects=deepcopy(clip.effects), transform=deepcopy(clip.transform),
+                    mask=held_mask, spatial_key=deepcopy(clip.spatial_key),
                 )
                 self.project.clips.append(freeze_clip)
                 return freeze_clip
@@ -4123,13 +4257,18 @@ class Editor:
         return self.remove_unused_media(unused) if unused else 0
 
     def set_track_muted(self, track: int, muted: bool) -> int:
-        """Atomically mute or unmute all clips on a track in one Undo step."""
-        targets = {c.id: {"muted": bool(muted)} for c in self.project.clips
-                   if c.track == track and self.project.clip_manually_muted(c) != bool(muted)}
-        if not targets:
+        """Mute a lane including future inserts, keeping individual mute states."""
+        self.guard_track_editable(track)
+        _boolean(muted, 'track mute')
+        if muted == (track in self.project.muted_tracks):
             return 0
-        self.update_clips_batch(targets)
-        return len(targets)
+        def change():
+            if muted:
+                self.project.muted_tracks.append(track)
+            else:
+                self.project.muted_tracks.remove(track)
+            return sum(clip.track == track for clip in self.project.clips)
+        return self._commit(change)
 
     def auto_duck_music(self, music_clip_id: str, duck_db: float = -8.0,
                         fade_seconds: float = 0.25) -> list[AudioGainKeyframe]:
@@ -4247,7 +4386,6 @@ class Editor:
 
     def update_clip(self, clip_id: str, **kwargs) -> Clip:
         allowed = {f.name for f in fields(Clip)} - {"id", "time_map", "source_audio_enabled", "audio_mix_anchor"}
-        allowed.add('audio_preset')
         if not set(kwargs) <= allowed:
             raise ValueError("Unknown or immutable clip property")
         def change():
@@ -4262,8 +4400,8 @@ class Editor:
                     endpoint = origin + kwargs["duration"] * mapping.speed
                 self._set_clip_timing(clip, ClipTimeMap(origin, endpoint, mapping.speed))
             for key, value in kwargs.items():
-                if key == 'muted' and self.project.solo_track_id is not None:
-                    self._set_manual_mute_during_solo(clip, value)
+                if key == 'muted' and (self.project.solo_track_id is not None or self.project.muted_tracks):
+                    self._set_manual_mute(clip, value)
                     continue
                 if key in ("source_in", "duration"):
                     continue
@@ -4282,9 +4420,6 @@ class Editor:
                     value = RestorationSettings.from_dict(value)
                 if key == "beauty" and isinstance(value, dict):
                     value = BeautySettings.from_dict(value)
-                if key == 'audio_preset':
-                    from .audio_presets import audio_preset_filters
-                    audio_preset_filters(value)
                 if key == "mask" and isinstance(value, dict):
                     value = ClipMask.from_dict(value)
                 if key == "spatial_key" and isinstance(value, dict):
@@ -4391,6 +4526,21 @@ class Editor:
     def delete_effect(self, clip_id: str, effect_id: str) -> None:
         self._commit(lambda: self._clip(clip_id).effects.remove(self._effect(clip_id, effect_id)))
 
+    def refine_cutout(self, clip_id: str, effect_id: str, settings: dict) -> ClipEffect:
+        from .matte_refine import defaults, validate
+        validate(settings)
+        def change():
+            original = self._effect(clip_id,effect_id)
+            if original.kind != 'portrait_cutout':
+                raise ValueError("Unsupported clip effect kind")
+            values = {f.name: getattr(original, f.name) for f in fields(ClipEffect)}
+            item = (ClipEffect(**values) if settings == defaults() else
+                    RefinedCutout(**values, matte=deepcopy(settings)))
+            effects = self._clip(clip_id).effects
+            effects[effects.index(original)] = item
+            return item
+        return self._commit(change)
+
     def move_effect(self, clip_id: str, effect_id: str, index: int) -> ClipEffect:
         """Move an effect to a zero-based index in the final ordered stack."""
         def change():
@@ -4408,9 +4558,12 @@ class Editor:
                 return caption
         raise ValueError(f"Unknown caption: {caption_id}")
 
-    def add_caption(self, start: int, duration: int, text: str, language: str = "und") -> Caption:
+    def add_caption(self, start: int, duration: int, text: str, language: str = "und", *, layer: int = 0, slide_easing: str = 'ease-out') -> Caption:
         def change():
-            caption = Caption(uuid4().hex, start, duration, text, language)
+            caption = Caption(uuid4().hex, start, duration, text, language, layer=layer, slide_easing=slide_easing)
+            if layer:
+                caption.pos_x = .5
+                caption.pos_y = .12 + (layer - 1)*.105
             self.project.captions.append(caption)
             return caption
         return self._commit(change)
@@ -4420,6 +4573,10 @@ class Editor:
             raise ValueError("Unknown or immutable caption property")
         def change():
             caption = self._caption(caption_id)
+            if ('tracking_keyframes' not in kwargs and caption.tracking_keyframes
+                    and type(kwargs.get('duration')) is int and 0 < kwargs['duration'] < caption.duration):
+                from .tracking_motion import crop_keys
+                caption.tracking_keyframes = crop_keys(caption.tracking_keyframes, 0, kwargs['duration'])
             for key, value in kwargs.items():
                 setattr(caption, key, normalize_caption_text(value) if key == "text" else deepcopy(value))
             return caption
@@ -4456,7 +4613,9 @@ class Editor:
                     else:
                         dur = max(1, int(round(cap.duration * (len(part) / total_chars))))
                         dur = min(dur, max(1, end_frame - cursor - (len(pieces) - 1 - idx)))
-                    new_list.append(Caption(uuid4().hex, cursor, dur, part, cap.language))
+                    from .tracking_motion import crop_keys
+                    new_list.append(replace(cap, id=uuid4().hex, start=cursor, duration=dur, text=part,
+                                            tracking_keyframes=crop_keys(cap.tracking_keyframes, cursor-cap.start, dur)))
                     cursor += dur
                 split_count += 1
             if split_count:
@@ -4595,6 +4754,7 @@ class Editor:
                     raise ValueError("Effect clip left trim out of range")
                 ec.start = new_start
                 ec.duration = new_dur
+                ec.mix_keys = [replace(k, frame=k.frame-delta) for k in ec.mix_keys]
             else:
                 new_dur = ec.duration + delta
                 if new_dur < 1 or ec.start + new_dur > MAX_CAPTION_FRAME:
@@ -4620,6 +4780,7 @@ class Editor:
                 effects=right_fx,
                 enabled=ec.enabled,
                 color=ec.color,
+                mix_keys=[replace(k, frame=k.frame-left_dur) for k in ec.mix_keys],
             )
             ec.duration = left_dur
             self.project.effect_clips.append(right)
@@ -4627,7 +4788,7 @@ class Editor:
         return self._commit(change)
 
     def update_effect_clip(self, effect_clip_id: str, **kwargs) -> EffectTrackClip:
-        allowed = {"name", "track", "start", "duration", "effects", "enabled", "color"}
+        allowed = {"name", "track", "start", "duration", "effects", "enabled", "color", "mix_keys"}
         if not set(kwargs) <= allowed:
             raise ValueError("Unsupported effect clip property")
         def change():

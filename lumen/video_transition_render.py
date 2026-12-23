@@ -16,7 +16,7 @@ from . import media_process as subprocess
 import tempfile
 import time
 
-TRANSITION_ALGORITHM = 'decoded-cfr-two-source-rgb16-dissolve-v1'
+TRANSITION_ALGORITHM = 'decoded-cfr-two-source-rgb16-retime-v2'
 
 
 def validate_transition_sources(project, timeout=30, cancel=None):
@@ -55,7 +55,7 @@ def _run(command, timeout, cancel):
                 process.wait()
 
 
-def picture_filters(clip, project, high_bit):
+def picture_filters(clip, project, high_bit, *, pad_prefix=''):
     from .clip_transform import transform_filters
     # Effects retain their explicit profile precision boundary. There is never
     # YUV/chroma subsampling between the two sources and the dissolve operation.
@@ -66,7 +66,8 @@ def picture_filters(clip, project, high_bit):
     elif any(e.enabled and e.amount > 0 for e in clip.effects):
         from .overlay_render import effect_filters
         filters += ['format=gbrp']
-        for item in effect_filters(clip.effects):
+        for item in effect_filters([e for e in clip.effects if e.enabled and e.amount > 0],
+                                   pad_prefix=pad_prefix):
             filters += ['format=rgb24', item, 'format=gbrp'] if item.startswith('vignette=') else [item]
     filters += transform_filters(clip.transform, project.width, project.height)
     return filters + ['format=gbrp16le']
@@ -236,6 +237,7 @@ def verify_transition_support(engine, decoder, cancel=None):
 
 
 def prepare_video_transitions(engine, project, high_bit=False, cancel=None):
+    from .timing import ClipTimeMap
     from .video_transition import plan_video_transitions
     from .video_transition_sources import prepare_transition_sources
     from .media import ffmpeg_binary
@@ -263,8 +265,9 @@ def prepare_video_transitions(engine, project, high_bit=False, cancel=None):
         for clip, start in ((plan.left, plan.left_source_start), (plan.right, plan.right_source_start)):
             proof = proofs[clip.media_id]
             source = replace(media[clip.media_id], path=str(proof.path))
-            virtual = replace(clip, start=0, source_in=int(start), duration=plan.duration,
-                              time_map=None, muted=True, fade_in=0, fade_out=0)
+            mapping = ClipTimeMap(start, start + plan.duration * clip.speed, clip.speed)
+            virtual = replace(clip, start=plan.start, source_in=start, duration=plan.duration,
+                              time_map=mapping, muted=True, fade_in=0, fade_out=0)
             windows.append(engine._graded_segment(source, virtual, project, cancel, exact_video_frames=True))
             identity = dict(clip=asdict(virtual), source=proof.sha256)
             if clip.grade.enabled and clip.grade.lut_path and clip.grade.lut_strength > 0:
@@ -288,7 +291,7 @@ def prepare_video_transitions(engine, project, high_bit=False, cancel=None):
                     graph = []
                     for index, clip in enumerate((plan.left, plan.right)):
                         filters = [f'settb=expr={project.fps_den}/{project.fps_num}', 'setpts=N',
-                                   *picture_filters(clip, project, high_bit)]
+                                   *picture_filters(clip, project, high_bit, pad_prefix=f'side{index}_')]
                         graph.append(f'[{index}:V:0]' + ','.join(filters) + f'[side{index}]')
                     graph.extend(transition_filter_graph(
                         plan.duration, project.width, project.height, plan.transition.kind,

@@ -1,4 +1,4 @@
-"""Reviewed subtitle suggestions and actual-caption semantic search, local only."""
+"""Local subtitle tools and explicit local or API-assisted editing."""
 import copy
 from dataclasses import asdict
 import difflib
@@ -139,6 +139,17 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.ai_quick_tools.actionTriggered.connect(self._trigger_ai_quick_tool)
         locale_events.changed.connect(self._populate_ai_quick_tools)
         layout.addWidget(self.ai_quick_tools)
+        from .ui_transcript_edit import open_transcript_edit
+        draft_tools = QHBoxLayout()
+        self.transcript_edit_button = self._button(tr('Transcript edit'), lambda: open_transcript_edit(self))
+        draft_tools.addWidget(self.transcript_edit_button)
+        from .ui_motion_plan import open_motion_plan
+        self.storyboard_button = self._button(tr('Storyboard'), lambda: open_motion_plan(self))
+        draft_tools.addWidget(self.storyboard_button)
+        layout.addLayout(draft_tools)
+        from .ui_multicam import open_multicam
+        self.multicam_button = self._button(tr('Multicam · selected media'), lambda: open_multicam(self))
+        layout.addWidget(self.multicam_button)
 
         # ── Built-in CutCat Editing Agent Chat (Voice + Frame Vision + MCP) ──
         agent_box = QGroupBox(tr('CutCat Built-in Agent'))
@@ -148,12 +159,26 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_status_label.setObjectName('sectionHint')
         self.agent_status_label.setWordWrap(True)
         agent_v.addWidget(self.agent_status_label)
-        self.agent_vision_toggle = QCheckBox(tr('Attach live frame vision (see current shot)'))
+        self.agent_engine_choice = QComboBox()
+        self.agent_engine_choice.setAccessibleName(tr('Agent mode'))
+        self.agent_engine_choice.addItem(tr('Local · offline commands'), 'local')
+        self.agent_engine_choice.addItem(tr('API · configured model'), 'api')
+        agent_v.addWidget(self.agent_engine_choice)
+        self.agent_vision_toggle = QCheckBox(tr('Analyze the frame locally'))
         self.agent_vision_toggle.setChecked(True)
         self.agent_vision_toggle.setMinimumWidth(0)
         self.agent_vision_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.agent_vision_toggle.setToolTip(tr('Inspect the live monitor frame locally (face/lighting detection) and send it to multimodal API models when API mode is active.'))
         agent_v.addWidget(self.agent_vision_toggle)
+        self.agent_attach_frame = QCheckBox(tr('Send current frame to API'))
+        self.agent_voice_upload = QCheckBox(tr('Allow API voice transcription'))
+        self.agent_voice_upload.setToolTip(tr('If local speech recognition fails, send the recording to the configured OpenAI-compatible speech endpoint.'))
+        for option in (self.agent_attach_frame, self.agent_voice_upload):
+            option.setChecked(False)
+            option.setMinimumWidth(0)
+            option.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            agent_v.addWidget(option)
+        self.agent_engine_choice.currentIndexChanged.connect(self._refresh_agent_and_mcp_status)
+        self.agent_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.agent_chat_log = QPlainTextEdit()
         self.agent_chat_log.setObjectName('agentChatLog')
         self.agent_chat_log.setReadOnly(True)
@@ -170,7 +195,7 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_voice_button = self._button(tr('Voice Cut'), self.toggle_agent_voice_command)
         self.agent_voice_button.setObjectName('soundCatChip')
         self.agent_voice_button.setToolTip(tr('Click to speak an editing command (Freefall-style Talk-to-Edit via local Whisper or configured API), click again to execute.'))
-        self.agent_send_button = self._button(tr('Run Agent'), self.send_agent_chat_prompt, True)
+        self.agent_send_button = self._button(tr('Run Agent'), lambda: self.send_agent_chat_prompt(), True)
         self.agent_clear_button = self._button(tr('Clear'), self.clear_agent_chat)
         self.agent_undo_button = self._button(tr('Undo'), self.undo)
         for btn in (self.agent_voice_button, self.agent_send_button, self.agent_clear_button, self.agent_undo_button):
@@ -186,7 +211,7 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
 
         # ── Local MCP Interface Card ─────────────────────────────────────────
         mcp_box = QGroupBox(tr('MCP Interface'))
-        mcp_box.setToolTip(tr('Expose CutCat’s 18 video-editing tools over standard Model Context Protocol (JSON-RPC 2.0 on localhost 127.0.0.1) for external AI agents.'))
+        mcp_box.setToolTip(tr('Local MCP · {tools} editing tools on 127.0.0.1',tools=len(MCP_TOOLS)))
         mcp_v = QVBoxLayout(mcp_box); mcp_v.setSpacing(5)
         self.mcp_server_toggle = QCheckBox(tr('Enable local MCP server (127.0.0.1)'))
         self.mcp_server_toggle.setMinimumWidth(0)
@@ -337,19 +362,23 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             self.mcp_server_toggle.setChecked(True)
         return scroll
 
-    def _refresh_agent_and_mcp_status(self):
+    def _refresh_agent_and_mcp_status(self, *_):
         if hasattr(self, 'agent_status_label'):
-            sess = getattr(self, 'api_settings_session', None)
-            if sess is not None and sess.base_url and sess.model:
-                self.agent_status_label.setText(tr(
-                    'API ready · Agent will use {model} automatically · {tools} MCP tools',
-                    tools=len(MCP_TOOLS), model=sess.model,
-                ))
+            sess = self.api_settings_session
+            online = self.agent_engine_choice.currentData() == 'api'
+            self.agent_vision_toggle.setVisible(not online)
+            self.agent_attach_frame.setVisible(online)
+            self.agent_voice_upload.setVisible(online)
+            if not online:
+                self.agent_attach_frame.setChecked(False)
+                self.agent_voice_upload.setChecked(False)
+                status = tr('Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)', tools=len(MCP_TOOLS))
+            elif sess.base_url and sess.model:
+                status = tr('API · {model} · Sends your request and timeline summary. Edits run on reply.',
+                            model=sess.model)
             else:
-                self.agent_status_label.setText(tr(
-                    'Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)',
-                    tools=len(MCP_TOOLS),
-                ))
+                status = tr('Choose and apply a model in Settings → Custom model API first.')
+            self.agent_status_label.setText(status)
         if hasattr(self, 'mcp_status_label'):
             srv = getattr(self, 'mcp_http_server', None)
             if srv is not None and srv.running:
@@ -406,11 +435,15 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
     def toggle_agent_voice_command(self):
         """Freefall-style Talk-to-Edit: click to record voice command, click again to transcribe & run."""
         from .voice_capture import VoiceCaptureError, VoiceCommandRecorder, transcribe_voice_command
+        if self.jobs and (self._voice_recorder is None or not self._voice_recorder.is_recording()):
+            self.statusBar().showMessage(tr('Finish or cancel the current task first.'), 5000)
+            return
         if self._voice_recorder is None:
             self._voice_recorder = VoiceCommandRecorder(self)
             self._voice_recorder.autoStopped.connect(self._finish_agent_voice_recording)
         if not self._voice_recorder.is_recording():
             try:
+                self._voice_start_context = self._agent_context()
                 self._voice_recorder.start()
             except VoiceCaptureError as exc:
                 self.statusBar().showMessage(tr_error(exc), 6000)
@@ -431,52 +464,106 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         if wav_path is None:
             self.statusBar().showMessage(tr('Voice recording was too short.'), 4000)
             return
-        session = copy.deepcopy(self.api_settings_session)
+        online = self.agent_engine_choice.currentData() == 'api'
+        session = self.api_settings_session if online and self.agent_voice_upload.isChecked() else None
+        if self.jobs or self.closing or self._voice_start_context != self._agent_context():
+            wav_path.unlink(missing_ok=True)
+            self.statusBar().showMessage(tr('The editing context changed. Record a new command.'), 6000)
+            return
 
         def operation(cancel, progress):
             try:
+                if cancel.is_set():
+                    return None
                 return transcribe_voice_command(wav_path, api_session=session)
+            except Exception:
+                return None
             finally:
-                try:
-                    wav_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                wav_path.unlink(missing_ok=True)
 
-        def success(res):
+        def deliver(res):
+            if res is None:
+                self._agent_note(tr('Voice transcription failed. Check local Whisper or allow a compatible speech API.'))
+                return
             transcript, backend = res
-            if hasattr(self, 'agent_chat_log'):
-                self.agent_chat_log.appendPlainText(f'🎙 [{backend}] {transcript}')
+            if self.api_settings_session.api_key and self.api_settings_session.api_key in transcript:
+                self._agent_note(tr('The voice transcript was rejected.'))
+                return
             self.send_agent_chat_prompt(transcript)
 
-        def failure(err):
-            msg = tr_error(err)
-            self.statusBar().showMessage(msg, 6000)
-            if hasattr(self, 'agent_chat_log'):
-                self.agent_chat_log.appendPlainText(f'🎙 {msg}\n')
+        return self._run_agent_job(tr('Transcribing voice editing command…'), operation, deliver, 'voice_agent')
 
-        self.start_job(tr('Transcribing voice editing command…'), operation, success, 'voice_agent', failure=failure)
+    def _agent_context(self):
+        return (self.editor, self.editor.session_id, self.editor.revision, self.revision, self.selection_generation,
+                self._preview_tab_epoch, self.agent_engine_choice.currentData(), id(self.api_settings_session),
+                self.agent_attach_frame.isChecked(), self.agent_voice_upload.isChecked())
+
+    def _agent_note(self, text):
+        self.agent_chat_log.appendPlainText(text)
+        self.statusBar().showMessage(text, 6000)
+
+    def _run_agent_job(self, label, operation, deliver, kind):
+        # MCP correctly refuses edits while any job owns the editor. Deliver
+        # only after MainWindow.job_finished releases this exact job.
+        context = self._agent_context()
+        answers = []
+
+        def finished(job):
+            if self.closing:
+                return
+            if job.cancel.is_set():
+                self._agent_note(tr('Agent canceled.'))
+            elif self.jobs or self._agent_context() != context or not self._preview_tab_is_current():
+                self._agent_note(tr('Project, selection or Agent settings changed. Reply discarded.'))
+            elif answers:
+                deliver(answers[0])
+
+        return self.start_job(label, operation, answers.append, kind,
+                              before_start=lambda job: job.finished.connect(lambda: finished(job)))
 
     def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool = False):
-        text = (prompt_override if prompt_override is not None else self.agent_prompt_input.text()).strip()
+        if self.closing or not self._preview_tab_is_current():
+            return None
+        if self.jobs:
+            self.statusBar().showMessage(tr('Finish or cancel the current task first.'), 5000)
+            return None
+        text = (prompt_override if isinstance(prompt_override, str) else self.agent_prompt_input.text()).strip()
         if not text:
             return None
-        if prompt_override is None:
+        session = self.api_settings_session
+        online = self.agent_engine_choice.currentData() == 'api'
+        if online and not (session.base_url and session.model):
+            self._agent_note(tr('Choose and apply a model in Settings → Custom model API first.'))
+            return None
+        if session.api_key and session.api_key in text:
+            self._agent_note(tr('Remove the API key from your request.'))
+            return None
+        use_frame = self.agent_attach_frame.isChecked() if online else self.agent_vision_toggle.isChecked()
+        frame = self._capture_current_agent_frame_rgb() if use_frame else None
+        if online and use_frame and frame is None:
+            self._agent_note(tr('No current frame. Seek to a shot or disable the frame attachment.'))
+            return None
+        if prompt_override is None or self.agent_prompt_input.text().strip() == text:
             self.agent_prompt_input.clear()
-        # Agent Chat is its own workflow. A configured API must be usable here
-        # without first changing the unrelated movie-engine selector. Local
-        # built-in planning remains the fallback when no API session exists.
-        prefer_api = bool(self.api_settings_session.base_url and self.api_settings_session.model)
-        use_vision = bool(hasattr(self, 'agent_vision_toggle') and self.agent_vision_toggle.isChecked())
-        frame_rgb = self._capture_current_agent_frame_rgb() if use_vision else None
-        result = self.cutcat_agent.run_prompt(
-            text,
-            api_session=self.api_settings_session,
-            prefer_api=prefer_api,
-            open_new_tab=open_new_tab,
-            frame_rgb=frame_rgb,
-        )
+        self.agent_chat_log.appendPlainText(f'▶ {text}')
+        agent = self.cutcat_agent
+        if not online and frame is None:
+            return self._display_agent_result(agent.run_prompt(text, open_new_tab=open_new_tab))
+        state = self.mcp_handler.call_tool('get_project_state', {})
+        state['selected_clip_ids'] = list(self.selected_clip_ids)
+        state['playhead_frame'] = self.timeline.playhead
+
+        def operation(cancel, progress):
+            return agent.prepare_turn(text, state, api_session=session if online else None, prefer_api=online,
+                                      open_new_tab=open_new_tab, frame_rgb=frame, cancel=cancel)
+
+        def deliver(plan):
+            self._display_agent_result(agent.execute_turn(plan))
+
+        return self._run_agent_job(tr('Planning the edit…'), operation, deliver, 'agent_plan')
+
+    def _display_agent_result(self, result):
         if hasattr(self, 'agent_chat_log'):
-            self.agent_chat_log.appendPlainText(f'▶ {text}')
             if result.vision_summary:
                 vs = result.vision_summary
                 self.agent_chat_log.appendPlainText(tr(
@@ -503,6 +590,8 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         session = open_api_settings(self, previous)
         if session is not previous:
             self.api_settings_session = session
+            self.agent_attach_frame.setChecked(False)
+            self.agent_voice_upload.setChecked(False)
             try:
                 save_api_session(session, self._ai_config_path)
             except OSError:

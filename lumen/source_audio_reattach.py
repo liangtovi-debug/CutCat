@@ -112,7 +112,7 @@ def _candidate(project, video_id, audio_id):
     replacement = deepcopy(video)
     replacement.source_audio_enabled = True
     replacement.audio_mix_anchor = anchor
-    for name in ('gain_db', 'muted', 'fade_in', 'fade_out', 'audio_gain_keyframes'):
+    for name in ('gain_db', 'muted', 'fade_in', 'fade_out', 'audio_gain_keyframes', 'audio_preset'):
         setattr(replacement, name, deepcopy(getattr(audio, name)))
     candidate = deepcopy(project)
     candidate.clips = [deepcopy(replacement) if c.id == video.id else c

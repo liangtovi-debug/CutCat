@@ -43,7 +43,7 @@ _TRANSITION_CATEGORIES = (
 STALE = 'Transition context changed. Close and reopen this editor.'
 PAIR = 'Select exactly two adjacent video clips on the same track.'
 AUDIO = 'Video only: audio still cuts at the original boundary.'
-LIMITS = 'First version: 1× speed, whole-frame source ranges, no picture animation, animated color windows, transparent compositing, active clip effects or active stabilization.'
+LIMITS = 'Constant speeds and spatial picture effects are supported. Use opaque clips with matching project FPS. Disable animated windows, motion, keying, temporal effects, stabilization and interpolation.'
 
 
 def selected_pair(window):
@@ -69,6 +69,7 @@ class VideoTransitionDialog(QDialog):
         else:
             left, right = selected_pair(window)
         self.left_id, self.right_id, self.cut = left.id, right.id, right.start
+        self._speeds = (left.speed, right.speed)
         self._closed = False
         self.job = None
         self._committed = False
@@ -247,7 +248,8 @@ class VideoTransitionDialog(QDialog):
             return
         d = self.duration.value(); before = d // 2; after = d - before
         self.window_note.setText(tr('Centered window: [{start}, {end}) · {duration} frames. Required handles: left post-roll {post}, right pre-roll {pre} frames.',
-            start=self.cut-before, end=self.cut+after, duration=d, post=after, pre=before))
+            start=self.cut-before, end=self.cut+after, duration=d,
+            post=str(after * self._speeds[0]), pre=str(before * self._speeds[1])))
         error = ''
         try:
             if self._context() != self.context:

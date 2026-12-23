@@ -77,7 +77,7 @@ Historical native runs exposed provisioning, file-identity, path and FFmpeg-vers
 
 On each native platform, verify a fresh launch defaults to Simple, one-click mode switching preserves an edited v6 project and undo/redo, and mode preference survives restart without entering the project file. Exercise keyboard focus, hidden-control Delete protection, high-DPI layout and the full caption/voice panel in both modes. Compare decoded exports from the same project across modes.
 
-Run the tagged RGB16 sRGB/linear and YUV10 matrix/range fixtures with the exact bundled/selected FFmpeg build; assert actual source and output tags. Limited-range RGB remains unsupported and must fail clearly. Verify original v1–v5 projects migrate to Rec.709 assignment without resets. Check actual monitor behavior separately; Linux tests and screenshots do not establish calibrated or native color accuracy.
+Run the tagged RGB16 sRGB/linear and YUV10 matrix/range fixtures with the exact bundled/selected FFmpeg build; assert actual source and output tags. Limited RGB is accepted only for explicitly tagged TV-range gbrp16le sources with RGB matrix, BT.709 transfer and primaries, and no auxiliary side data. Other limited RGB formats are rejected. Verify original v1–v5 projects migrate to Rec.709 assignment without resets. Check actual monitor behavior separately; Linux tests and screenshots do not establish calibrated or native color accuracy.
 
 ## Native Chinese caption fixture
 

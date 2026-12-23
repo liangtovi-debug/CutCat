@@ -138,6 +138,70 @@ def test_scalar_cpu_dispatch_is_required_only_for_effective_video_blur():
     assert high.highbit_effect_input_options(p) == []
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize('kind', ['negative', 'monochrome', 'saturation_boost', 'sepia_tone'])
+def test_color_effect_is_native_rgb16_on_a_one_code_ramp(kind):
+    image = np.arange(64 * 32, dtype=np.uint16).reshape(32, 64, 1) + [11007, 23051, 31199]
+    image[0, 0] = [65535, 0, 0]
+    image[0, 1] = [65535, 65535, 65535]
+    image[0, 2] = [0, 0, 0]
+    y = image @ np.array([.2126, .7152, .0722])
+    reference = {
+        'negative': 65535 - image,
+        'monochrome': y[..., None],
+        'saturation_boost': y[..., None] + (image - y[..., None]) * 2.4,
+        'sepia_tone': image @ np.array([[.393, .349, .272], [.769, .686, .534], [.189, .168, .131]]),
+    }[kind]
+    for amount in (0., .25, 1.):
+        filters = high.highbit_effect_filters([ClipEffect('fx', kind, amount)])
+        actual = filtered_rgb(image, filters)
+        expected = np.clip(image * (1 - amount) + reference * amount, 0, 65535)
+        np.testing.assert_allclose(actual, expected, atol=.501, rtol=0)
+        assert np.unique(actual[..., 1]).size > 1000
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize('layer', [False, True])
+def test_negative_real_prores_preserves_sub_eight_bit_detail(tmp_path, engine, layer):
+    from lumen.effect_track import EffectTrackClip
+    w, h = 2048, 96
+    image = np.broadcast_to(np.rint(np.linspace(0, 65535, w))[None, :, None],
+                            (h, w, 3)).astype('<u2').copy()
+    # These codes collapse to one 8-bit level. Inversion must reverse their order.
+    image[48:, :w//2] = 32778
+    image[48:, w//2:] = 32958
+    p = project(rgb_source(tmp_path, image))
+    fx = ClipEffect('fx', 'negative', 1)
+    if layer:
+        p.effect_clips = [EffectTrackClip('adjust', 'Negative', 0, 0, 1, [fx])]
+    else:
+        p.clips[0].effects = [fx]
+    before = deepcopy(p.to_dict())
+    path = engine.render(p, tmp_path / 'negative.mov', export_profile=PROFILE)
+    metadata = video_metadata(path)
+    assert (metadata['profile'], metadata['pix_fmt'], metadata['color_space']) == ('HQ', 'yuv422p10le', 'bt709')
+    y, u, v = yuv422(path, w, h)
+    reference = 64 + 876 * (1 - image[24, :, 0].astype(float) / 65535)
+    assert np.mean(abs(y[0, 16:32, 32:-32].mean(0) - reference[32:-32])) < .7
+    assert np.unique(y[0, 24]).size > 700
+    assert y[0, 64:80, 128:896].mean() - y[0, 64:80, 1152:1920].mean() >= 1.75
+    np.testing.assert_allclose(u, 512, atol=1, rtol=0)
+    np.testing.assert_allclose(v, 512, atol=1, rtol=0)
+    assert p.to_dict() == before
+
+
+def test_adjustment_tracks_are_validated_before_caching():
+    from lumen.effect_track import EffectTrackClip
+    p = scene()
+    p.effect_clips = [EffectTrackClip('fx1', 'FX', 0, 0, 1, effects(2))]
+    assert high.highbit_effect_input_options(p) == ['-cpuflags', '0']
+    p.effect_clips[0].effects = [ClipEffect('fx', 'ghost_trail', .5)]
+    with pytest.raises(ValueError, match='Other unverified'):
+        validate_export_profile(p, PROFILE)
+    p.effect_clips[0].enabled = False
+    assert validate_export_profile(p, PROFILE).high_bit
+
+
 @pytest.mark.parametrize('kind,amount', [('blur', -1), ('blur', 31), ('blur', True),
     ('blur', float('nan')), ('blur', float('inf')), ('vignette', 2), ('unknown', 0)])
 def test_malformed_values_are_rejected_even_when_disabled(kind, amount):

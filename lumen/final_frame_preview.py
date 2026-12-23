@@ -1,8 +1,8 @@
 """Bounded final H.264/preview-composition SDR still, before video encoding.
 
-This is deliberately separate from RenderEngine: no playback cache, complete
-timeline render, audio graph, export or project-schema changes. Only pictures
-active at the requested frame are decoded/graded. A decoder may still have to
+The direct path handles ordinary clips. Masks, keys, blends and FX layers
+reuse the range compiler on a detached picture-only window. Neither path
+publishes a playback cache or decodes timeline audio. A decoder may still
 traverse earlier source frames to preserve the renderer's timestamp phase.
 
 The legacy renderer remains the independent reference. Its final 8-bit YUV420
@@ -13,7 +13,8 @@ its float output crosses the SAME round/clamp RGB16 boundary as grade_segment.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
@@ -106,11 +107,14 @@ def _deadline(timeout):
     return time.monotonic() + min(timeout, MAX_TIMEOUT)
 
 
-def _plan(project, frame):
+def _plan(project, frame, *, monitor=False):
     # validate may canonicalize master gain; callers supply a detached project.
     project.validate()
     short_edge, long_edge = sorted((project.width, project.height))
-    if (long_edge > MAX_LONG_EDGE or short_edge > MAX_SHORT_EDGE
+    # The main monitor already supports native UHD stills. Keep the separate
+    # final-frame inspector's published 1080p budget unchanged.
+    scale = 2 if monitor else 1
+    if (long_edge > MAX_LONG_EDGE * scale or short_edge > MAX_SHORT_EDGE * scale
             or project.width % 2 or project.height % 2):
         raise FinalFramePreviewError('Final-frame preview requires an even SDR canvas '
                                      'with short edge at most 1080 and long edge at most 1920. ' + FALLBACK)
@@ -137,14 +141,14 @@ def _plan(project, frame):
     return clips, overlays, captions
 
 
-def _dependencies(project, frame, guard, deadline):
+def _dependencies(project, frame, guard, deadline, *, monitor=False):
     """Worker-only content verification of active LUTs/assets and source identity.
 
     Media stat identities follow the existing strict one-frame ingress; LUTs,
     sticker manifests and ALL pack frames are content-verified on every pass.
     No audio file is opened. Unrelated tail media/assets are not inspected.
     """
-    clips, overlays, captions = _plan(project, frame)
+    clips, overlays, captions = _plan(project, frame, monitor=monitor)
     media = {m.id: m for m in project.media}
     dependencies, assets, checked_formats = [], {}, {}
     for clip in clips:
@@ -270,7 +274,10 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
             vf = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                   f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv',
                   f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
-        filters = effect_filters(clip.effects)
+        # Active portrait mattes use _range_picture_graph. Disabled mattes
+        # must not reach FFmpeg's colour-only effect vocabulary.
+        filters = effect_filters([e for e in clip.effects if e.kind != 'portrait_cutout'],
+                                 pad_prefix=f'c{index}_')
         if composite and not shaped and not alpha_rgb8:
             ordered = []
             for item in filters:
@@ -307,10 +314,58 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
     return graph, video, written
 
 
-def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=120):
+def _needs_range_graph(project, frame, clips):
+    from .clip_mask import has_active_mask, has_active_spatial_key
+    return (any(ec.enabled and ec.start <= frame < ec.end
+                and any(e.enabled and e.amount > 0 for e in ec.effects)
+                for ec in project.effect_clips)
+            or any(has_active_mask(c) or has_active_spatial_key(c)
+                   or c.composite.blend_mode != 'normal'
+                   or any(e.enabled and e.kind in ('portrait_cutout', 'ghost_trail')
+                          and e.amount > 0 for e in c.effects)
+                   for c in clips))
+
+
+def _range_picture_graph(project, frame, clips, inputs, guard, source_frames, cleanup):
+    """Use the actual SDR composition graph for picture layers prior to titles.
+
+    Preserve original clip clocks. Detach audio-only sources and editorial
+    links so a still never needs audio history or opens a missing soundtrack.
+    Keep temporary FFV1 inputs alive until the outer graph has been evaluated.
+    """
+    from .range_preview import _RangeEngine, _guard, _size
+    active_fx = [ec for ec in project.effect_clips if ec.enabled and ec.start <= frame < ec.end]
+    pictures = replace(project, clips=[replace(c, muted=True) for c in clips],
+                       av_links=[], clip_groups=[], timeline_markers=[], video_transitions=[],
+                       solo_track_id=None, solo_original_mutes={}, effect_clips=active_fx,
+                       muted_tracks=[], track_clip_mutes={}, audio_strips={},
+                       overlays=[], captions=[])
+    for c in clips:
+        source_frames.append(math.floor(c.timing.source_in + (frame - c.start) * c.speed))
+    # Motion trails need a short history. Never cross a clip boundary or
+    # touch dependencies outside the active frame's verified source set.
+    echo = any(e.kind == 'ghost_trail' and e.enabled and e.amount > 0
+               for item in (*clips, *active_fx) for e in item.effects)
+    history = min([9, int(project.fps * 10) - 1, *(frame - c.start for c in clips)]) if echo else 0
+    start = frame - max(0, history)
+    range_guard = _guard(guard.cancel, max(.001, guard.deadline - time.monotonic()))
+    engine = _RangeEngine(range_guard, None)
+    cleanup.callback(engine.close)
+    video_inputs, graph, _ = engine._compile(pictures, cancel=range_guard,
+                                             frame_window=(start, frame + 1),
+                                             filter_complex_threads=1, _monitor_still=True)
+    guard.is_set()
+    inputs.extend(video_inputs)
+    # Only the mixer's own generated silence remains. Consume it locally,
+    # then append the normal single-frame sticker and title pipeline.
+    selected = f'[vout]trim=start_frame={frame-start}:end_frame={frame-start+1},setpts=PTS-STARTPTS[composed]'
+    return [graph, '[aout]anullsink', selected], 'composed', _size(engine._cache_dir.name)
+
+
+def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=120, *, _monitor=False):
     """Return one immutable original-canvas final SDR/no-audio snapshot.
 
-    Uses at most two graded frames and one sticker composite; no MP4 or full
+    Uses active picture layers and one sticker composite; no MP4 or full
     clip/timeline intermediates. All temporary data is request-owned and removed
     on success, cancellation, deadline or failure. UI publication needs its own
     generation guard and worker revalidation, because edits can follow capture.
@@ -323,8 +378,8 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
         project = deepcopy(project)
         if project_signature(project) != signature:
             raise FinalFramePreviewError('The project changed while detaching the requested frame. Refresh again.')
-        clips, overlays, captions = _plan(project, timeline_frame)
-        dependencies, assets = _dependencies(project, timeline_frame, guard, deadline)
+        clips, overlays, captions = _plan(project, timeline_frame, monitor=_monitor)
+        dependencies, assets = _dependencies(project, timeline_frame, guard, deadline, monitor=_monitor)
         from .clip_composite import (verify_clip_composite_support,
                                      verify_clip_motion_support,
                                      ensure_composite_rgb8_blur_support)
@@ -344,11 +399,15 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
         if scalar_blur:
             ensure_composite_rgb8_blur_support(max(.001, deadline-time.monotonic()), guard,
                                                FinalFramePreviewError, FinalFramePreviewCancelled)
-        with tempfile.TemporaryDirectory(prefix='cutcat-final-frame-') as name:
+        with tempfile.TemporaryDirectory(prefix='cutcat-final-frame-') as name, ExitStack() as cleanup:
             directory = Path(name)
             inputs, source_frames = [], []
-            graph, video, written = _picture_graph(project, timeline_frame, clips, inputs,
-                                                   directory, guard, source_frames)
+            if _needs_range_graph(project, timeline_frame, clips):
+                graph, video, written = _range_picture_graph(
+                    project, timeline_frame, clips, inputs, guard, source_frames, cleanup)
+            else:
+                graph, video, written = _picture_graph(project, timeline_frame, clips, inputs,
+                                                       directory, guard, source_frames)
             if overlays:
                 from .overlay_render import compose_frame, FrameImageCache
                 limited = deepcopy(project)
@@ -361,7 +420,8 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
                 del image, raw
                 inputs += _raw_input(path, project, 'rgba')
                 rate = f'{project.fps_num}/{project.fps_den}'
-                graph += [f'[{len(clips)}:V:0]setpts=PTS-STARTPTS,fps=fps={rate}:start_time=0,'
+                sticker_index = inputs.count('-i') - 1
+                graph += [f'[{sticker_index}:V:0]setpts=PTS-STARTPTS,fps=fps={rate}:start_time=0,'
                           'format=rgba,scale=in_color_matrix=bt709:out_color_matrix=bt709:in_range=full:out_range=tv,'
                           'format=yuva420p[stickers]',
                           f'[{video}][stickers]overlay=eof_action=pass:repeatlast=0:shortest=0:alpha=straight[stickered]']
@@ -403,7 +463,7 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
                         '-f', 'rawvideo', 'pipe:1'], project.width * project.height * 3, guard, deadline)
             if len(rgb) != project.width * project.height * 3:
                 raise FinalFramePreviewError('Final display conversion returned an incomplete frame.')
-            after, _ = _dependencies(project, timeline_frame, guard, deadline)
+            after, _ = _dependencies(project, timeline_frame, guard, deadline, monitor=_monitor)
             if after != dependencies:
                 raise FinalFramePreviewError('A final-frame dependency changed during capture. Refresh again.')
             guard.is_set()

@@ -78,12 +78,17 @@ def test_clip_quick_tools_and_color_look_gallery(window, app, tmp_path):
     _click_gallery_row(tools, 6, app)
     assert tools.item(7).data(ITEM_ENABLED) is True
 
-    # Color look gallery: hidden combo + 10 visual cards, 1-click applies Anime Vibrant
+    # Check every installed color look, then apply Anime Vibrant with one click.
     w.inspector_tabs.setCurrentIndex(1)
     app.processEvents()
     assert w.color_preset_choice.isHidden()
     looks = w.color_look_gallery
-    assert looks.count() == 10
+    from lumen.color_look_presets import COLOR_LOOK_LABELS
+    assert looks.count() == len(COLOR_LOOK_LABELS) == 22
+    ids = [looks.item(i).data(Qt.ItemDataRole.UserRole) for i in range(looks.count())]
+    assert set(ids) == set(COLOR_LOOK_LABELS)
+    assert ids == [w.color_preset_choice.itemData(i) for i in range(1,w.color_preset_choice.count())]
+    assert ids[0] == 'anime_vibrant' and ids[-1] == 'neutral'
     before = w.revision
     _click_gallery_row(looks, 0, app)
     assert w.revision == before + 1
@@ -185,13 +190,19 @@ def test_effects_category_filtering_and_transition_gallery(window, app, tmp_path
     w.side_tabs.setCurrentWidget(w.clip_effects_panel)
     app.processEvents()
 
-    assert w.effect_gallery.count() == 17
+    def visible_effects():
+        return [w.effect_gallery.item(i).data(Qt.ItemDataRole.UserRole) for i in range(w.effect_gallery.count())]
+
+    all_effects = [w.effect_kind.itemData(i) for i in range(w.effect_kind.count())]
+    assert len(set(all_effects)) == len(all_effects) == 23
+    assert visible_effects() == all_effects
     w.effect_cat_buttons['portrait_fx'].click()
     app.processEvents()
-    assert w.effect_gallery.count() == 5
-    assert {w.effect_gallery.item(i).data(Qt.ItemDataRole.UserRole) for i in range(5)} == {
+    portrait = set(visible_effects())
+    assert w.effect_gallery.count() == 6
+    assert portrait == {
         'chroma_key_green', 'chroma_key_blue', 'chroma_key:#00b140',
-        'portrait_glow', 'portrait_silhouette',
+        'portrait_glow', 'portrait_silhouette', 'portrait_cutout',
     }
 
     # Clicking card #3 in filtered Portrait FX selects portrait_glow and adds the exact kind
@@ -202,11 +213,13 @@ def test_effects_category_filtering_and_transition_gallery(window, app, tmp_path
 
     w.effect_cat_buttons['video_fx'].click()
     app.processEvents()
-    assert w.effect_gallery.count() == 12
+    assert w.effect_gallery.count() == 17
+    assert set(visible_effects()) == set(all_effects) - portrait
+    assert {'sepia_tone','monochrome','sharpen','saturation_boost','negative'} <= set(visible_effects())
 
     w.effect_cat_buttons['all'].click()
     app.processEvents()
-    assert w.effect_gallery.count() == 17
+    assert visible_effects() == all_effects
 
     # Add an adjacent video clip to test VideoTransitionDialog visual gallery & category pills
     c0 = w.project.clips[0]

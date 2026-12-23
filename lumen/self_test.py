@@ -282,15 +282,23 @@ def _run(folder):
     from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
     from .media import ffmpeg_binary, probe
     from .model import Project, Clip, Grade, Overlay, OverlayKeyframe, Caption, CaptionStyle, ClipEffect, Editor
-    from .sticker_assets import builtin_stickers, load_sticker
-    from .sound_library import builtin_sounds, verify_sound
+    from .sticker_assets import builtin_stickers, extended_stickers, load_sticker
+    from .sound_library import builtin_sounds, extended_builtin_sounds, verify_sound
     from .render import RenderEngine
     sounds = builtin_sounds()
     if (len(sounds) != 93 or sum(entry.origin == 'procedural' for entry in sounds) != 40
             or sum(entry.origin == 'external-cc0' for entry in sounds) != 53):
         raise RuntimeError('Packaged sound library must contain 40 original and 53 external CC0 sounds')
-    for entry in sounds:
+    extra = extended_builtin_sounds()
+    if len(extra) != 16 or len({entry.id for entry in sounds + extra}) != 109:
+        raise RuntimeError('Packaged extended sound set is incomplete or duplicates a base sound')
+    for entry in sounds + extra:
         verify_sound(entry)
+    extra_art = extended_stickers()
+    if len(extra_art) != 7:
+        raise RuntimeError('Packaged extended sticker set is incomplete')
+    for _, path in extra_art:
+        load_sticker(path)
     app = QApplication.instance() or QApplication([])
     # Windows' offscreen backend may expose no OS fonts. The explicit CI-only
     # fixture is external to the package and must also be registered with Qt,
@@ -487,7 +495,7 @@ def _run(folder):
                         screenshots.append(sticker_filename)
                         window.side_tabs.setCurrentWidget(window.sounds_panel)
                         for _ in range(10): app.processEvents()
-                        if window.sound_list.count() < 24 or not window.sound_insert_button.isEnabled():
+                        if window.sound_list.count() < len(sounds + extra) or not window.sound_insert_button.isEnabled():
                             raise RuntimeError('Packaged sound browser is unavailable')
                         sound_filename = f'frozen-ui-{locale}-sounds.png'
                         if not window.grab().save(str(folder / sound_filename)):
@@ -542,7 +550,8 @@ def _run(folder):
                   'application_icon_asset_loaded': True, 'shortcut_runtime_checks': shortcut_report,
                   'resolved_ui_font': QFontInfo(app.font()).family(),
                   'resolved_caption_font': project.caption_style.font_family, 'frame_size': frames[0],
-                  'bundled_sticker_count': len(builtin_stickers()), 'bundled_sound_count': len(sounds),
+                  'bundled_sticker_count': len(builtin_stickers()) + len(extra_art),
+                  'bundled_sound_count': len(sounds + extra), 'extended_sound_count': len(extra),
                   'caption_render_exercised': True, 'cube_lut_render_exercised': True, 'cube_lut_strength': .4, 'external_cjk_test_font_used': bool(font_directory), 'rendered_file': output.name,
                   'constant_retime_render_exercised': True, 'retime_rate': '3/2',
                   'audio_retime_capability': audio_retime_report,
@@ -551,6 +560,12 @@ def _run(folder):
                   'restoration_runtime_checks': restoration_report,
                   'color_pipeline_runtime_checks': color_report,
                   'physical_audio_output_tested': False, 'model_inference_tested': False}
+        from .beta5_smoke import verify_beta5
+        result['beta5'] = verify_beta5(folder, scene)
+        result['model_inference_tested'] = result['beta5']['modnet_inference']
+        if (Path(__file__).resolve().parent / 'assets/licenses/opencolorio/LICENSE').is_file():
+            from .ocio_lut import runtime_smoke
+            result['ocio'] = runtime_smoke()
         (folder / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         return 0
     finally:

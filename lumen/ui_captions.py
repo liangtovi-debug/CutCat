@@ -378,6 +378,17 @@ class CaptionPanelMixin:
         self.caption_duration = QSpinBox(); self.caption_duration.setRange(1, 100_000_000); self.caption_duration.setValue(60)
         self.caption_text = QPlainTextEdit(); self.caption_text.setPlaceholderText(tr('Caption text')); self.caption_text.setMaximumHeight(90)
         self.caption_language = QLineEdit('und')
+        self.caption_layer = QComboBox()
+        self.caption_layer.addItem(tr('Dialogue'), 0)
+        for layer in range(1,8):
+            self.caption_layer.addItem(tr('Title layer {n}', n=layer), layer)
+        form.addRow(tr('Text layer'), self.caption_layer)
+        self.caption_easing = QComboBox()
+        self.caption_easing.addItem(tr('Ease out · smooth stop'), 'ease-out')
+        self.caption_easing.addItem(tr('Ease in-out · smooth'), 'ease-in-out')
+        self.caption_easing.addItem(tr('Linear'), 'linear')
+        self.caption_easing.addItem(tr('Ease in · smooth start'), 'ease-in')
+        form.addRow(tr('Slide easing'), self.caption_easing)
         form.addRow(tr('Start · frames'), self.caption_start); form.addRow(tr('Duration · frames'), self.caption_duration)
         form.addRow(tr('Text'), self.caption_text); form.addRow(tr('Language code'), self.caption_language)
         row = QHBoxLayout()
@@ -624,7 +635,8 @@ class CaptionPanelMixin:
         self._caption_find_texts = tuple(c.text for c in captions)
         self._caption_find_chars = sum(map(len, self._caption_find_texts))
         for caption in captions:
-            item = QListWidgetItem(f'f{caption.start}–{caption.end}  ·  {caption.text.replace(chr(10), " / ")}')
+            prefix = f'T{caption.layer} · ' if caption.layer else ''
+            item = QListWidgetItem(f'{prefix}f{caption.start}–{caption.end}  ·  {caption.text.replace(chr(10), " / ")}')
             item.setData(Qt.ItemDataRole.UserRole, caption.id); self.caption_list.addItem(item)
             if caption.id == cid: self.caption_list.setCurrentItem(item)
         self.caption_list.blockSignals(False)
@@ -761,7 +773,8 @@ class CaptionPanelMixin:
         saved = (cue.start, cue.duration, cue.text, cue.language) if cue else (0, 60, '', 'und')
         fields = (self.caption_start.value(), self.caption_duration.value(),
                   self.caption_text.toPlainText(), self.caption_language.text())
-        return fields != saved
+        return (fields != saved or self.caption_layer.currentIndex() != (cue.layer if cue else 0)
+                or self.caption_easing.currentData() != (cue.slide_easing if cue else 'ease-out'))
 
     def locate_selected_caption(self):
         if self.closing or not self._preview_tab_is_current():
@@ -782,6 +795,8 @@ class CaptionPanelMixin:
         self._caption_fields_editor = self.editor
         if caption is None:
             self._caption_fields_cue = None
+            self.caption_layer.setCurrentIndex(0)
+            self.caption_easing.setCurrentIndex(0)
             self.timeline.caption_selection = ""
             if previous_cue is not None or (previous_editor is not None and previous_editor is not self.editor):
                 self.caption_start.setValue(0); self.caption_duration.setValue(60)
@@ -794,6 +809,8 @@ class CaptionPanelMixin:
         # when a refresh leaves this cue's committed values unchanged.
         if previous_editor is not self.editor or caption != previous_cue:
             self._caption_fields_cue = replace(caption)
+            self.caption_layer.setCurrentIndex(caption.layer)
+            self.caption_easing.setCurrentIndex(self.caption_easing.findData(caption.slide_easing))
             self.caption_start.setValue(caption.start); self.caption_duration.setValue(caption.duration)
             self.caption_text.setPlainText(caption.text); self.caption_language.setText(caption.language)
         self.active_selection_type = "caption"; self.clear_clip_selection()
@@ -809,8 +826,10 @@ class CaptionPanelMixin:
         if not hasattr(self, 'caption_pos_label'):
             return
         cap = caption if caption is not None else self.selected_caption()
-        has_custom = bool(cap is not None and (cap.pos_x is not None or cap.pos_y is not None))
-        if has_custom:
+        has_custom = bool(cap is not None and (cap.tracking_keyframes or cap.pos_x is not None or cap.pos_y is not None))
+        if cap and cap.tracking_keyframes:
+            self.caption_pos_label.setText(tr('Face tracking · {count} keys', count=len(cap.tracking_keyframes)))
+        elif has_custom:
             px = int(round((cap.pos_x if cap.pos_x is not None else 0.5) * 100))
             py = int(round((cap.pos_y if cap.pos_y is not None else 0.85) * 100))
             self.caption_pos_label.setText(tr('Custom monitor position: X {x}% · Y {y}%', x=px, y=py))
@@ -823,52 +842,49 @@ class CaptionPanelMixin:
         cap = self.selected_caption()
         if cap is None:
             return
-        if cap.pos_x is not None or cap.pos_y is not None:
-            self.edit(lambda: self.editor.update_caption(cap.id, pos_x=None, pos_y=None))
+        if cap.tracking_keyframes or cap.pos_x is not None or cap.pos_y is not None:
+            self.edit(lambda: self.editor.update_caption(cap.id, pos_x=None, pos_y=None, tracking_keyframes=[]))
+
+    def _tracking_context(self):
+        return (self.editor, self.editor.session_id, self.editor.revision, self.revision, self._preview_tab_epoch)
+
+    def auto_reframe_selected(self):
+        from .tracking_motion import portrait_draft
+        c = self.selected_parameter_clip()
+        if self.jobs or c is None or not self.project.is_video_track(c.track):
+            self.statusBar().showMessage(tr('Select a video clip and finish any current task first.'), 5000)
+            return
+        snapshot, context = copy.deepcopy(self.project), self._tracking_context()
+        def current():
+            return self._preview_tab_is_current() and self._tracking_context() == context
+        self.start_job(tr('Tracking face for portrait framing…'),
+                       lambda cancel, progress: portrait_draft(snapshot, c.id, cancel, progress),
+                       lambda p: self._open_movie_draft(p, label='9:16 · Auto reframe'),
+                       'face_reframe', is_current=current)
 
     def track_selected_caption_to_face(self):
-        caption = self.selected_caption()
-        if caption is None:
+        from .tracking_motion import follow_face, caption_keys
+        cue = self.selected_caption()
+        if self.jobs or cue is None or self._caption_has_unapplied_changes():
+            self.statusBar().showMessage(tr('Select a saved subtitle and finish any current task first.'), 5000)
             return
-        clip = next((item for item in self.project.clips
-                     if self.project.is_video_track(item.track)
-                     and item.start <= caption.start < item.end), None)
-        media = next((item for item in self.project.media if clip and item.id == clip.media_id), None)
-        if clip is None or media is None or not media.has_video:
-            self.statusBar().showMessage(tr('Select a video-backed caption interval before tracking.'), 5000)
+        snapshot, context = copy.deepcopy(self.project), self._tracking_context()
+        clip = max((c for c in snapshot.clips if snapshot.is_video_track(c.track)
+                    and c.start <= cue.start < c.end), key=lambda c:c.track, default=None)
+        if clip is None or clip.end < cue.end or clip.composite.split_side or clip.stabilization.enabled:
+            self.statusBar().showMessage(tr('Select a subtitle inside one unsplit, unstabilized video shot.'), 7000)
             return
-        try:
-            import cv2
-            import numpy as np
-            from .face_tracking import track_faces
-            reader = cv2.VideoCapture(str(media.path))
-            if not reader.isOpened():
-                raise RuntimeError('Cannot open the selected video source.')
-            source_start = int(clip.source_in) + max(0, caption.start - clip.start)
-            reader.set(cv2.CAP_PROP_POS_FRAMES, source_start)
-            frames = []
-            for _ in range(caption.duration):
-                ok, bgr = reader.read()
-                if not ok:
-                    break
-                frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-            reader.release()
-            tracks = track_faces(frames, max_gap=2)
-            if not tracks:
-                raise RuntimeError('No stable face was detected in this caption interval.')
-            track = max(tracks, key=lambda item: (len(item.points), item.confidence))
-            keyframes = []
-            for point in track.points:
-                keyframes.append({
-                    'frame': int(point.frame),
-                    'x': max(0.0, min(1.0, point.face.cx / max(1, self.project.width))),
-                    'y': max(0.0, min(1.0, (point.face.y + point.face.h * 1.25) / max(1, self.project.height))),
-                    'interpolation': 'linear',
-                })
-            self.edit(lambda: self.editor.update_caption(caption.id, tracking_keyframes=keyframes))
-            self.statusBar().showMessage(tr('Caption face tracking applied to {count} frames.', count=len(keyframes)), 5000)
-        except Exception as exc:
-            self.statusBar().showMessage(tr('Caption face tracking failed: {error}', error=tr_error(exc)), 7000)
+        media = next(m for m in snapshot.media if m.id == clip.media_id)
+        def current():
+            return (self._preview_tab_is_current() and self._tracking_context() == context
+                    and self.selected_caption() is cue and not self._caption_has_unapplied_changes())
+        def operation(cancel, progress):
+            samples = follow_face(media, clip, snapshot.fps, cue.start, cue.duration, cancel, progress)
+            return caption_keys(snapshot, clip, media, cue.start, samples)
+        def success(keys):
+            if self.edit(lambda: self.editor.update_caption(cue.id, tracking_keyframes=keys)):
+                self.statusBar().showMessage(tr('Face tracking · {count} keys', count=len(keys)), 5000)
+        self.start_job(tr('Tracking subtitle position…'), operation, success, 'face_caption', is_current=current)
 
     def apply_selected_caption_position_to_all(self):
         cap = self.selected_caption()
@@ -887,13 +903,13 @@ class CaptionPanelMixin:
                 self.caption_list.setCurrentItem(item); self.load_caption(); break
 
     def add_caption(self):
-        caption = self.edit(lambda: self.editor.add_caption(self.caption_start.value(), self.caption_duration.value(), self.caption_text.toPlainText(), self.caption_language.text().strip() or 'und'))
+        caption = self.edit(lambda: self.editor.add_caption(self.caption_start.value(), self.caption_duration.value(), self.caption_text.toPlainText(), self.caption_language.text().strip() or 'und', layer=self.caption_layer.currentIndex(), slide_easing=self.caption_easing.currentData()))
         if caption: self.select_caption(caption.id)
 
     def update_caption(self):
         caption = self.selected_caption()
         if caption:
-            self.edit(lambda: self.editor.update_caption(caption.id, start=self.caption_start.value(), duration=self.caption_duration.value(), text=self.caption_text.toPlainText(), language=self.caption_language.text().strip() or 'und'))
+            self.edit(lambda: self.editor.update_caption(caption.id, start=self.caption_start.value(), duration=self.caption_duration.value(), text=self.caption_text.toPlainText(), language=self.caption_language.text().strip() or 'und', layer=self.caption_layer.currentIndex(), slide_easing=self.caption_easing.currentData()))
 
     def delete_caption(self):
         caption = self.selected_caption()

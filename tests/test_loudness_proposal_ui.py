@@ -69,7 +69,7 @@ def test_measure_is_detached_apply_rechecks_in_worker_and_one_undo(window, monke
 
 
 @pytest.mark.parametrize('phase', ['measure', 'apply'])
-@pytest.mark.parametrize('action', ['close', 'cancel', 'target', 'undo_aba', 'session', 'source', 'new', 'open'])
+@pytest.mark.parametrize('action', ['close', 'cancel', 'target', 'undo_aba', 'session', 'source', 'new', 'open', 'open_path'])
 def test_late_worker_never_publishes_or_commits(window, monkeypatch, phase, action):
     started, release = threading.Event(), threading.Event()
     value = verified()
@@ -96,6 +96,8 @@ def test_late_worker_never_publishes_or_commits(window, monkeypatch, phase, acti
         elif action == 'source': window.project.media[0].path += '.changed'
         elif action == 'new': window.new_project()
         elif action == 'open': window.open_project()
+        elif action == 'open_path':
+            assert not window.open_project_path('blocked.lumen',confirm_discard=False)
         dialog.check_current()
         assert not dialog.apply_button.isEnabled()
     finally:

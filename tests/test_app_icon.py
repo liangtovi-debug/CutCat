@@ -23,6 +23,11 @@ from scripts import build_app
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'lumen' / 'assets' / 'app'
+BUILD_VERSIONS = {
+    'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
+    'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29',
+    'opencv-python-headless': '5.1.0.95',
+}
 APPROVED_MASTER_SHA256 = 'db9e62a4c873f66ca67e09d5a5c32f70959c653dd78f2f6971e259781bc91546'
 ICO_SIZES = {16, 24, 32, 48, 64, 128, 256}
 ICNS_ENTRIES = {b'ic07': 128, b'ic08': 256, b'ic09': 512, b'ic10': 1024,
@@ -173,12 +178,10 @@ def test_native_build_selects_platform_icon_without_renaming_app(tmp_path, monke
     qt_translations = tmp_path / 'qt-translations'
     qt_translations.mkdir()
     (qt_translations / 'qtbase_zh_CN.qm').write_bytes(b'translation fixture')
-    versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
-                'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
     monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
-    monkeypatch.setattr(build_app.importlib.metadata, 'version', versions.__getitem__)
+    monkeypatch.setattr(build_app.importlib.metadata, 'version', BUILD_VERSIONS.__getitem__)
     monkeypatch.setattr(build_app, 'sys', SimpleNamespace(
         platform=platform, version_info=(3, 12), executable=sys.executable))
     monkeypatch.setattr(sys, 'argv', ['build_app.py', *(['--console'] if console else [])])
@@ -203,12 +206,10 @@ def test_native_build_selects_platform_icon_without_renaming_app(tmp_path, monke
 
 @pytest.mark.parametrize('platform', ['win32', 'darwin'])
 def test_native_build_rejects_missing_approved_icon(tmp_path, monkeypatch, platform, capsys):
-    versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
-                'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
     monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])
     monkeypatch.setattr(build_app, 'caption_bundle_args', lambda platform: [])
-    monkeypatch.setattr(build_app.importlib.metadata, 'version', versions.__getitem__)
+    monkeypatch.setattr(build_app.importlib.metadata, 'version', BUILD_VERSIONS.__getitem__)
     monkeypatch.setattr(build_app, 'sys', SimpleNamespace(platform=platform, version_info=(3, 12)))
     monkeypatch.setattr(sys, 'argv', ['build_app.py'])
     with pytest.raises(SystemExit) as error:
@@ -223,15 +224,12 @@ def test_native_build_rejects_missing_approved_icon(tmp_path, monkeypatch, platf
 @pytest.mark.parametrize('missing', [False, True], ids=['wrong-version', 'missing'])
 def test_native_build_rejects_unpinned_caption_dependencies(
         tmp_path, monkeypatch, platform, package, version, missing, capsys):
-    versions = {'PyInstaller': '6.12.0', 'PySide6': '6.8.3', 'pyinstaller-hooks-contrib': '2025.1',
-                'numpy': '2.2.4', 'fonttools': '4.61.1', 'Pillow': '13.0.0', 'regex': '2026.9.29'}
-
     def installed_version(name):
         if name == package:
             if missing:
                 raise build_app.importlib.metadata.PackageNotFoundError(name)
             return '0.0.0'
-        return versions[name]
+        return BUILD_VERSIONS[name]
 
     monkeypatch.setattr(build_app, 'ROOT', tmp_path)
     monkeypatch.setattr(build_app, 'tracked_assets', lambda root: [p.relative_to(root) for p in (root/'lumen/assets').rglob('*') if p.is_file()])

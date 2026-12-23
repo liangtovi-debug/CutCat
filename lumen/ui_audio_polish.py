@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import weakref
 
-from PySide6.QtCore import QObject, QRectF, Qt
+from PySide6.QtCore import QObject, QRectF, Qt, QSignalBlocker
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QListWidgetItem, QPushButton, QSizePolicy, QWidget,
@@ -193,12 +193,15 @@ def build_audio_polish_controls(window, aform):
 
     window.audio_voice_preset = QComboBox()
     window.audio_voice_preset.setAccessibleName(tr('Voice and audio processing preset'))
-    window.audio_voice_preset.addItem(tr('Voice / audio preset…'), '')
+    window.audio_voice_preset.addItem(tr('Original audio · no preset'), '')
     from .audio_presets import AUDIO_PRESET_ORDER, AUDIO_PRESETS
     for key in AUDIO_PRESET_ORDER:
         window.audio_voice_preset.addItem(tr(AUDIO_PRESETS[key][0]), key)
     window.audio_voice_preset.currentIndexChanged.connect(lambda *_: window.apply_audio_preset())
     aform.addRow(tr('Voice effects'), window.audio_voice_preset)
+    window.voice_stems_button = window._button(tr('Local voice processing…'), lambda: _voice_stems(window))
+    window.voice_stems_button.setToolTip(tr('Use the source selection before gain and effects. Add WAV files to the audio library.'))
+    aform.addRow(window.voice_stems_button)
 
     gain_row = QWidget()
     gl = QHBoxLayout(gain_row)
@@ -272,6 +275,82 @@ def _apply_gain_preset(window):
     _apply_gain_value(window, float(val))
 
 
+def _voice_stems(window):
+    from copy import deepcopy
+    from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+    from .audio_media_import import AudioImportError
+    from .local_voice_stems import process_clip_audio
+    if window.jobs or window.closing:
+        return
+    clip = window.selected_parameter_clip()
+    if not clip:
+        return
+    media = next((m for m in window.project.media if m.id == clip.media_id), None)
+    if not media or not media.has_audio or not clip.source_audio_enabled or media.compound_id:
+        return
+    editor = window.editor
+    revision = editor.revision
+    fps = window.project.fps
+    clip, media = deepcopy(clip), deepcopy(media)
+    title = tr('Local voice processing…')
+    choices = [tr('Mid / side stereo split · no model'), tr('Demucs · vocals and accompaniment'),
+               tr('RNNoise · speech denoise')]
+    label, ok = QInputDialog.getItem(window, title,
+        tr('Process up to ten minutes of source audio into new WAV files. The timeline stays unchanged.'),
+        choices, 0, False)
+    if not ok:
+        return
+    mode = ('mid_side', 'demucs', 'rnnoise')[choices.index(label)]
+    model = executable = None
+    if mode == 'demucs':
+        executable, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted local Demucs executable'))
+        if not executable:
+            return
+        model, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted Demucs checkpoint'), '', 'Demucs (*.th)')
+        if not model:
+            return
+        if QMessageBox.question(window, title, tr('Run the selected application with this checkpoint and the extracted audio? Use only trusted executables and weights.'),
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+    elif mode == 'rnnoise':
+        model, _ = QFileDialog.getOpenFileName(window, tr('Choose a local RNNoise model'), '', 'RNNoise (*.rnnn)')
+        if not model:
+            return
+    if window.closing or window.jobs or window.editor is not editor or editor.revision != revision:
+        return
+    cache = window._audio_import_cache_dir()
+    labels = {'mid':tr('Mid channel'), 'side':tr('Side channel'), 'vocals':tr('Vocals'),
+              'instrumental':tr('Accompaniment'), 'denoised':tr('Denoised speech')}
+    def operation(cancel, progress):
+        try:
+            results = process_clip_audio(media, clip, fps, cache, mode, model=model,
+                                         executable=executable, cancel=cancel, progress=progress)
+        except AudioImportError as error:
+            return [], [tr(str(error))]
+        for item in results:
+            base, _, key = item.name.rpartition(' · ')
+            item.name = f'{base} · {labels[key]}'
+        return results, []
+    window._start_media_import(operation, audio=True)
+
+
+def apply_audio_preset(window):
+    """Apply the selected preset (including clearing it) to one emitting source."""
+    selection = window.audio_voice_preset
+    clip = window.selected_parameter_clip()
+    if window.loading_controls or clip is None or selection.currentIndex() < 0:
+        return
+    media = next((m for m in window.project.media if m.id == clip.media_id), None)
+    if not media or not media.has_audio or not clip.source_audio_enabled:
+        return
+    key = selection.currentData()
+    if key == clip.audio_preset:
+        return
+    result = window.edit(lambda: window.editor.update_clip(clip.id, audio_preset=key))
+    if result is not None:
+        window.statusBar().showMessage(tr('Applied audio preset: {name}.', name=selection.currentText()), 5000)
+
+
 def refresh_audio_polish_controls(window, clip, media):
     if not hasattr(window, 'audio_gain_meter'):
         return
@@ -279,6 +358,12 @@ def refresh_audio_polish_controls(window, clip, media):
     is_audio_track = bool(clip is not None and window.project.is_audio_track(clip.track))
     muted = bool(clip is not None and window.project.clip_manually_muted(clip))
     gain_db = float(clip.gain_db) if clip is not None else 0.0
+    if hasattr(window, 'audio_voice_preset'):
+        choice = window.audio_voice_preset
+        with QSignalBlocker(choice):
+            choice.setCurrentIndex(max(0, choice.findData(clip.audio_preset if has_audio else '')))
+        choice.setEnabled(has_audio and not window.project.is_track_edit_locked(clip.track))
+        window.voice_stems_button.setEnabled(has_audio and not media.compound_id and not window.jobs)
     window.audio_gain_meter.set_level(gain_db, muted=muted, has_audio=has_audio)
     for btn in (window.audio_gain_preset, window.audio_fade_half_btn,
                 window.audio_fade_one_btn, window.audio_fade_clear_btn,

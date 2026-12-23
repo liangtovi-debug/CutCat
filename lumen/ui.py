@@ -374,6 +374,7 @@ class Timeline(QWidget):
     selection_toggled = Signal(str)
     seeked = Signal(int)
     moved = Signal(str, int, int)
+    magnetic_moved = Signal(str, int)
     group_moved = Signal(object, int)
     trimmed = Signal(str, str, int)
     grouped_trim_blocked = Signal()
@@ -425,6 +426,7 @@ class Timeline(QWidget):
         self.waveform_refresh.setInterval(500)
         self.waveform_refresh.timeout.connect(self.refresh_waveforms)
         self.snapping_enabled = True
+        self.magnetic_enabled = False
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumHeight(self.timeline_content_bottom() + 10)
         self.setMouseTracking(True)
@@ -484,7 +486,7 @@ class Timeline(QWidget):
             self._track_lock_map = {idx: btn for idx, btn in enumerate(self.track_lock_buttons)}
         if not hasattr(self, '_track_mute_map'):
             self._track_mute_map = {}
-        ordered = self.project.all_tracks
+        ordered = self.project.timeline_rows
         for tid, btn in list(self._track_lock_map.items()):
             if tid not in ordered:
                 btn.hide()
@@ -516,8 +518,7 @@ class Timeline(QWidget):
                 self._track_mute_map[track] = mbtn
             mbtn.setGeometry(30, vtop + row * 53 + 20, 22, 22)
             mbtn.show()
-            track_clips = [c for c in self.project.clips if c.track == track]
-            all_muted = bool(track_clips) and all(self.project.clip_manually_muted(c) for c in track_clips)
+            all_muted = track in self.project.muted_tracks
             mbtn.blockSignals(True)
             mbtn.setChecked(all_muted)
             mbtn.blockSignals(False)
@@ -525,6 +526,9 @@ class Timeline(QWidget):
             action = tr('Unmute all on this track') if all_muted else tr('Mute all on this track')
             mbtn.setAccessibleDescription(action)
             mbtn.setToolTip(action)
+
+        # Keyboard and accessibility callers address buttons by track ID.
+        self.track_lock_buttons[:] = [self._track_lock_map[t] for t in self.project.all_tracks]
 
     def _retranslate_timeline(self, *_):
         self.refresh_track_lock_buttons()
@@ -735,6 +739,11 @@ class Timeline(QWidget):
             self.cancel_move()
         return valid
 
+    def _magnetic_drag(self, gesture):
+        if not self.magnetic_enabled or len(gesture.clip_ids) != 1:
+            return False
+        return gesture.originals[0].track == gesture.target_track == self.project.video_tracks[0]
+
     def _preview_move(self, pos):
         if not self._move_is_current():
             return
@@ -782,6 +791,9 @@ class Timeline(QWidget):
                 and snap_frame == gesture.snap_frame and gesture.candidates):
             return
         def preview(amount):
+            if (self.magnetic_enabled and len(gesture.clip_ids) == 1
+                    and anchor.track == target_track == self.project.video_tracks[0]):
+                return tuple(gesture.editor.magnetic_move(anchor.id, amount, preview=True))
             if len(gesture.clip_ids) > 1 or target_track == anchor.track:
                 return tuple(gesture.editor.preview_move_clips(gesture.clip_ids, amount))
             gesture.editor.guard_track_editable(anchor.track)
@@ -845,6 +857,8 @@ class Timeline(QWidget):
             return ''
         if gesture.error:
             return tr('Cannot move: {error} · Esc to cancel', error=tr_error(gesture.error))
+        if self._magnetic_drag(gesture):
+            return tr('Reorder V1 · {count} clips · connected items follow', count=len(gesture.candidates))
         return tr('{count} clips · {delta} frames · Esc to cancel',
                   count=len(gesture.clip_ids), delta=f'{gesture.delta:+d}')
 
@@ -1191,7 +1205,7 @@ class Timeline(QWidget):
             p.drawText(QRectF(11, fy, 74, 40), Qt.AlignmentFlag.AlignVCenter,
                        f'✦ {tr("FX")} {fx_row + 1}')
         # Permanent left track headers: ONLY Video & Audio tracks (no empty Subtitle/Sticker/Effects tracks)
-        for row_idx, tid in enumerate(self.project.all_tracks):
+        for row_idx, tid in enumerate(self.project.timeline_rows):
             y = vtop + row_idx * 53
             p.fillRect(0, y, 87, 46, QColor('#161623'))
             accent = QColor('#8b6dff') if self.project.is_video_track(tid) else QColor('#4fd2e8')
@@ -1223,6 +1237,13 @@ class Timeline(QWidget):
             fx_label = f'✦ {ec.name}{sec_tag}' + (f' ({tr("Off")})' if not ec.enabled else '')
             p.drawText(er.adjusted(7, 0, -7, 0), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(fx_label, Qt.TextElideMode.ElideRight, max(0, int(er.width() - 14))))
+            for key in ec.mix_keys:
+                if 0 <= key.frame < ec.duration:
+                    p.save()
+                    p.translate(er.left() + key.frame*self.scale, er.bottom()-6)
+                    p.rotate(45)
+                    p.fillRect(QRectF(-2.5,-2.5,5,5),QColor('#ffe1ac'))
+                    p.restore()
             p.restore()
             if er.width() >= 14:
                 p.setPen(QPen(QColor('#eed8ff' if fx_selected else '#b794f4'), 2 if fx_selected else 1.3))
@@ -1230,8 +1251,14 @@ class Timeline(QWidget):
                 for hx in (er.left() + inset, er.right() - inset):
                     p.drawLine(self._point(hx, er.top() + 8), self._point(hx, er.bottom() - 8))
         media = {m.id: m for m in self.project.media}
-        for c in sorted(self.project.clips, key=lambda c: (self.project.track_row_index(c.track), c.start)):
+        # A long timeline can contain hundreds of offscreen clips. Only
+        # visit cards intersecting this paint, including their glow/handles.
+        region = QRectF(dirty).adjusted(-8,-8,8,8)
+        rows = {track:index for index,track in enumerate(self.project.timeline_rows)}
+        for c in sorted(self.project.clips, key=lambda c: (rows.get(c.track,0), c.start)):
             r = self.rect_for(c)
+            if not region.intersects(r):
+                continue
             is_vid = self.project.is_video_track(c.track)
             source = media.get(c.media_id)
             is_compound = bool(source is not None and getattr(source, 'compound_id', ''))
@@ -1297,9 +1324,14 @@ class Timeline(QWidget):
             p.setPen(QColor('#d4b8ff'))
             p.drawText(QRectF(10, cy, 74, 24), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(f'T  {tr("Subtitles")}', Qt.TextElideMode.ElideRight, 74))
+            for layer in range(1, self._caption_rows()):
+                p.drawText(QRectF(10, cy+28*layer, 74, 24), Qt.AlignmentFlag.AlignVCenter,
+                           tr('Title layer {n}', n=layer))
             p.restore()
             for caption in self.project.captions:
                 r = self.caption_rect(caption)
+                if not region.intersects(r):
+                    continue
                 p.setBrush(QColor('#6c51b8')); p.setPen(QPen(QColor('#d2beff' if caption.id == self.caption_selection else '#9378de'), 2 if caption.id == self.caption_selection else 1))
                 p.drawRoundedRect(r, 5, 5)
                 p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#f7f5ff'))
@@ -1313,6 +1345,8 @@ class Timeline(QWidget):
             p.restore()
             for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id)):
                 r = self.overlay_rect(overlay)
+                if not region.intersects(r):
+                    continue
                 p.setBrush(QColor('#56418a' if overlay.enabled else '#31303f'))
                 p.setPen(QPen(QColor('#cfb8ff' if overlay.id == self.overlay_selection else '#8469bf'), 2 if overlay.id == self.overlay_selection else 1))
                 p.drawRoundedRect(r, 5, 5)
@@ -1404,22 +1438,24 @@ class Timeline(QWidget):
         painter.drawLine(x, 34, x, track_bottom)
         painter.restore()
 
+    def _caption_rows(self):
+        return max((c.layer for c in self.project.captions), default=-1) + 1
+
     def _floating_band_top(self, kind: str) -> int:
         base = self.video_tracks_top() + self.project.track_count * 53 + 4
         if kind == 'captions':
             return base
-        return base + (28 if self.project.captions else 0)
+        return base + self._caption_rows()*28
 
     def timeline_content_bottom(self) -> int:
         bottom = self.video_tracks_top() + self.project.track_count * 53
-        if self.project.captions:
-            bottom += 28
+        bottom += self._caption_rows()*28
         if self.project.overlays:
             bottom += 28
         return bottom
 
     def caption_rect(self, caption):
-        return QRectF(88 + caption.start * self.scale, self._floating_band_top('captions'), max(2, caption.duration * self.scale), 24)
+        return QRectF(88 + caption.start * self.scale, self._floating_band_top('captions') + 28*caption.layer, max(2, caption.duration * self.scale), 24)
 
     def overlay_rect(self, overlay):
         return QRectF(88 + overlay.start * self.scale, self._floating_band_top('overlays'), max(2, overlay.duration * self.scale), 24)
@@ -1925,7 +1961,10 @@ class Timeline(QWidget):
             return
         if gesture.error or not gesture.candidates:
             return
-        if len(gesture.clip_ids) > 1:
+        if self._magnetic_drag(gesture):
+            if gesture.delta:
+                self.magnetic_moved.emit(gesture.anchor_id, gesture.delta)
+        elif len(gesture.clip_ids) > 1:
             if gesture.delta:
                 self.group_moved.emit(gesture.clip_ids, gesture.delta)
         else:
@@ -2173,6 +2212,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.track_choice.currentIndexChanged.connect(lambda *_: self.refresh_track_lock_controls())
         relink_btn = self._icon_button(tr('Relink missing\nmedia…'), 'icon-relink.svg', self.relink_dialog, width=28)
         footer_row.addWidget(relink_btn)
+        self.bin_proxy_button = self._icon_button(tr('Proxy media manager…'), 'icon-tab-clip.svg',
+                                                  lambda: open_proxy_media(self), width=28)
+        footer_row.addWidget(self.bin_proxy_button)
         self.import_apple_log_button = self._icon_button(tr('Apple Log 1'), 'icon-tab-color.svg', self.import_apple_log_dialog, width=28)
         self.import_apple_log_button.setToolTip(tr(
             '{name} \u2014 {warning}', name=tr('Apple Log 1'),
@@ -2255,6 +2297,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.canvas_gizmo_button.setToolTip(tr('On-canvas transform box: drag to move, corner-scale, or rotate the selected clip. Double-click to reset; hold Alt to bypass snapping.'))
         monitor_extras = QHBoxLayout(); monitor_extras.setSpacing(3); monitor_extras.setContentsMargins(0, 0, 0, 0)
         monitor_extras.addWidget(self.canvas_gizmo_button)
+        zoom_panel = QWidget()
+        zoom_row = QHBoxLayout(zoom_panel); zoom_row.setSpacing(3); zoom_row.setContentsMargins(0, 0, 0, 0)
         self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=30)
         self.monitor_zoom_out_btn.setObjectName('monitorZoomOut')
         self.monitor_zoom_out_btn.setToolTip(tr('Zoom out preview monitor (mouse wheel also zooms)'))
@@ -2285,14 +2329,14 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.monitor_zoom_in_btn.setObjectName('monitorZoomIn')
         self.monitor_zoom_in_btn.setToolTip(tr('Zoom in preview monitor (drag to pan when zoomed)'))
         self.video.zoomChanged.connect(self._sync_monitor_zoom_choice)
-        monitor_extras.addWidget(self.monitor_zoom_out_btn)
-        monitor_extras.addWidget(self.monitor_zoom_choice)
-        monitor_extras.addWidget(self.monitor_zoom_in_btn)
+        zoom_row.addWidget(self.monitor_zoom_out_btn)
+        zoom_row.addWidget(self.monitor_zoom_choice)
+        zoom_row.addWidget(self.monitor_zoom_in_btn)
         playback.addLayout(monitor_extras)
         transport_row.addLayout(playback)
         transport_row.addStretch()
         ref_panel = self.build_reference_controls()
-        self.monitor_controls_bar = ResponsiveMonitorBar(transport_panel, ref_panel)
+        self.monitor_controls_bar = ResponsiveMonitorBar(transport_panel, zoom_panel, ref_panel)
         view_layout.addWidget(self.monitor_controls_bar)
         self.preview_label = PreviewStatusLabel(tr('Import and add a clip to begin.')); self.preview_label.setProperty('secondaryText', True); view_layout.addWidget(self.preview_label)
         self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); view_layout.addWidget(self.scopes, 1)
@@ -2377,6 +2421,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.build_video_transition_controls(timeline_head)
         self.timeline.transition_selected.connect(self.select_video_transition)
         self.timeline.edit_context = lambda: (self.editor, self.revision)
+        self.timeline.magnetic_moved.connect(lambda cid, delta: self.edit(lambda: self.editor.magnetic_move(cid,delta)))
         self.timeline.selection_context = lambda: (self.selection, self.active_selection_type,
             self.selected_clip_ids, self.selection_generation)
         self.timeline.selection_toggled.connect(self.toggle_clip_selection)
@@ -2400,6 +2445,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.media_drop_plan = self._preview_media_on_timeline
         self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100)
         self.audio_meter = AudioLevelMeter()
+        self.audio_meter.attach_player(self.player)
         timeline_body = QHBoxLayout(); timeline_body.setContentsMargins(0, 0, 0, 0); timeline_body.setSpacing(6)
         timeline_body.addWidget(self.timeline_scroll, 1)
         timeline_body.addWidget(self.audio_meter, 0)
@@ -2695,7 +2741,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 if any(b.start > a.end for a, b in zip(ordered_tc, ordered_tc[1:])):
                     track_sub.addAction(tr('Close all gaps on this track'),
                                         lambda t=clip.track: self.close_all_gaps_on_track_ui(t))
-            all_muted = all(self.project.clip_manually_muted(c) for c in track_clips) if track_clips else False
+            all_muted = clip.track in self.project.muted_tracks
             track_mute_label = tr('Unmute all on this track') if all_muted else tr('Mute all on this track')
             track_sub.addAction(track_mute_label, lambda t=clip.track, m=not all_muted: self.set_track_muted_ui(t, m))
             track_sub.addAction(tr('Solo this track (toggle)'), lambda t=clip.track: self.solo_track_ui(t))
@@ -3556,6 +3602,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self._hidden_notes_holder = QWidget(content); self._hidden_notes_holder.hide()
         inspector_heading = QLabel(tr('INSPECTOR')); inspector_heading.setProperty('sectionHeading', True); layout.addWidget(inspector_heading)
         self.clip_name = QLabel(tr('Select a timeline clip')); self.clip_name.setObjectName('clipIdentityCard'); self.clip_name.setWordWrap(True); layout.addWidget(self.clip_name)
+        self.inspector_audio_status = plain_label('')
+        self.inspector_audio_status.setStyleSheet('color: #eccb86;')
+        self.inspector_audio_status.hide()
+        layout.addWidget(self.inspector_audio_status)
         self.clip_quick_tools = AssetGallery('clipQuickTools', action=True, min_cell_w=66, max_rows=2, max_cols=4)
         self.clip_quick_tools.setAccessibleName(tr('Clip quick tools'))
         self._populate_clip_quick_tools()
@@ -3717,29 +3767,39 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.color_look_gallery.addRequested.connect(self._on_color_look_add)
         locale_events.changed.connect(self._populate_color_look_gallery)
         colorlayout.addWidget(self.color_look_gallery)
-        pro_color_row = QHBoxLayout(); pro_color_row.setSpacing(4); pro_color_row.setContentsMargins(0, 0, 0, 0)
+        # Keep the two source corrections together and the two LUT actions
+        # together. A single row of four buttons widened every inspector tab.
+        color_actions = QtWidgets.QGridLayout()
+        color_actions.setSpacing(4)
+        color_actions.setContentsMargins(0, 0, 0, 0)
         self.auto_balance_button = self._button(tr('Auto Balance'), self.auto_balance_selected_clip)
         self.auto_balance_button.setMinimumWidth(0); self.auto_balance_button.setStyleSheet('padding: 4px 6px;')
         self.shot_match_button = self._button(tr('Shot Match'), self.shot_match_to_reference)
         self.shot_match_button.setMinimumWidth(0); self.shot_match_button.setStyleSheet('padding: 4px 6px;')
         self.shot_match_button.setToolTip(tr('Match current clip exposure, contrast, saturation & color balance to the captured Reference Still.'))
-        pro_color_row.addWidget(self.auto_balance_button)
-        pro_color_row.addWidget(self.shot_match_button)
-        self.export_lut_quick_button = self._button(tr('LUT'), self.export_grade_cube_lut)
+        self.export_lut_quick_button = self._button(tr('Export LUT'), self.export_grade_cube_lut)
         self.export_lut_quick_button.setToolTip(tr('Export grade as .cube LUT…'))
         self.export_lut_quick_button.setMinimumWidth(0); self.export_lut_quick_button.setStyleSheet('padding: 4px 6px;')
-        pro_color_row.addWidget(self.export_lut_quick_button)
         self.import_lut_folder_button = self._button(tr('Import LUT folder'), self.import_lut_folder)
         self.import_lut_folder_button.setToolTip(tr('Scan a local folder and validate every .cube LUT before adding it to the color library.'))
         self.import_lut_folder_button.setMinimumWidth(0); self.import_lut_folder_button.setStyleSheet('padding: 4px 6px;')
-        pro_color_row.addWidget(self.import_lut_folder_button)
-        colorlayout.addLayout(pro_color_row)
+        for index, button in enumerate((self.auto_balance_button, self.shot_match_button,
+                                        self.export_lut_quick_button, self.import_lut_folder_button)):
+            button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+            color_actions.addWidget(button, index // 2, index % 2)
+        colorlayout.addLayout(color_actions)
         self.lut_library_choice = QComboBox()
         self.lut_library_choice.setAccessibleName(tr('Imported LUT library'))
         self.lut_library_choice.addItem(tr('Choose an imported LUT…'), '')
         self.lut_library_choice.currentIndexChanged.connect(self._apply_lut_library_item)
         self._populate_bundled_lut_library()
+        self.lut_library_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.lut_library_choice.setMinimumContentsLength(12)
         colorlayout.addWidget(self.lut_library_choice)
+        self.camera_lut_button = self._button(tr('Camera LUTs · manufacturer downloads…'), self.camera_lut_dialog)
+        self.camera_lut_button.setMinimumWidth(0)
+        self.camera_lut_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        colorlayout.addWidget(self.camera_lut_button)
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
         colorlayout.addWidget(self.color_tabs)
@@ -3998,6 +4058,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.lut_controls = QWidget(); lut_layout = QVBoxLayout(self.lut_controls); lut_layout.setContentsMargins(0, 0, 0, 0); lut_layout.setSpacing(4)
         self.lut_label = QLabel(tr('No LUT')); self.lut_label.setWordWrap(True); self.lut_label.setStyleSheet('color: #9e9aba; font-size: 8.5pt;'); lut_layout.addWidget(self.lut_label)
         lut_layout.addWidget(self._button(tr('Load .cube LUT…'), self.choose_lut))
+        self.lut_before_grade = QCheckBox(tr('Apply LUT before creative controls'))
+        self.lut_before_grade.toggled.connect(lambda value: self.apply_color_field('lut_before_grade',value))
+        lut_layout.addWidget(self.lut_before_grade)
         export_lut_btn = self._button(tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
         export_lut_btn.setMinimumWidth(0)
         export_lut_btn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
@@ -4036,6 +4099,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.audio_clip_name.setObjectName('clipIdentityCard')
         self.audio_clip_name.setWordWrap(True)
         layout.addWidget(self.audio_clip_name)
+        # Keep the source state above the tools: an unmuted, separated
+        # picture has no source sound regardless of its gain or fade settings.
+        self.source_audio_status = plain_label('')
+        layout.addWidget(self.source_audio_status)
         audio = QGroupBox(tr('Clip audio')); self.audio_group = audio; aform = QFormLayout(audio)
         self.gain = QDoubleSpinBox(); self.gain.setRange(-96, 24); self.gain.setSuffix(' dB'); self.gain.setKeyboardTracking(False); self.gain.valueChanged.connect(self.apply_audio)
         self.mute = QCheckBox(tr('Mute this clip')); self.mute.toggled.connect(self.apply_audio)
@@ -4050,7 +4117,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         aform.addRow(self.separate_source_audio_button)
         aform.addRow(self.audio_gain_button)
         aform.addRow(tr('Gain'), self.gain); aform.addRow(self.mute); aform.addRow(tr('Fade in · frames'), self.fade_in); aform.addRow(tr('Fade out · frames'), self.fade_out)
-        self.source_audio_status = plain_label(''); aform.addRow(self.source_audio_status)
         self.speech_info_button = self._button(tr('Inspect voice provenance…'), self.inspect_speech)
         aform.addRow(self.speech_info_button)
         layout.addWidget(audio)
@@ -4143,6 +4209,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.range_preview_action = QAction(_ui_icon('icon-range.svg'), tr('Preview around playhead'), self)
         self.range_preview_action.triggered.connect(self.open_range_preview)
         menus['Playback'].addAction(self.range_preview_action)
+        from .ui_live_playback import add_quality_menu
+        add_quality_menu(self, menus['Playback'])
         range_menu = QtWidgets.QMenu(self.range_preview_button)
         range_menu.addAction(self.range_preview_action)
         range_menu.addSeparator()
@@ -4171,8 +4239,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         export_menu = menus['File'].addMenu(_ui_icon('icon-export.svg'), tr('Export & Interchange'))
         export_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
         export_menu.addAction(_ui_icon('icon-still.svg'), tr('Export current frame (PNG)…'), self.export_current_frame_png)
+        export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export selected portrait (transparent WebM)…'), lambda: self.export_portrait_webm_ui())
+        export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export HDR cuts (HLG / PQ Main 10)…'), lambda: self.export_hdr_cut_ui())
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export timeline (FCPXML / EDL)…'), self.export_timeline_interchange_ui)
         export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
+        export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Export HDR with OCIO exposure and saturation…'),
+                              lambda: self.export_hdr_cut_ui(use_grade=True))
+        from .ui_web_delivery import register_web_actions
+        register_web_actions(self, export_menu)
+        from .ui_delivery_queue import register_delivery_actions
+        register_delivery_actions(self, export_menu)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -4190,6 +4266,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Speed Ramp Curve…'), self.open_speed_ramp_dialog)
         fx_menu.addAction(tr('PiP & Split-Screen…'), self.open_pip_layout)
         fx_menu.addAction(tr('Picture animation…'), self.open_clip_motion)
+        from .ui_camera_scene import open_camera_scene
+        self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
         fx_menu.addAction(_ui_icon('icon-still.svg'), tr('Insert 2s freeze frame at playhead…'), self.insert_freeze_frame_at_playhead)
         fx_menu.addAction(tr('Reverse clip (video + audio)…'), self.reverse_selected_clip)
@@ -4202,6 +4280,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         tracks_menu.addAction(_ui_icon('icon-add-track.svg'), tr('Add video track'), self.add_video_track_ui)
         tracks_menu.addAction(_ui_icon('icon-add-track.svg'), tr('Add audio track'), self.add_audio_track_ui)
         tracks_menu.addAction(_ui_icon('icon-delete.svg'), tr('Remove empty extra tracks'), self.remove_empty_extra_tracks_ui)
+        self.magnetic_action = tracks_menu.addAction(tr('Magnetic V1 reorder · follow contained items'))
+        self.magnetic_action.setCheckable(True)
+        self.magnetic_action.setToolTip(tr('Drag a V1 clip to close gaps and move attached items. Spanning music stays fixed.'))
+        self.magnetic_action.toggled.connect(self._toggle_magnetic)
         tracks_menu.addSeparator()
         tracks_menu.addAction(_ui_icon('icon-zoom-in.svg'), tr('Fit timeline to window'), self.fit_timeline_to_window)
 
@@ -4213,6 +4295,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addSeparator()
         color_menu.addAction(_ui_icon('icon-folder-plus.svg'), tr('Load .cube LUT…'), self.choose_lut)
         color_menu.addAction(_ui_icon('icon-export.svg'), tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
+        from .ui_ocio_lut import open_ocio
+        self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
         color_menu.addAction(tr('Reset color'), self.reset_grade)
 
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_SENTENCE) + '…', self.open_sentence_movie)
@@ -4977,6 +5061,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.wheel_extra_labels[ex_key].setText(f'{ex_val:+.2f}')
             self._sync_precision_wheel()
             self.refresh_curve()
+            self.lut_before_grade.setChecked(c.grade.lut_before_grade)
+            self.lut_before_grade.setEnabled(bool(c.grade.lut_path))
             self.lut_label.setText(Path(c.grade.lut_path).name if c.grade.lut_path else tr('No LUT'))
             self.lut_strength.setValue(c.grade.lut_strength); self.lut_strength.setEnabled(bool(c.grade.lut_path)); self.remove_lut_button.setEnabled(bool(c.grade.lut_path))
             if hasattr(self, 'lut_strength_slider'):
@@ -5246,6 +5332,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             if self.selected_clip() is None: self.selection = ''
             self.refresh()
 
+    def _toggle_magnetic(self, enabled):
+        self.timeline.cancel_move()
+        self.timeline.magnetic_enabled = bool(enabled)
+        if enabled:
+            self.statusBar().showMessage(self.magnetic_action.toolTip(), 9000)
+
     def move_clip(self, cid, start, track):
         clip = next((c for c in self.project.clips if c.id == cid), None)
         if clip is not None and (clip.start, clip.track) != (start, track):
@@ -5499,8 +5591,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         cur_item = self.color_look_gallery.currentItem()
         if cur_item is not None:
             cur_key = str(cur_item.data(Qt.ItemDataRole.UserRole) or '')
-        specs = tuple((key, tr(short), tr(full))
-                      for key, (short, full) in COLOR_LOOK_LABELS.items())
+        # Reflect the actual chooser order. Keep reset last so the first
+        # tile applies a visible look rather than clearing a custom grade.
+        keys = (self.color_preset_choice.itemData(i) for i in range(1, self.color_preset_choice.count()))
+        specs = tuple((key, tr(COLOR_LOOK_LABELS[key][0]), tr(COLOR_LOOK_LABELS[key][1]))
+                      for key in keys)
         self.color_look_gallery.blockSignals(True)
         self.color_look_gallery.clear()
         for idx, (key, short, full) in enumerate(specs):
@@ -5553,6 +5648,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         for c in targets:
             grade = Grade()
             grade.input_encoding = c.grade.input_encoding
+            if c.grade.lut_before_grade and c.grade.lut_path:
+                grade.lut_before_grade = True
+                grade.lut_path = c.grade.lut_path
+                grade.lut_strength = c.grade.lut_strength
             grade.enabled = True
             for key, val in presets[preset].items():
                 setattr(grade, key, val)
@@ -5678,6 +5777,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         grade = copy.deepcopy(c.grade)
         if getattr(grade, key) == value: return
         setattr(grade, key, copy.deepcopy(value))
+        if key == 'lut_path' and not value:
+            grade.lut_before_grade = False
         self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
 
     def curve_key(self): return ('master_curve', 'red_curve', 'green_curve', 'blue_curve', *SELECTIVE_CURVE_KEYS)[self.curve_choice.currentIndex()]
@@ -5775,7 +5876,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 load_cube(path)
             except Exception as exc:
                 QMessageBox.warning(self, tr('Could not load LUT'), tr_error(exc)); return
-            grade = copy.deepcopy(c.grade); grade.lut_path = path; self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
+            grade = copy.deepcopy(c.grade); grade.lut_path = path; grade.lut_before_grade = False; self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
 
     def import_lut_folder(self):
         """Validate a local .cube directory and expose it as a reusable session library."""
@@ -5793,41 +5894,85 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 failures += 1
                 continue
             found.append(path)
-        self.lut_library_choice.blockSignals(True)
-        self.lut_library_choice.clear()
-        self.lut_library_choice.addItem(tr('Choose an imported LUT…'), '')
         for path in found:
-            self.lut_library_choice.addItem(path.name, str(path))
-        self.lut_library_choice.blockSignals(False)
+            if self.lut_library_choice.findData(str(path)) < 0:
+                self.lut_library_choice.addItem(path.name, str(path))
         if found:
-            self.lut_library_choice.setCurrentIndex(1)
             self.statusBar().showMessage(tr('Loaded {count} local LUTs{invalid}.', count=len(found), invalid=tr(' · skipped {count} invalid files', count=failures) if failures else ''), 6000)
-        elif failures:
+        else:
             self.statusBar().showMessage(tr('No valid .cube LUTs found. Skipped {count} invalid files.', count=failures), 6000)
 
-    def _populate_bundled_lut_library(self):
-        """Expose owned technical reference transforms beside imported LUTs."""
-        root = Path(__file__).resolve().parent / 'assets' / 'luts'
-        if not root.is_dir():
+    def camera_lut_dialog(self):
+        from .camera_luts import CATALOG, VENDORS, directory, install
+        if self.jobs:
             return
-        from .color import load_cube
-        for path in sorted(root.glob('*.cube')):
-            try:
-                load_cube(path)
-            except (OSError, ValueError, UnicodeError):
-                continue
-            self.lut_library_choice.addItem(tr('Bundled technical · {name}', name=path.stem), str(path))
+        labels = [x.name for x in CATALOG]+[tr('Vendor website · {vendor}', vendor=n) for n,u in VENDORS]
+        name, approved = QInputDialog.getItem(self, tr('Camera LUTs'), tr('Choose the exact camera and recording profile.'), labels, 0, False)
+        if not approved:
+            return
+        index = labels.index(name)
+        if index >= len(CATALOG):
+            QDesktopServices.openUrl(QUrl(VENDORS[index-len(CATALOG)][1]))
+            return
+        item = CATALOG[index]
+        from urllib.parse import urlsplit
+        if QMessageBox.question(self, tr('Camera LUTs'),
+                tr('Download {name} from {host} to your local LUT library? Select it in the list to apply. Check manufacturer terms before use.',
+                   name=item.name, host=urlsplit(item.url).hostname)) != QMessageBox.StandardButton.Yes:
+            return
+        def loaded(path):
+            if path:
+                self._add_camera_lut(item.name, path)
+                self.statusBar().showMessage(tr('Camera LUT ready · choose it in the LUT library.'), 6000)
+        self.start_job(tr('Verifying camera LUT…'), lambda cancel, progress: install(item, directory(), cancel, progress),
+                       loaded, 'camera_lut')
+
+    def _add_camera_lut(self, name, path):
+        if self.lut_library_choice.findData(str(path)) < 0:
+            self.lut_library_choice.addItem(name, str(path))
+        self._camera_lut_paths.add(str(path))
+
+    def _populate_bundled_lut_library(self):
+        from .camera_luts import CATALOG, directory
+        self._camera_lut_paths = set()
+        # Preserve old project paths, but do not offer the former approximate
+        # curves as camera transforms for new edits.
+        neutral = Path(__file__).resolve().parent / 'assets' / 'luts' / 'Rec709_Neutral.cube'
+        if neutral.is_file():
+            self.lut_library_choice.addItem('Rec.709 · Neutral', str(neutral))
+        for entry in CATALOG:
+            path = directory() / entry.filename
+            if path.is_file():
+                self._add_camera_lut(entry.name, path)
 
     def _apply_lut_library_item(self, index: int):
         if self.loading_controls or index <= 0:
             return
-        path = self.lut_library_choice.itemData(index)
+        box = self.lut_library_choice
+        path = box.itemData(index)
+        box.blockSignals(True)
+        box.setCurrentIndex(0)
+        box.blockSignals(False)
         c = self.selected_parameter_clip()
-        if not path or c is None:
+        if not path or c is None or not self.project.is_video_track(c.track):
+            return
+        camera = path in self._camera_lut_paths
+        m = next(m for m in self.project.media if m.id == c.media_id)
+        if camera and (c.grade.input_encoding != 'rec709' or m.color_transfer in ('arib-std-b67','smpte2084')
+                       or m.color_primaries in ('bt2020','smpte432','smpte431')):
+            self.statusBar().showMessage(tr('Source already has an input transform. Camera LUT skipped.'), 8000)
+            return
+        from .color import load_cube
+        try:
+            load_cube(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr('Could not load LUT'), tr_error(exc))
             return
         grade = copy.deepcopy(c.grade)
         grade.lut_path = str(path)
         grade.lut_strength = 1.0
+        grade.lut_before_grade = camera
+        grade.enabled = True
         self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
 
     def _sample_clip_rgb_for_color(self, clip):
@@ -5958,24 +6103,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.edit(lambda: self.editor.update_clip(c.id, gain_db=self.gain.value(), muted=self.mute.isChecked(), fade_in=self.fade_in.value(), fade_out=self.fade_out.value()))
 
     def apply_audio_preset(self):
-        c = self.selected_parameter_clip()
-        preset = getattr(self, 'audio_voice_preset', None)
-        if c is None or preset is None:
-            return
-        key = str(preset.currentData() or '')
-        if not key:
-            return
-        from .audio_presets import audio_preset_filters
-        try:
-            audio_preset_filters(key)
-        except ValueError as exc:
-            self.statusBar().showMessage(tr_error(exc), 5000)
-            return
-        self.edit(lambda: self.editor.update_clip(c.id, audio_preset=key))
-        preset.blockSignals(True)
-        preset.setCurrentIndex(0)
-        preset.blockSignals(False)
-        self.statusBar().showMessage(tr('Applied audio preset: {name}.', name=key), 5000)
+        from .ui_audio_polish import apply_audio_preset
+        return apply_audio_preset(self)
 
     def _restore_history(self, operation):
         self.refresh_source_audio_separation()
@@ -6091,7 +6220,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         """Display a decoder's clock or a user seek without requesting another seek."""
         if frame != self.timeline.playhead:
             self._final_frame_seek_generation = getattr(self, '_final_frame_seek_generation', 0) + 1
-        self.timeline.playhead = frame; self.timeline.update(); self.position_label.setText(timecode(frame, self.project))
+        previous = self.timeline.playhead
+        self.timeline.playhead = frame
+        if self.quick_monitor.live is not None:
+            # The playhead is the only moving part of the lane painting.
+            # Dirty both its old and current position so it cannot leave a trail.
+            for index in (previous,frame):
+                x = round(88 + index*self.timeline.scale)
+                self.timeline.update(x-9,0,19,self.timeline.height())
+        else:
+            self.timeline.update()
+        self.position_label.setText(timecode(frame, self.project))
+        if hasattr(self, 'mask_param_box') and not self.mask_param_box.isHidden():
+            self.refresh_mask_position()
         if hasattr(self, 'audio_meter'):
             self.audio_meter.set_project(
                 self.project, frame,
@@ -6105,7 +6246,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.linked_av_split_dialog is not None: self.linked_av_split_dialog.check_current()
         self.refresh_split_control()
         self.scrub.blockSignals(True); self.scrub.setValue(frame); self.scrub.blockSignals(False)
-        if hasattr(self, 'video'):
+        if hasattr(self, 'video') and self.quick_monitor.live is None:
             self.video.update()
 
     def open_source_viewer(self):
@@ -6119,7 +6260,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.play_button.setEnabled(valid or bool(transport))
         tooltip = {'first': 'Quick cut preview from the playhead',
                    'proxy_first': 'Quick cut preview from the playhead',
-                   'local': 'Render and play up to four seconds from the playhead.'}
+                   'local': 'Play from the playhead. Supported edits use continuous GPU preview.'}
         self.play_button.setToolTip(tr(tooltip[transport]) if transport and not (monitor.active or monitor.paused) else '')
 
     def _monitor_play_kind(self):
@@ -6626,6 +6767,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         close_gap_close(self)
         self.close_timeline_markers()
         invalidate_source_viewer(self)
+        # A queued worker may finish while the native picker or the busy
+        # notice runs its event loop. Revoke the old proposal before either.
+        close_loudness_proposal(self)
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.')); return
         if not self.confirm_discard(): return
@@ -6634,6 +6778,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.open_project_path(path, confirm_discard=False)
 
     def open_project_path(self, path, *, confirm_discard: bool = True) -> bool:
+        # Recent-project and tab actions can bypass the file picker.
+        close_loudness_proposal(self)
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.'))
             return False
@@ -6668,7 +6814,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         close_gap_close(self)
         self.close_timeline_markers()
         invalidate_source_viewer(self, close=True)
-        close_loudness_proposal(self)
         close_audio_analysis(self)
         close_master_gain(self)
         close_audio_gain(self)

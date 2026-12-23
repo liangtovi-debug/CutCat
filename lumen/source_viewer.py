@@ -466,15 +466,12 @@ def _input_args(identity, info, session, start):
 
 
 def _video_args(identity, info, session, start, end):
-    from .color_media import source_rgb_filters
+    from .color_media import fitted_picture_filters, source_rgb_filters
     filters = [f"setpts=PTS-({_number(info['origin'])})/TB",
                f'fps=fps={session.fps.numerator}/{session.fps.denominator}:round=near:eof_action=pass',
                f'trim=start_pts={start}:end_pts={end}', 'setpts=PTS-STARTPTS',
                *source_rgb_filters(identity.path, MAX_TIMEOUT, SourceViewerError, info['color']),
-               'scale=w=iw*sar:h=ih:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-               'format=rgb48le', 'setsar=1',
-               f'scale={session.width}:{session.height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-               'format=rgb48le',
+               *fitted_picture_filters(session.width, session.height, info['color']),
                f'pad={session.width}:{session.height}:(ow-iw)/2:(oh-ih)/2:color=black',
                'setsar=1']
     return [ffmpeg_binary(), '-v', 'error', '-xerror', '-nostdin', '-threads', '1',

@@ -33,12 +33,14 @@ def band(app, monkeypatch):
 
 
 def test_existing_tracks_locks_captions_stickers_geometry_unchanged(band):
-    assert band.rect_for(band.project.clips[0]).y() == 34
+    assert band.project.timeline_rows == [1,0,2,3]
+    assert band.project.clips[0].track == 0
+    assert band.rect_for(band.project.clips[0]).y() == 34 + 53
     # Mute and lock now share the gutter. Test lane ownership and separation
     # rather than the retired one-button width.
     track_left = band.rect_for(band.project.clips[0]).left()
     assert len(band.track_lock_buttons) == len(band.project.all_tracks)
-    for row, track in enumerate(band.project.all_tracks):
+    for row, track in enumerate(band.project.timeline_rows):
         lock = band.findChild(QPushButton, f"trackEditLock{track}")
         mute = band.findChild(QPushButton, f"trackMute{track}")
         top = 34 + 53 * row
@@ -134,7 +136,9 @@ def test_track_mute_header_announces_its_lane_and_action(window, app):
     assert button.accessibleDescription() == tr("Mute all on this track")
 
     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-    assert button.isChecked() and w.project.clip_manually_muted(w.project.clips[0])
+    # Track mute is independent of each clip's own mute toggle.
+    assert button.isChecked() and 0 in w.project.muted_tracks and w.project.clips[0].muted
+    assert not w.project.clip_manually_muted(w.project.clips[0])
     try:
         set_locale("zh-CN")
         assert button.accessibleName() == "\u9759\u97f3\u8f68\u9053 V1 / A1"
@@ -142,6 +146,7 @@ def test_track_mute_header_announces_its_lane_and_action(window, app):
         assert button.text() == "M"
         w.undo()
         assert not button.isChecked() and not w.project.clip_manually_muted(w.project.clips[0])
+        assert 0 not in w.project.muted_tracks and not w.project.clips[0].muted
         assert button.accessibleDescription() == tr("Mute all on this track")
     finally:
         set_locale("en")

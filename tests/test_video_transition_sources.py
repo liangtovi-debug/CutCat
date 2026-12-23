@@ -20,8 +20,8 @@ def data(points, time_base='1/1000'):
             'frames': [{'best_effort_timestamp': p} for p in points]}
 
 
-def project(monkeypatch, path, left=10, right=10, duration=6):
-    clip = NS(media_id='source')
+def project(monkeypatch, path, left=10, right=10, duration=6, speed=1):
+    clip = NS(media_id='source', speed=speed)
     plan = NS(left=clip, right=clip, left_source_start=left,
               right_source_start=right, duration=duration)
     monkeypatch.setattr(vs, 'plan_video_transitions', lambda p: [plan])
@@ -31,6 +31,17 @@ def project(monkeypatch, path, left=10, right=10, duration=6):
 def test_millisecond_cfr_rounding_is_not_vfr():
     assert vs._decoded_count(data([0, 33, 67, 100, 133, 167]), Fraction(30)) == 6
     assert vs._decoded_count(data([100, 133, 167, 200]), Fraction(30)) == 4
+
+
+def test_retimed_proof_uses_last_decoded_sample_not_output_length(tmp_path, monkeypatch):
+    path = make_video(tmp_path, frames=15, audio=True)
+    # 5 output frames at 2x from frame 7 require indices 7,9,11,13,15.
+    fast = project(monkeypatch, path, left=7, right=0, duration=5, speed=2)
+    with pytest.raises(vs.TransitionSourceError, match='decoded left source handles'):
+        vs.prepare_transition_sources(fast, tmp_path / 'cache')
+    slow = project(monkeypatch, path, left=12, right=0, duration=6, speed=Fraction(1, 2))
+    proof = vs.prepare_transition_sources(slow, tmp_path / 'cache')['source']
+    assert proof.frame_count == 15
 
 
 @pytest.mark.parametrize('points', [[0, 33, 68], [0, 33, 100], [0, 40, 80], [0, 33, 33]])

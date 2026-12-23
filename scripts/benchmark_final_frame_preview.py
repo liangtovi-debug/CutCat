@@ -31,10 +31,10 @@ BASELINE_RENDER_SHA256 = '30c3e231583cb12cc262be35bdb7cf70580ff7bbd42c4d14c84665
 BASELINE_COMMIT = '2c70ebb1e31733ee4d95fe20a43152ae0d38f5df'
 # Load dependencies before modules that bind their classes or functions.
 # This one ordering is also used for integrity checks and import receipts.
-FROZEN_LEAVES = ('audio_timing', 'clip_motion', 'clip_motion_render', 'color_output',
+FROZEN_LEAVES = ('color_source', 'audio_timing', 'clip_motion', 'clip_motion_render', 'color_output',
                  'timeline_markers', 'video_transition',
                  'clip_composite', 'model', 'caption_layout', 'caption_render',
-                 'media', 'color_media', 'overlay_render', 'render')
+                 'media', 'color', 'color_media', 'overlay_render', 'audio_mix', 'render')
 # Historical model imports that were not in the original schema41 manifest.
 # The standalone fallback uses the independently pinned accepted range archive.
 STANDALONE_MODEL_DEPENDENCIES = {
@@ -246,8 +246,10 @@ def write_frozen_project(project, path):
     # historical transport, matching the range oracle compatibility boundary.
     style = data.get('caption_style')
     if isinstance(style, dict):
-        style.pop('animation', None)
-        style.pop('animation_frames', None)
+        if style.pop('animation', 'none') != 'none':
+            raise AssertionError('Frozen renderer cannot animate captions')
+        if style.pop('animation_frames', 8) != 8:
+            raise AssertionError('Frozen renderer cannot store animation timing')
     data['version'] = 41
     Path(path).write_text(json.dumps(data), encoding='utf-8')
 

@@ -167,7 +167,7 @@ def _settings(project):
         rows.append((clip.id, clip.media_id, clip.track, clip.start, clip.duration,
                      clip.timing.to_dict(), float(clip.gain_db), clip.muted, clip.fade_in, clip.fade_out,
                      clip.source_audio_enabled, asdict(clip.audio_mix_anchor) if clip.audio_mix_anchor else None,
-                     [asdict(key) for key in clip.audio_gain_keyframes]))
+                     [asdict(key) for key in clip.audio_gain_keyframes], clip.audio_preset))
         if clip.source_audio_enabled and not clip.muted:
             active[item.id] = item
         # Generated provenance is verified even for muted generated clips, as
@@ -181,6 +181,7 @@ def _settings(project):
                for key, item in sorted(media.items()) if key in {clip.media_id for clip in clips}]
     return {'fps': [project.fps_num, project.fps_den], 'end': project.duration_frames,
             'master_gain_db': float(project.master_gain_db),
+            'audio_strips': {key: asdict(strip) for key, strip in project.audio_strips.items()},
             'clips': rows, 'media': entries, 'timing_algorithm': AUDIO_TIMING_ALGORITHM,
             'analysis_algorithm': ANALYSIS_ALGORITHM,
             'mix_order_algorithm': AUDIO_MIX_ORDER_ALGORITHM,

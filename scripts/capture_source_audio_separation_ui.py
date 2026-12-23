@@ -140,18 +140,29 @@ with tempfile.TemporaryDirectory(prefix='cutcat-separation-ui-') as raw:
                 assert d._closed_flag and len(w.project.clips) == 2
                 assert len(w.editor._undo) == before[1] + 1
                 audio_id = w.project.clips[-1].id
-                w.side_tabs.setCurrentWidget(w.inspector); w.inspector_tabs.setCurrentIndex(2)
-                audio_panel = w.inspector_tabs.widget(2)
+                # The picture inspector's third subtab is Mask & Key. Verify
+                # the concise warning there and the full state in Audio.
+                audio_panel = w.audio_panel.widget()
+                assert audio_panel.isAncestorOf(w.source_audio_status)
+                assert audio_panel.isAncestorOf(w.fade_out)
                 for selected, state, phrase in (('v0', 'suppressed-video',
                     'stays silent' if locale == 'en' else '静音'), (audio_id, 'independent-audio',
                     'Independent source audio' if locale == 'en' else '独立')):
+                    w.side_tabs.setCurrentWidget(w.inspector)
                     w.select_clip(selected); w.refresh_inspector(); app.processEvents()
+                    assert w.inspector_audio_status.isVisible() and phrase in w.inspector_audio_status.text()
+                    assert w.inspector_audio_status.toolTip() == w.source_audio_status.text()
+                    w.side_tabs.setCurrentWidget(w.audio_panel); app.processEvents()
                     assert phrase in w.source_audio_status.text(), w.source_audio_status.text()
                     assert w.source_audio_status.isVisible() and w.source_audio_status.wordWrap()
                     assert w.source_audio_status.height() >= w.source_audio_status.heightForWidth(w.source_audio_status.width())
-                    w.inspector.ensureWidgetVisible(w.source_audio_status); app.processEvents()
+                    w.audio_panel.ensureWidgetVisible(w.source_audio_status); app.processEvents()
+                    assert w.source_audio_status.visibleRegion().boundingRect() == w.source_audio_status.rect()
                     bottom = w.fade_out.mapTo(audio_panel, QPoint(0, w.fade_out.height())).y() + 16
                     paths.append(shot(audio_panel, tag, state, QRect(0, 0, audio_panel.width(), bottom)))
+                    for control in (w.gain, w.mute, w.fade_in, w.fade_out):
+                        w.audio_panel.ensureWidgetVisible(control); app.processEvents()
+                        assert control.visibleRegion().boundingRect() == control.rect(), control
                 assert not w.project.clips[0].source_audio_enabled
                 w.undo(); w.select_clip('v0'); app.processEvents()
                 assert w.project.to_dict() == before[0]

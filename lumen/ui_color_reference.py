@@ -200,64 +200,67 @@ class ReferenceModeCombo(QComboBox):
 
 
 class ResponsiveMonitorBar(QWidget):
-    """Places transport and reference controls on one row when the viewer is wide,
-    and stacks them cleanly onto two rows on narrow viewports so neither group
-    clips or forces the viewer wider than the splitter budget."""
+    """Keep transport, zoom and comparison reachable in the splitter viewport."""
 
-    def __init__(self, primary: QWidget, secondary: QWidget, parent=None):
+    def __init__(self, primary: QWidget, zoom: QWidget, secondary: QWidget, parent=None):
         super().__init__(parent)
-        self._primary = primary
-        self._secondary = secondary
-        self._stacked = True
+        self._primary, self._zoom, self._secondary = primary, zoom, secondary
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 1, 0, 1)
         self._grid.setHorizontalSpacing(4)
         self._grid.setVerticalSpacing(2)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._apply_layout(stacked=True)
+        self._apply_layout(2)
 
-    def _single_row_width(self) -> int:
-        w1 = max(self._primary.minimumSizeHint().width(), self._primary.sizeHint().width())
-        w2 = max(self._secondary.minimumSizeHint().width(), self._secondary.sizeHint().width())
-        margins = self._grid.contentsMargins()
-        return w1 + w2 + self._grid.horizontalSpacing() + margins.left() + margins.right() + 4
-
-    def _apply_layout(self, *, stacked: bool):
-        self._stacked = stacked
-        self._grid.removeWidget(self._primary)
-        self._grid.removeWidget(self._secondary)
-        if stacked:
+    def _apply_layout(self, rows):
+        self._rows = rows
+        for panel in (self._primary, self._zoom, self._secondary):
+            self._grid.removeWidget(panel)
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        self._grid.setColumnStretch(0, 1)
+        if rows == 1:
             self._grid.addWidget(self._primary, 0, 0)
-            self._grid.addWidget(self._secondary, 1, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self._grid.setColumnStretch(0, 1)
-            self._grid.setColumnStretch(1, 0)
+            self._grid.addWidget(self._zoom, 0, 1, right)
+            self._grid.addWidget(self._secondary, 0, 2, right)
+        elif rows == 2:
+            self._grid.addWidget(self._primary, 0, 0, 1, 2)
+            self._grid.addWidget(self._zoom, 1, 0, Qt.AlignmentFlag.AlignLeft)
+            self._grid.addWidget(self._secondary, 1, 1, right)
         else:
             self._grid.addWidget(self._primary, 0, 0)
-            self._grid.addWidget(self._secondary, 0, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self._grid.setColumnStretch(0, 1)
-            self._grid.setColumnStretch(1, 0)
+            self._grid.addWidget(self._zoom, 1, 0, right)
+            self._grid.addWidget(self._secondary, 2, 0, right)
         self._grid.activate()
         self.updateGeometry()
 
     def sync_responsive_layout(self):
-        avail = self.width()
-        if avail <= 0:
+        available = self.contentsRect().width()
+        if available <= 0:
             return
-        needed = self._single_row_width()
-        want_stacked = avail < needed if not self._stacked else avail < (needed + 8)
-        if want_stacked != self._stacked:
-            self._apply_layout(stacked=want_stacked)
+        t, z, r = (widget.sizeHint().width() for widget in (self._primary, self._zoom, self._secondary))
+        gap = self._grid.horizontalSpacing()
+        if available >= t + z + r + 2*gap:
+            rows = 1
+        elif available >= z + r + gap:
+            rows = 2
+        else:
+            rows = 3
+        if rows != self._rows:
+            self._apply_layout(rows)
 
     def minimumSizeHint(self):
-        p = self._primary.minimumSizeHint()
-        s = self._secondary.minimumSizeHint()
+        # The minimum width must come from independently wrappable groups,
+        # otherwise Qt can size the monitor over the neighboring splitter handle.
+        p, z, s = (widget.minimumSizeHint() for widget in (self._primary, self._zoom, self._secondary))
         margins = self._grid.contentsMargins()
-        w = max(p.width(), s.width()) + margins.left() + margins.right()
-        if self._stacked:
-            h = p.height() + s.height() + self._grid.verticalSpacing() + margins.top() + margins.bottom()
+        w = max(p.width(), z.width(), s.width()) + margins.left() + margins.right()
+        if self._rows == 1:
+            h = max(p.height(), z.height(), s.height())
+        elif self._rows == 2:
+            h = p.height() + max(z.height(), s.height())
         else:
-            h = max(p.height(), s.height()) + margins.top() + margins.bottom()
-        return QSize(w, h)
+            h = p.height() + z.height() + s.height()
+        return QSize(w, h + (self._rows-1)*self._grid.verticalSpacing() + margins.top() + margins.bottom())
 
     def sizeHint(self):
         return self.minimumSizeHint()
@@ -290,6 +293,7 @@ class VideoViewer(QWidget):
         self.proxy_image = QImage()
         self.proxy_frame = None
         self.proxy_is_rendered = False
+        self.proxy_is_live = False
         self.proxy_is_crisp = False
         self.color_error = None
         self.frame_provenance: FrameProvenance | None = None
@@ -897,9 +901,10 @@ class VideoViewer(QWidget):
     def clear_current(self):
         self.set_image(QImage())
 
-    def set_proxy(self, image, frame, *, rendered=False, crisp=False):
+    def set_proxy(self, image, frame, *, rendered=False, crisp=False, live=False):
         self.proxy_image, self.proxy_frame = image, frame
         self.proxy_is_rendered = bool(rendered)
+        self.proxy_is_live = bool(live)
         self.proxy_is_crisp = bool(crisp)
         if frame is not None and not self.proxy_image.isNull():
             self.frameChanged.emit(self.proxy_image)
@@ -1005,7 +1010,10 @@ class VideoViewer(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#0f0f18'))
+        # Use the same neutral backing under both comparison panes and the
+        # wipe, including the current-only view of a held reference.
+        backing = QColor('#0d1117' if self.reference is not None else '#0f0f18')
+        painter.fillRect(self.rect(), backing)
         if self.proxy_frame is not None:
             bounds = QRectF(self.rect())
             self._record_painted_pick_source(self.proxy_image, bounds)
@@ -1035,7 +1043,13 @@ class VideoViewer(QWidget):
                 painter.setClipRect(bounds)
                 self._paint_beauty_face_boxes(painter, target)
                 painter.restore()
-            if self.proxy_is_rendered:
+            if self.proxy_is_live:
+                size = self.proxy_image.width(),self.proxy_image.height()
+                canvas = getattr(self,'live_canvas',None) or size
+                label = ('GPU preview · {w}×{h} · f{frame}' if canvas==size else
+                         'GPU canvas · {w}×{h} · fit · f{frame}')
+                label_text = tr(label,w=canvas[0],h=canvas[1],frame=self.proxy_frame)
+            elif self.proxy_is_rendered:
                 label_text = tr('Rendered range · f{frame}', frame=self.proxy_frame)
             elif self.proxy_is_crisp and not self.proxy_image.isNull():
                 label_text = tr('Full-res still · {w}×{h} · f{frame}',
@@ -1066,7 +1080,7 @@ class VideoViewer(QWidget):
                                       current_bounds.width() * self.wipe_position, current_bounds.height()))
             # Fill first: portrait/landscape differences must not expose current
             # pixels in the reference's letterbox region.
-            painter.fillRect(current_bounds, QColor('#0d1117'))
+            painter.fillRect(current_bounds, backing)
             self._draw_image(painter, self.reference._paint_image(), reference_bounds)
             painter.restore()
             painter.setPen(QPen(QColor('#a486ff'), 2))
@@ -1256,6 +1270,8 @@ class ColorReferenceMixin:
         self._preview_receiver = PreviewReceiver(self, self._preview_generation)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self.audio)
+        if hasattr(self, 'audio_meter'):
+            self.audio_meter.attach_player(self.player)
         self.player.setVideoSink(self.video.videoSink())
         r = self._preview_receiver
         # Explicit queued QObject slots keep all painting/scopes on the GUI

@@ -55,15 +55,43 @@ def test_testonly_converter_does_not_strip_current_invalid_or_future(version):
     assert data==before
 
 
-def test_frozen_oracle_projection_changes_only_empty_links_and_schema(tmp_path):
+def test_frozen_oracle_projection_only_omits_empty_links_and_static_caption_defaults(tmp_path):
     from scripts.benchmark_final_frame_preview import write_frozen_project, write_project
     from test_linked_av_model import sample
     project=sample().project;before=deepcopy(project);current=project.to_dict()
     target=tmp_path/'frozen.json';write_frozen_project(project,target)
     expected=deepcopy(current);assert expected.pop('av_links')==[];expected['version']=41
+    # Pinned v41 has no caption animation fields. Check the actual neutral
+    # values first so a real animation can never silently become static.
+    assert expected['caption_style'].pop('animation') == 'none'
+    assert expected['caption_style'].pop('animation_frames') == 8
     assert json.loads(target.read_text())==expected and project==before
     target=tmp_path/'current.json';write_project(project,target)
     assert json.loads(target.read_text())==current and project==before
+
+
+@pytest.mark.parametrize('key,value', [('animation','slide_up'), ('animation_frames',12)])
+def test_frozen_transport_refuses_to_discard_caption_edits(tmp_path,key,value):
+    from scripts.benchmark_final_frame_preview import write_frozen_project
+    project = Project()
+    setattr(project.caption_style, key, value)
+    before = deepcopy(project)
+    with pytest.raises(AssertionError, match='Frozen renderer'):
+        write_frozen_project(project,tmp_path/'unsafe.json')
+    assert not (tmp_path/'unsafe.json').exists() and project == before
+
+
+def test_animated_caption_survives_legacy_project_save_and_undo(tmp_path):
+    from lumen.model import Editor
+    data = Project().to_dict()
+    for key in ['animation','animation_frames']:
+        del data['caption_style'][key]
+    editor = Editor(Project.from_dict(data))
+    assert editor.project.to_dict() == data
+    editor.update_caption_style(animation='slide_up',animation_frames=12)
+    editor.project.save(tmp_path/'edited.lumen')
+    assert Project.load(tmp_path/'edited.lumen') == editor.project
+    assert editor.undo() and editor.project.to_dict() == data
 
 
 def test_frozen_oracle_projection_refuses_nonempty_links_without_output(tmp_path):

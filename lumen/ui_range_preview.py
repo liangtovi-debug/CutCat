@@ -603,6 +603,8 @@ class RangePreviewDialog(QDialog):
             player.errorOccurred.connect(error)
             player.positionChanged.connect(lambda milliseconds: self._position_changed(milliseconds) if current() else None)
             player.setAudioOutput(self.audio)
+            if hasattr(self.window, 'audio_meter'):
+                self.window.audio_meter.attach_player(player)
             player.setVideoSink(sink)
             player.setSource(QUrl.fromLocalFile(str(candidate.path)))
         # Native calls may synchronously emit errors, retire this player, or

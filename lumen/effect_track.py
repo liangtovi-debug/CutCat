@@ -33,6 +33,7 @@ class EffectTrackClip:
     effects: list[Any] = field(default_factory=list)
     enabled: bool = True
     color: str = '#9f75ff'
+    mix_keys: list = field(default_factory=list, kw_only=True)
 
     @property
     def end(self) -> int:
@@ -93,6 +94,10 @@ def validate_effect_track_clips(items: list[EffectTrackClip], validate_effects_f
         if type(item.color) is not str or not item.color:
             raise ValueError('Invalid effect track clip color')
         validate_effects_fn(item.effects, 0, is_audio=False)
+        from .clip_motion import validate_motion_keyframes
+        validate_motion_keyframes(item.mix_keys)
+        if item.mix_keys and any(effect.kind == 'portrait_cutout' for effect in item.effects):
+            raise ValueError('Adjust portrait cutout on the source clip.')
         by_track.setdefault(item.track, []).append(item)
     for track_items in by_track.values():
         ordered = sorted(track_items, key=lambda c: c.start)

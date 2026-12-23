@@ -10,7 +10,14 @@ import pytest
 from lumen.i18n import set_locale
 from lumen.ui import MainWindow
 from lumen.ui_sounds import SoundAudition
-from lumen.sound_library import builtin_sounds
+from lumen.sound_library import builtin_sounds, extended_builtin_sounds
+
+
+def packaged_sounds():
+    base, extra = builtin_sounds(), extended_builtin_sounds()
+    assert len(base) == 93 and len(extra) == 16
+    assert len({s.id for s in base + extra}) == 109
+    return base + extra
 
 
 @pytest.fixture(scope='module')
@@ -31,12 +38,13 @@ def window(app,tmp_path,monkeypatch):
 
 
 def test_separate_panel_search_categories_and_live_locale(window,app):
-    w=window; assert w.sound_list.count()==len(builtin_sounds())
+    w=window; assert w.sound_list.count()==len(packaged_sounds())
+    assert [item.id for item in w.sound_entries] == [item.id for item in packaged_sounds()]
     w.side_tabs.setCurrentWidget(w.sounds_panel); app.processEvents()
     assert w.sounds_panel is not w.clip_effects_panel and w.sounds_panel is not w.stickers_panel
     before=deepcopy(w.project)
     w.sound_category.setCurrentIndex(w.sound_category.findData('atmosphere'))
-    assert w.sound_list.count()==sum(entry.category=='atmosphere' for entry in builtin_sounds())
+    assert w.sound_list.count()==sum(entry.category=='atmosphere' for entry in packaged_sounds())
     w.sound_search.setText('unlikely string'); assert w.sound_list.count()==0 and not w.sound_insert_button.isEnabled()
     w.sound_search.clear(); w.sound_category.setCurrentIndex(0)
     entry=w.sound_entries[0]; w.sound_search.setText(entry.name_zh); assert w.sound_list.count()>=1
@@ -105,10 +113,10 @@ def test_real_local_import_is_not_inserted_until_clicked(window,app):
     while w.sound_job is not None and time.monotonic()<deadline:
         app.processEvents(); QTest.qWait(20)
     assert w.sound_job is None and not w.test_messages
-    assert len(w.sound_entries)==len(builtin_sounds())+1 and w.sound_list.count()==1
+    assert len(w.sound_entries)==len(packaged_sounds())+1 and w.sound_list.count()==1
     assert not w.project.media and not w.project.clips and source.read_bytes()==original
     w.insert_sound(); assert len(w.project.clips)==1 and w.project.media[0].sound_provenance.origin=='user-imported'
-    w.load_sound_catalog(); assert len(w.sound_entries)==len(builtin_sounds())+1
+    w.load_sound_catalog(); assert len(w.sound_entries)==len(packaged_sounds())+1
 
 
 def test_small_window_keeps_actions_and_target_visible(window,app):
@@ -122,7 +130,7 @@ def test_small_window_keeps_actions_and_target_visible(window,app):
 def test_invalid_user_store_does_not_hide_builtin_sounds(window,tmp_path):
     blocked=tmp_path/'not-a-folder';blocked.write_text('not a directory')
     window.sound_library_root=blocked;window.load_sound_catalog()
-    assert len(window.sound_entries)==len(builtin_sounds()) and window.sound_list.count()==len(builtin_sounds())
+    assert len(window.sound_entries)==len(packaged_sounds()) and window.sound_list.count()==len(packaged_sounds())
     assert 'unavailable' in window.sound_status.text()
 
 

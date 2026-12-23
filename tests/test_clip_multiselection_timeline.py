@@ -405,7 +405,7 @@ def test_selection_order_does_not_change_project_order_preview(timeline):
     assert widget.group_signals == [(('b', 'a'), 3)]
 
 
-@pytest.mark.parametrize('track,y,expected', [(0, 110, 1), (0, 190, 0), (2, 214, 3), (2, 60, 2)])
+@pytest.mark.parametrize('track,y,expected', [(0, 60, 1), (0, 110, 0), (0, 190, 0), (2, 214, 3), (2, 60, 2)])
 def test_single_move_retains_same_role_track_changes(timeline, track, y, expected):
     widget = timeline
     cid = 'a' if track < 2 else 'sound'

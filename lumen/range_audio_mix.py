@@ -72,6 +72,10 @@ class RangeAudioMixBuilder(AudioMixBuilder):
         self.range_start_sample = sample_boundary(start_frame, fps, 48000)
         self.range_end_sample = sample_boundary(end_frame, fps, 48000)
         self.end_sample = self.range_end_sample - self.range_start_sample
+        if self.strips:
+            # Warm up stateful track inserts using available samples of
+            # participating clips, then trim this context after the bus sum.
+            self.preroll = min(self.range_start_sample, 2 * 48000)
         self.work: dict[str, RangeAudioWork] = {}
 
     def clip_fragment(self, index: int, media: Media, *,
@@ -92,7 +96,9 @@ class RangeAudioMixBuilder(AudioMixBuilder):
         # trimming enables codec/resampler random access.
         if plan.source_end_sample > MAX_SOURCE_AUDIO_SECONDS * 48000:
             raise RangeAudioMixError('Range audio source history exceeds 300 seconds. ' + FALLBACK)
-        delay = max(0, plan.start_sample - self.range_start_sample)
+        if self.preroll:
+            first = max(0, first - self.preroll)
+        delay = max(0, plan.start_sample - self.range_start_sample + self.preroll)
         suffix = f',adelay={plan.start_sample}S:all=1[{original.label}]'
         if not original.fragment.endswith(suffix):
             # Fail visibly if the shared renderer's placement contract evolves.

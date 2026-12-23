@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 from . import media_process as subprocess
 
@@ -15,6 +16,7 @@ from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QImage, QPixmap
 
 from .media import ffmpeg_binary
+from .preview_file_input import preview_input
 
 _MAX_CACHE = 256
 _MAX_PENDING = 48
@@ -32,11 +34,13 @@ def _run_extract(target: Path, seconds: float, width: int, height: int) -> bytes
     ]
     creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     try:
-        proc = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=5, creationflags=creationflags,
-        )
-    except (OSError, subprocess.SubprocessError):
+        with preview_input(cmd) as (command, stream):
+            proc = subprocess.run(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=5, creationflags=creationflags,
+                **({'stdin': stream} if stream is not None else {}),
+            )
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0 or len(proc.stdout) != expected:
         return None
@@ -53,7 +57,9 @@ def _mean_brightness(raw: bytes) -> float:
 
 def _extract_rgb(path: str, seconds: float, width: int, height: int) -> bytes | None:
     target = Path(path)
-    if not target.is_file():
+    # On Windows preview_input rejects network paths before any filesystem
+    # check and opens a seekable handle with delete sharing.
+    if os.name != 'nt' and not target.is_file():
         return None
     raw = _run_extract(target, seconds, width, height)
     if raw is None:
@@ -76,6 +82,8 @@ class ThumbnailController(QObject):
         self._cache: OrderedDict[tuple, QPixmap | None] = OrderedDict()
         self._inflight: dict[tuple, object] = {}
         self._closed = False
+        self._playing = False
+        self._deferred = False
         self._timer = QTimer(self)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._poll)
@@ -91,6 +99,9 @@ class ThumbnailController(QObject):
         if key in self._cache:
             self._cache.move_to_end(key)
             return self._cache[key]
+        if self._playing:
+            self._deferred = True
+            return None
         if key not in self._inflight and len(self._inflight) < _MAX_PENDING:
             future = self._pool.submit(_extract_rgb, path, bucket, width, height)
             self._inflight[key] = future
@@ -124,6 +135,27 @@ class ThumbnailController(QObject):
         if not self._inflight:
             self._timer.stop()
         if updated:
+            if self._playing:
+                self._deferred = True
+            else:
+                self._on_ready()
+
+    def set_transport_running(self, playing):
+        """Keep cached thumbnails. Let playback own the decoder budget."""
+        if self._closed or self._playing == playing:
+            return
+        self._playing = playing
+        if playing:
+            for key, future in list(self._inflight.items()):
+                if future.cancel():
+                    self._inflight.pop(key)
+                    self._deferred = True
+        elif self._deferred:
+            QTimer.singleShot(0, self, self._resume_after_playback)
+
+    def _resume_after_playback(self):
+        if self._deferred and not self._playing and not self._closed:
+            self._deferred = False
             self._on_ready()
 
     def suspend(self):

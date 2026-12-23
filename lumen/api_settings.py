@@ -53,7 +53,7 @@ def _text(value: str, field_name: str, limit: int, *, required=False,
 
 
 def normalize_base_url(value: str) -> str:
-    """Canonical HTTPS base only. Never guess an API version or follow URLs."""
+    """Require HTTPS except literal loopback IPs on an explicit port."""
     value = _text(value, 'base_url', 2048, required=True, spaces=False)
     if '\\' in value or '?' in value or '#' in value:
         _invalid('base_url', 'base_url_extras')
@@ -62,7 +62,8 @@ def normalize_base_url(value: str) -> str:
         host, port = parsed.hostname, parsed.port
     except (ValueError, UnicodeError):
         _invalid('base_url', 'base_url_invalid')
-    if parsed.scheme.lower() != 'https':
+    loopback = parsed.scheme == 'http' and host in ('127.0.0.1', '::1') and port is not None
+    if parsed.scheme != 'https' and not loopback:
         _invalid('base_url', 'base_url_https')
     if not host or '%' in host or parsed.netloc.endswith(':') or parsed.username is not None or parsed.password is not None or '@' in parsed.netloc:
         _invalid('base_url', 'base_url_extras')
@@ -90,12 +91,12 @@ def normalize_base_url(value: str) -> str:
         _invalid('base_url', 'base_url_path')
     if path.lower().endswith(('/chat/completions', '/completions', '/responses', '/models')):
         _invalid('base_url', 'base_url_operation')
-    authority = canonical_host + (f':{port}' if port is not None and port != 443 else '')
-    return urlunsplit(('https', authority, path, '', ''))
+    authority = canonical_host + (f':{port}' if port is not None and (port != 443 or loopback) else '')
+    return urlunsplit((parsed.scheme, authority, path, '', ''))
 
 
 def provider_origin(value: str) -> str | None:
-    """Canonical HTTPS authority; a path edit does not move a credential."""
+    """Canonical API authority; a path edit does not move a credential."""
     try:
         parsed = urlsplit(value)
         return normalize_base_url(urlunsplit((parsed.scheme, parsed.netloc, '', '', '')))
@@ -109,6 +110,8 @@ def validate_provider(provider_name: str, base_url: str, api_key: str) -> tuple[
     # The key is optional for configuration preparation. Preserve exact bytes,
     # rather than silently changing a credential with .strip().
     key = _text(api_key, 'api_key', 8192, spaces=False, trim=False)
+    if key and url.startswith('http://'):
+        _invalid('api_key', 'base_url_https')
     if key and key in url:
         _invalid('base_url', 'base_url_secret')
     return name, url, key
@@ -118,6 +121,8 @@ def validated_session(provider_name: str, base_url: str, model: str,
                       api_key: str = '', protocol: str = 'auto') -> ApiSettingsSession:
     name, url, key = validate_provider(provider_name, base_url, api_key)
     model = _text(model, 'model', 256, required=True, spaces=False)
+    if key and key in model:
+        _invalid('model', 'model_invalid')
     if protocol not in ('auto', 'openai', 'anthropic', 'gemini'):
         _invalid('base_url', 'base_url_invalid')
     return ApiSettingsSession(name, url, model, key, protocol)

@@ -30,7 +30,10 @@ TRANSFER_ENCODINGS = {
     "gamma22": "rec709",
     "gamma28": "rec709",
 }
-HDR_TRANSFERS = {"arib-std-b67": "arib-std-b67", "smpte2084": "smpte2084"}
+HDR_TRANSFERS = {"arib-std-b67": "HLG", "smpte2084": "PQ"}
+HDR_SDR_STATUS = ("{transfer} HDR is tone-mapped to SDR Rec.709 for preview and standard export. "
+                  "Use a separate HDR export for compatible cuts.")
+_RGB16_FORMATS = frozenset(("rgb48le", "rgb48be", "gbrp16le", "gbrp16be"))
 TRANSFER_ZSCALE = {
     "bt709": "709",
     "iec61966-2-1": "709",
@@ -132,6 +135,18 @@ def source_color_from_stream(stream, input_encoding="rec709"):
         raise ValueError(f"Unsupported source pixel format: {pixel_format}")
     if not is_rgb and matrix in ("gbr", "rgb"):
         raise ValueError("YUV source has contradictory RGB matrix metadata")
+    # The verified studio-swing decoder is planar RGB16, explicitly Rec.709.
+    # Do not infer its coding from an absent matrix, transfer or primaries, or
+    # apply the same code endpoints to alpha, linear light or other depths.
+    if is_rgb and range_tag == "tv" and not (
+            pixel_format == "gbrp16le" and matrix in ("gbr", "rgb")
+            and transfer == primaries == "bt709" and not side_data):
+        raise ValueError("Limited-range RGB input is unsupported. Convert to full-range RGB or correctly tagged SDR YUV before importing.")
+    # RGB16 BT.2020 alone cannot distinguish linear, encoded or Log values.
+    # Keep the explicit Log path above and ordinary wide-gamut YUV separate.
+    if pixel_format in _RGB16_FORMATS and primaries == "bt2020" and transfer in UNKNOWN_TAGS:
+        raise ValueError("BT.2020 RGB16 has no transfer tag. Verify the transfer before import. "
+                         "Use Import Apple Log 1 only for confirmed Apple Log 1 footage.")
     source_range = ("full" if range_tag == "pc" else "limited" if range_tag == "tv"
                     else "full" if is_rgb or pixel_format.startswith("yuvj") else "limited")
     needs_tonemap = transfer in HDR_TRANSFERS
@@ -162,9 +177,8 @@ def _apple_log_source(pixel_format, matrix, transfer, primaries, range_tag, side
             raise ValueError("Experimental Apple Log 1 does not accept HDR side metadata.")
     if transfer not in UNKNOWN_TAGS or primaries != "bt2020":
         raise ValueError("Experimental Apple Log 1 requires unknown transfer and explicit BT.2020 primaries; conflicting SDR/HDR tags are not overridden.")
-    rgb_formats = {"rgb48le", "rgb48be", "gbrp16le", "gbrp16be"}
     yuv_formats = {"yuv420p10le", "yuv422p10le", "yuv444p10le"}
-    if pixel_format in rgb_formats:
+    if pixel_format in _RGB16_FORMATS:
         if range_tag != "pc" or matrix not in (*UNKNOWN_TAGS, "rgb", "gbr"):
             raise ValueError("Experimental Apple Log RGB requires full-range RGB16 and RGB matrix metadata.")
         return SourceColor(pixel_format, matrix, transfer, primaries, range_tag,
@@ -192,6 +206,8 @@ def validate_input_assignment(source, selected):
         raise ValueError("This source was explicitly imported as Apple Log 1 / BT.2020; keep its Apple Log input interpretation.")
     known = matching_input_encoding(source.color_transfer)
     if known is not None and known != selected:
+        if source.color_transfer in HDR_TRANSFERS:
+            raise ValueError(f"Select Rec.709 for SDR tone mapping of {HDR_TRANSFERS[source.color_transfer]} HDR.")
         raise ValueError(f"Source transfer is {INPUT_LABELS[known]}, but the clip input is {INPUT_LABELS[selected]}. "
                          f"Select {INPUT_LABELS[known]} in Input encoding before preview or export.")
 
@@ -205,6 +221,8 @@ def input_encoding_status(media, selected="rec709"):
     if selected == APPLE_LOG_ENCODING:
         return ("Experimental Apple Log 1 / BT.2020 → CutCat SDR shoulder v1 → Rec.709. "
                 "Synthetic decoder validation only; not Apple Log 2, Apple LUT or Resolve matching.")
+    if media.color_transfer in HDR_TRANSFERS:
+        return HDR_SDR_STATUS.format(transfer=HDR_TRANSFERS[media.color_transfer])
     known = matching_input_encoding(media.color_transfer)
     transfer = (f"Source transfer: {INPUT_LABELS[known]}." if known else
                 f"Source transfer untagged; assigned {INPUT_LABELS[selected]}.")

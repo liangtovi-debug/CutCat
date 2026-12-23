@@ -1,6 +1,6 @@
 """Standard Model Context Protocol (MCP) JSON-RPC 2.0 server & tool suite for CutCat.
 
-Exposes 18 real, validated, undoable CutCat video-editing tools to:
+Exposes validated CutCat video-editing tools to:
 1. CutCat's own built-in Agent (in-process direct dispatch)
 2. Local external AI clients (Claude Desktop, Cursor, Antigravity, etc.) via
    localhost HTTP POST http://127.0.0.1:<port>/mcp OR stdio `python -m lumen.mcp_server`.
@@ -17,12 +17,13 @@ import threading
 from typing import Any, Callable
 from uuid import uuid4
 
-from .beauty import BeautySettings, WINK_BEAUTY_PRESETS
+from .beauty import BeautySettings, WINK_BEAUTY_PRESETS, ADVANCED_FIELDS, SIDE_FIELDS
 from .clip_composite import ClipComposite
 from .clip_mask import BLEND_MODES, ClipMask, MASK_SHAPES, SPATIAL_KEY_MODES, SpatialKeySettings
 from .color_look_presets import COLOR_LOOK_PRESETS
 from .model import Caption, ClipEffect, Editor, Grade, Project
 from .quick_movie import build_movie_draft
+from . import scene_tools
 
 
 MCP_PROTOCOL_VERSION = '2024-11-05'
@@ -171,6 +172,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 'glow': {'type': 'number'},
                 'target_face_index': {'type': 'integer'},
                 'distinguish_faces': {'type': 'boolean'},
+                **{key: {'type': 'number', 'minimum': -1 if key in SIDE_FIELDS else 0,
+                         'maximum': 1} for key in ADVANCED_FIELDS},
             },
             'required': ['preset'],
         },
@@ -197,11 +200,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'add_caption',
-        'description': 'Add a subtitle/title caption onto the timeline.',
+        'description': 'Add a caption on dialogue layer 0 or independent title layers 1..7.',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'text': {'type': 'string'},
+                'layer': {'type':'integer', 'minimum':0, 'maximum':7, 'default':0},
                 'start_seconds': {'type': 'number', 'default': 0.0},
                 'duration_seconds': {'type': 'number', 'default': 3.0},
             },
@@ -239,6 +243,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    *scene_tools.TOOLS,
     {
         'name': 'undo',
         'description': 'Undo the last CutCat timeline edit.',
@@ -292,6 +297,37 @@ class CutCatMCPHandler:
                 return [sel]
         return [c for c in project.clips if project.is_video_track(c.track)]
 
+    def validate_batch(self, calls):
+        """Dry-run a provider's entire sequence against a detached editor on its owner thread."""
+        from types import SimpleNamespace
+
+        def check():
+            if self._window is not None and (getattr(self._window, 'closing', False)
+                                              or getattr(self._window, 'jobs', None)):
+                raise ValueError('Editor is busy.')
+            source = self._editor()
+            if any(call.name in ('undo', 'redo') for call in calls):
+                shadow = copy.deepcopy(source)
+            else:
+                shadow = Editor(copy.deepcopy(source.project))
+            selected = self._window.selected_clip() if hasattr(self._window, 'selected_clip') else None
+            selected_id = selected.id if selected is not None else None
+            stub = SimpleNamespace(
+                selected_clip_ids=tuple(getattr(self._window, 'selected_clip_ids', ())),
+                selected_clip=lambda: next((c for c in shadow.project.clips if c.id == selected_id), None),
+            )
+            detached = CutCatMCPHandler(lambda: shadow, window=stub)
+            for call in calls:
+                # Creating a tab changes the dispatch target. Plan it as a separate request.
+                if call.name == 'create_storyboard_draft' or call.arguments.get('open_new_tab'):
+                    raise ValueError('Create a draft in a separate request.')
+                result = detached.call_tool(call.name, call.arguments)
+                if not result.get('ok', True):
+                    raise ValueError('Step cannot be applied.')
+            shadow.project.validate()
+
+        self._run_on_owner(check)
+
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         args = dict(arguments or {})
         return self._run_on_owner(lambda: self._dispatch_tool(name, args))
@@ -305,6 +341,9 @@ class CutCatMCPHandler:
         ed = self._editor()
         proj = ed.project
         fps = float(proj.fps)
+
+        if any(t['name']==name for t in scene_tools.TOOLS):
+            return scene_tools.dispatch(self,name,args)
 
         if name == 'get_project_state':
             return {
@@ -324,11 +363,12 @@ class CutCatMCPHandler:
                 'clips': [
                     {'id': c.id, 'media_id': c.media_id, 'track': c.track,
                      'start_sec': round(c.start / fps, 2), 'duration_sec': round(c.duration / fps, 2),
+                     'frames': c.duration, 'motion_key_count':len(c.motion_keyframes),
                      'speed': float(c.speed), 'mask': c.mask.shape, 'spatial_key': c.spatial_key.mode}
                     for c in proj.clips
                 ],
                 'fx_clips': [
-                    {'id': ec.id, 'name': ec.name, 'track': ec.track,
+                    {'id': ec.id, 'name': ec.name, 'track': ec.track, 'frames':ec.duration,
                      'start_sec': round(ec.start / fps, 2), 'duration_sec': round(ec.duration / fps, 2)}
                     for ec in proj.effect_clips
                 ],
@@ -514,9 +554,24 @@ class CutCatMCPHandler:
                 spec['distinguish_faces'] = bool(args['distinguish_faces'])
             if 'target_face_index' in args:
                 spec['target_face_index'] = max(-1, min(15, int(args['target_face_index'])))
-            beauty = BeautySettings(**spec)
-            validate_beauty_settings(beauty)
-            updates = {c.id: {'beauty': copy.deepcopy(beauty)} for c in targets}
+            updates = {}
+            for clip in targets:
+                local = {}
+                if alias != 'reset':
+                    # Paint belongs to its original face and clip. Applying a
+                    # base look must never copy another person's adjustments.
+                    local = {key: args.get(key, getattr(clip.beauty, key))
+                             for key in ADVANCED_FIELDS}
+                    local['retouch_strokes'] = copy.deepcopy(clip.beauty.retouch_strokes)
+                    for key in ('distinguish_faces', 'target_face_index'):
+                        if key not in args:
+                            local[key] = getattr(clip.beauty, key)
+                    for key in ('use_face_mesh', 'use_selfie_mask', 'waist_slim',
+                                'tint_region', 'tint_rgb', 'tint_mix', 'use_feature_mask'):
+                        local[key] = getattr(clip.beauty, key)
+                beauty = BeautySettings(**{**spec, **local})
+                validate_beauty_settings(beauty)
+                updates[clip.id] = {'beauty': beauty}
             if len(updates) == 1:
                 cid, props = next(iter(updates.items()))
                 ed.update_clip(cid, **props)
@@ -531,7 +586,7 @@ class CutCatMCPHandler:
             start_f = max(0, int(round(float(args.get('start_seconds', 0.0)) * fps)))
             dur_sec = float(args.get('duration_seconds', 0.0) or 0.0)
             if dur_sec <= 0:
-                dur_f = max(15, proj.duration_frames - start_f) if proj.duration_frames > start_f else int(round(4.0 * fps))
+                dur_f = max(1, proj.duration_frames - start_f) if proj.duration_frames > start_f else int(round(4.0 * fps))
             else:
                 dur_f = max(1, int(round(dur_sec * fps)))
             label = str(args.get('name') or kind)
@@ -546,7 +601,7 @@ class CutCatMCPHandler:
             text = str(args['text']).strip()
             start_f = max(0, int(round(float(args.get('start_seconds', 0.0)) * fps)))
             dur_f = max(1, int(round(float(args.get('duration_seconds', 3.0)) * fps)))
-            cap = ed.add_caption(start_f, dur_f, text)
+            cap = ed.add_caption(start_f, dur_f, text, layer=args.get('layer',0))
             self._notify()
             return {'ok': True, 'caption_id': cap.id, 'start': start_f, 'duration': dur_f}
 

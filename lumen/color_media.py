@@ -52,6 +52,27 @@ def read_source_color(source, timeout, error_type, input_encoding="rec709", *, r
         raise error_type(f'Cannot interpret source color metadata: {exc}') from exc
 
 
+def _expand_rgb16():
+    """Expand 16..235 studio code values on each G/B/R plane exactly once.
+
+    zscale can leave RGB-to-RGB range conversions untouched. Map each plane
+    to an independent 16-bit luma plane instead, with no matrix conversion.
+    Only luma is kept. The two dummy chroma planes never reach the result.
+    """
+    channels = [
+        f'[in{plane}]mergeplanes=format=yuv444p16le:map0p={plane},'
+        'zscale=matrixin=709:matrix=709:rangein=limited:range=full:dither=none,'
+        f'format=yuv444p16le[out{plane}]'
+        for plane in range(3)]
+    return [
+        'format=gbrp16le',
+        'split=3[in0][in1][in2];' + ';'.join(channels) +
+        ';[out0][out1][out2]mergeplanes=format=gbrp16le:map1s=1:map2s=2',
+        'setparams=range=full:colorspace=gbr',
+        'format=rgb48le',
+    ]
+
+
 def source_rgb_filters(source, timeout, error_type, source_color=None):
     """Normalize SDR, HDR (HLG/PQ) and Wide-Gamut (BT.2020/P3) inputs to Rec.709 RGB16."""
     info = source_color or read_source_color(source, timeout, error_type)
@@ -74,14 +95,25 @@ def source_rgb_filters(source, timeout, error_type, source_color=None):
         ]
     if info.is_rgb:
         if info.range == 'limited':
-            return ['zscale=matrixin=gbr:matrix=gbr:rangein=limited:range=full', 'format=rgb48le']
+            return _expand_rgb16()
         return ['format=rgb48le']
     return [f'zscale=matrixin={info.matrix}:matrix=gbr:rangein={info.range}:range=full',
             'format=gbrp16le', 'format=rgb48le']
 
 
-def fitted_picture_filters(width, height):
+def fitted_picture_filters(width, height, source_color=None):
     """Fit the decoder's display-oriented source to the canvas before padding."""
+    if source_color is not None and source_color.is_rgb and source_color.range == 'limited':
+        # Stay planar for both resizes. swscale's RGB48 resize may perturb
+        # constant 16-bit patches by dozens of code values on Windows.
+        w, h = int(width), int(height)
+        if w < 1 or h < 1:
+            raise ValueError('Invalid picture dimensions')
+        return [
+            'format=gbrp16le', "zscale=w='max(1,trunc(iw*sar))':h=ih", 'setsar=1',
+            f"zscale=w='max(1,min({w},round({h}*iw/ih)))':h='max(1,min({h},round({w}*ih/iw)))'",
+            'format=gbrp16le', 'format=rgb48le',
+        ]
     return ['scale=w=iw*sar:h=ih:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
             'format=rgb48le', 'setsar=1',
             f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
@@ -194,7 +226,7 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                   decode_size=None, pre_grade_transform=None, normalized_transform=None,
                   post_grade_transform=None,
                   preserve_decoded_frames=False, output_frame_offset=0, bounded_preview=False,
-                  input_seek_seconds=None, input_duration_seconds=None):
+                  input_seek_seconds=None, input_duration_seconds=None, alpha_transform=None):
     """Preserve compiler frame selection, grading one RGB48 frame at a time."""
     processes = []
     finished = threading.Event()
@@ -252,11 +284,11 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
             processes.append(decoder)
             encoder = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', '-threads', '1',
-                '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{width}x{height}',
+                '-f', 'rawvideo', '-pix_fmt', 'rgba64le' if alpha_transform else 'rgb48le', '-s', f'{width}x{height}',
                 '-r', rate, '-color_range', 'pc', '-color_primaries', 'bt709',
                 '-color_trc', 'bt709', '-colorspace', 'rgb',
                 '-protocol_whitelist', 'file,pipe', '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3',
-                '-pix_fmt', 'gbrp16le', '-threads', '1', '-color_range', 'pc',
+                '-pix_fmt', 'gbrap16le' if alpha_transform else 'gbrp16le', '-threads', '1', '-color_range', 'pc',
                 '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb',
                 '-f', 'matroska', str(target)],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_log)
@@ -330,7 +362,17 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                         # The sole post-restoration/grade clamp remains the
                         # SDR intermediate boundary, never a working clamp.
                         encoded = np.rint(np.clip(graded, 0, 1) * np.float32(65535)).astype('<u2')
-                    encoder.stdin.write(encoded.tobytes())
+                    if alpha_transform is not None:
+                        check_grade()
+                        frame = np.empty((height, width, 4), dtype='<u2')
+                        frame[:, :, :3] = encoded
+                        # A despill pass may edit this frame's straight RGB.
+                        # Never contaminate other repetitions of a slow clip.
+                        frame[:, :, 3] = alpha_transform(frame[:, :, :3], emitted + output_frame_offset)
+                        check_grade()
+                    else:
+                        frame = encoded
+                    encoder.stdin.write(frame.tobytes())
                     emitted += 1
             if requested is not None and wanted is not None:
                 raise error_type('Source ended before the requested retime frame.')

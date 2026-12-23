@@ -50,11 +50,12 @@ def test_live_switch_preserves_staged_values_and_editor(window, tmp_path, app):
         assert w.color_tabs.currentIndex() == 2
         assert w.curve_editor.selected == 1
         assert w.export_button.text() == label
+        assert w.side_tabs.tabText(0) == ('Picture' if locale == 'en' else '画面')
         assert w.ui_language == locale
     w.set_ui_language('zh-CN', persist=False)
     assert w.menuBar().actions()[0].text() == '文件'
     assert w.workspace_buttons['professional'].text() == '专业'
-    assert w.side_tabs.tabText(0) == '片段'
+    assert w.side_tabs.tabText(0) == '画面'
 
 
 def test_language_preference_restores_separately_from_project(window, app):

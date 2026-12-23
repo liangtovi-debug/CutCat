@@ -91,7 +91,6 @@ class WorkspaceModeMixin:
         saved = self.workspace_settings.value('mode', 'simple')
         self.workspace_mode = saved if saved in WORKSPACE_MODES else 'simple'
         self._professional_color_tab = 1
-        self._professional_effects_panel_selected = False
 
     def build_workspace_switch(self):
         control = QFrame()
@@ -149,8 +148,6 @@ class WorkspaceModeMixin:
             raise ValueError('Workspace mode must be simple or professional.')
         if self.workspace_mode == 'professional' and mode == 'simple':
             self._professional_color_tab = self.color_tabs.currentIndex()
-            self._professional_effects_panel_selected = (
-                self.side_tabs.currentWidget() is self.clip_effects_panel)
         returning_to_professional = self.workspace_mode != mode and mode == 'professional'
         self.workspace_mode = mode
         professional = mode == 'professional'

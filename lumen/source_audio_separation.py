@@ -91,6 +91,7 @@ def _candidate(editor, clip_id, track, new_id):
     # source-wide processing or hidden motion key may leak from the V record.
     audio = Clip(new_id, source.media_id, track, source.start, source.source_in,
         source.duration, gain_db=source.gain_db, muted=source.muted,
+        audio_preset=source.audio_preset,
         fade_in=source.fade_in, fade_out=source.fade_out,
         time_map=deepcopy(source.time_map), source_audio_enabled=True,
         audio_gain_keyframes=deepcopy(source.audio_gain_keyframes),

@@ -51,10 +51,10 @@ def test_separate_panel_search_categories_and_live_locale(window,app):
     chosen=w.selected_sound().id; w.sound_start.setValue(127)
     set_locale('zh-CN'); assert w.sound_insert_button.text()=='插入音效'
     assert w.selected_sound().id==chosen and w.sound_search.text()==entry.name_zh and w.sound_start.value()==127
-    assert w.side_tabs.tabText(w.side_tabs.indexOf(w.sounds_panel))=='音效库'
+    assert w.studio_rail_buttons['sounds'].text()=='音效'
     for mode in ('professional','simple'):
         w.set_workspace_mode(mode,persist=False)
-        assert w.side_tabs.isTabVisible(w.side_tabs.indexOf(w.sounds_panel))
+        assert not w.studio_rail_buttons['sounds'].isHidden()
     assert w.project==before
 
 
@@ -98,9 +98,9 @@ def test_audition_repeat_stop_late_events_and_volume(app):
 
 
 def test_navigation_and_close_stop_audition(window,app):
-    w=window; w.side_tabs.setCurrentWidget(w.sounds_panel)
+    w=window; w.open_asset_panel(w.sounds_panel)
     w.sound_audition.play(w.selected_sound()); assert w.sound_audition.player
-    w.side_tabs.setCurrentWidget(w.inspector); assert w.sound_audition.player is None
+    w.open_asset_panel('media'); assert w.sound_audition.player is None
     w.sound_audition.play(w.selected_sound()); w.closing=True; w.close(); app.processEvents()
     assert w.sound_audition.player is None
 

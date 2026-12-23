@@ -331,6 +331,7 @@ class VideoViewer(QWidget):
         self._beauty_face_boxes: tuple = ()
         self._beauty_face_click_cb = None
         self._canvas_items_controller = None
+        self._portrait_safe_zone = False
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
@@ -338,6 +339,12 @@ class VideoViewer(QWidget):
     def set_canvas_items_controller(self, controller) -> None:
         self._canvas_items_controller = controller
         self.update()
+
+    def set_portrait_safe_zone(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        if self._portrait_safe_zone != flag:
+            self._portrait_safe_zone = flag
+            self.update()
 
     def is_zoomed(self) -> bool:
         return self._view_zoom_mode != 'fit'
@@ -955,14 +962,25 @@ class VideoViewer(QWidget):
             # crisp native pixel edges when pixel-peeping past 2.5x native pixels.
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, pixel_ratio <= 2.5)
             painter.drawImage(target, image)
-            # Subtle rule-of-thirds composition guide matching CutCat monitor style
-            if target.width() >= 90 and target.height() >= 60:
-                painter.setPen(QPen(QColor(255, 255, 255, 28), 1))
+            # Composition guide shown only while on-canvas transform gizmo is active
+            if self._gizmo_visible() and target.width() >= 90 and target.height() >= 60:
+                painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
                 for step in (1 / 3, 2 / 3):
                     gx = target.left() + target.width() * step
                     gy = target.top() + target.height() * step
                     painter.drawLine(round(gx), round(target.top()), round(gx), round(target.bottom()))
                     painter.drawLine(round(target.left()), round(gy), round(target.right()), round(gy))
+            # Subtle 9:16 social-video safe-area margin guide in Portrait editing mode
+            if self._portrait_safe_zone and target.width() >= 60 and target.height() >= 90:
+                safe = target.adjusted(
+                    target.width() * 0.06,
+                    target.height() * 0.09,
+                    -target.width() * 0.06,
+                    -target.height() * 0.16,
+                )
+                painter.setPen(QPen(QColor(220, 224, 240, 88), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(safe)
             painter.restore()
             return target
         return QRectF()
@@ -1000,19 +1018,18 @@ class VideoViewer(QWidget):
         rect = QRectF(x, bounds.top() + 4, width, height)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setBrush(QColor(15, 15, 24, 218))
-        painter.setPen(QPen(QColor('#383657'), 1))
+        painter.setBrush(QColor(13, 15, 21, 215))
+        painter.setPen(QPen(QColor('#272D3D'), 1))
         painter.drawRoundedRect(rect, 6, 6)
-        painter.setPen(QColor('#e6e3f7'))
+        painter.setPen(QColor('#E2E5F0'))
         full_text = str(text)
         painter.drawText(rect.adjusted(padding, 0, -padding, 0), Qt.AlignmentFlag.AlignVCenter, full_text)
         painter.restore()
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        # Use the same neutral backing under both comparison panes and the
-        # wipe, including the current-only view of a held reference.
-        backing = QColor('#0d1117' if self.reference is not None else '#0f0f18')
+        # Pure obsidian studio backing; preserve #0d1117 during reference comparison.
+        backing = QColor('#0d1117' if self.reference is not None else '#07080B')
         painter.fillRect(self.rect(), backing)
         if self.proxy_frame is not None:
             bounds = QRectF(self.rect())
@@ -1048,19 +1065,11 @@ class VideoViewer(QWidget):
                 canvas = getattr(self,'live_canvas',None) or size
                 label = ('GPU preview · {w}×{h} · f{frame}' if canvas==size else
                          'GPU canvas · {w}×{h} · fit · f{frame}')
-                label_text = tr(label,w=canvas[0],h=canvas[1],frame=self.proxy_frame)
-            elif self.proxy_is_rendered:
-                label_text = tr('Rendered range · f{frame}', frame=self.proxy_frame)
-            elif self.proxy_is_crisp and not self.proxy_image.isNull():
-                label_text = tr('Full-res still · {w}×{h} · f{frame}',
-                                w=self.proxy_image.width(), h=self.proxy_image.height(), frame=self.proxy_frame)
-            else:
-                label_text = tr('Quick proxy · f{frame}', frame=self.proxy_frame)
-            self._label(painter, bounds, label_text)
+                self._label(painter, bounds, tr(label,w=canvas[0],h=canvas[1],frame=self.proxy_frame))
             self._draw_zoom_pill(painter, bounds)
             if self._color_pick_callback is not None:
                 self._draw_pick_banner(painter, bounds)
-            painter.setPen(QPen(QColor('#282840'), 1))
+            painter.setPen(QPen(QColor('#1E222E'), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
             return
@@ -1119,13 +1128,14 @@ class VideoViewer(QWidget):
             p = self.reference.provenance
             self._label(painter, reference_bounds, tr('Reference · f{frame}', frame=p.timeline_frame))
         p = self.frame_provenance
-        text = (tr('Current · f{frame}', frame=p.timeline_frame) if p is not None
-                else tr('Preview color unavailable') if self.color_error else tr('Current unavailable'))
-        self._label(painter, current_bounds, text, right=comparing and self.comparison_mode == 'wipe')
+        if comparing or self.color_error:
+            text = (tr('Current · f{frame}', frame=p.timeline_frame) if p is not None
+                    else tr('Preview color unavailable') if self.color_error else tr('Current unavailable'))
+            self._label(painter, current_bounds, text, right=comparing and self.comparison_mode == 'wipe')
         self._draw_zoom_pill(painter, current_bounds)
         if self._color_pick_callback is not None:
             self._draw_pick_banner(painter, current_bounds)
-        painter.setPen(QPen(QColor('#282840'), 1))
+        painter.setPen(QPen(QColor('#1E222E'), 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
@@ -1447,7 +1457,10 @@ class ColorReferenceMixin:
         self.capture_reference_button.setEnabled(self.reference_capture_available())
         self.capture_reference_button.setText(tr('Replace still') if still else tr('Capture still'))
         self.clear_reference_button.setEnabled(still is not None)
+        self.clear_reference_button.setVisible(still is not None)
         self.comparison_mode_choice.setEnabled(still is not None)
+        self.comparison_mode_choice.setVisible(still is not None)
+        self.reference_note.setVisible(still is not None)
         self.capture_reference_button.setToolTip(tr(REFERENCE_LIMITS))
         self.reference_controls.setToolTip(tr(REFERENCE_LIMITS))
         if still:

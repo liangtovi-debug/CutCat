@@ -31,6 +31,7 @@ from .i18n import locale_events, tr
 from .i18n_widgets import QCheckBox, QLabel
 from .ui_asset_gallery import AssetGallery, TITLE
 from .ui_card_icons import beauty_preset_icon
+from .ui_studio_widgets import AdaptiveStackedWidget, CollapsibleDrawer, ToggleSwitch
 
 
 _WINK_PRESET_SPECS = (
@@ -104,7 +105,7 @@ def _circular_avatar_icon(rgb_u8: np.ndarray, *, selected: bool, size: int = 34)
     p.setClipPath(clip)
     p.drawImage(2, 2, src.scaled(size - 4, size - 4, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation))
     p.setClipping(False)
-    pen_color = QColor('#a98bff') if selected else QColor('#4b4866')
+    pen_color = QColor('#7C5CFF') if selected else QColor('#363D52')
     p.setPen(QPen(pen_color, 2.2 if selected else 1.3))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawEllipse(1.5, 1.5, size - 3.0, size - 3.0)
@@ -121,21 +122,20 @@ class BeautyPanelMixin:
         scroll.setObjectName('beautyPanel')
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(7)
         scroll.setWidget(panel)
 
-        # Clip label + Hold-to-Compare button row
-        head_row = QHBoxLayout()
-        head_row.setContentsMargins(0, 0, 0, 0)
-        head_row.setSpacing(6)
-        self.beauty_clip_name = QLabel(tr('Select a picture clip on the timeline.'))
-        self.beauty_clip_name.setWordWrap(True)
-        self.beauty_clip_name.setMinimumWidth(0)
-        self.beauty_clip_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.beauty_clip_name.setToolTip(tr(
-            'Wink v3 local portrait beauty with YuNet face tracking runs in preview and H.264/HEVC/AV1 export.'
-        ))
-        head_row.addWidget(self.beauty_clip_name, 1)
+        # Studio 2.2 Screen C top row: Modern ToggleSwitch ("Enable portrait beauty") + Hold-to-Compare pill
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(6)
+        self.beauty_enabled = ToggleSwitch(tr('Enable portrait beauty'), switch_on_right=True)
+        self.beauty_enabled.setMinimumWidth(0)
+        self.beauty_enabled.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.beauty_enabled.setToolTip(tr('Toggle all Wink portrait beauty adjustments on the selected clip'))
+        self.beauty_enabled.toggled.connect(self._on_beauty_enabled_toggled)
+        top_row.addWidget(self.beauty_enabled, 1)
 
         self.beauty_compare_button = QPushButton(tr('Hold Before'))
         self.beauty_compare_button.setObjectName('soundCatChip')
@@ -143,31 +143,30 @@ class BeautyPanelMixin:
         self.beauty_compare_button.setToolTip(tr('Press and hold to compare against the original unretouched picture'))
         self.beauty_compare_button.pressed.connect(self._on_beauty_compare_pressed)
         self.beauty_compare_button.released.connect(self._on_beauty_compare_released)
-        head_row.addWidget(self.beauty_compare_button)
-        layout.addLayout(head_row)
-
-        # Enable toggle + active badge
-        top_row = QHBoxLayout()
-        top_row.setContentsMargins(0, 0, 0, 0)
-        top_row.setSpacing(6)
-        self.beauty_enabled = QCheckBox(tr('Enable portrait beauty'))
-        self.beauty_enabled.setMinimumWidth(0)
-        self.beauty_enabled.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.beauty_enabled.setToolTip(tr('Toggle all Wink portrait beauty adjustments on the selected clip'))
-        self.beauty_enabled.toggled.connect(self._on_beauty_enabled_toggled)
-        top_row.addWidget(self.beauty_enabled, 1)
-
-        self.beauty_active_badge = QLabel(tr('Off'))
-        self.beauty_active_badge.setObjectName('sectionHint')
-        self.beauty_active_badge.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        top_row.addWidget(self.beauty_active_badge)
+        top_row.addWidget(self.beauty_compare_button)
         layout.addLayout(top_row)
 
-        # Wink-style "Distinguish Faces" Card (Toggle + Circular Detected Face Avatar Chips!)
+        # Keep clip name & active badge updated for state/tests without adding header bulk
+        self.beauty_clip_name = QLabel(tr('Select a picture clip on the timeline.'))
+        self.beauty_clip_name.setStyleSheet('color: #7C8299; font-size: 8pt;')
+        self.beauty_clip_name.setWordWrap(True)
+        self.beauty_clip_name.setMinimumWidth(0)
+        self.beauty_clip_name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.beauty_clip_name.setToolTip(tr(
+            'Wink v3 local portrait beauty with YuNet face tracking runs in preview and H.264/HEVC/AV1 export.'
+        ))
+        self.beauty_clip_name.hide()
+        self.beauty_active_badge = QLabel(tr('Off'))
+        self.beauty_active_badge.setObjectName('sectionHint')
+        self.beauty_active_badge.hide()
+        layout.addWidget(self.beauty_clip_name)
+        layout.addWidget(self.beauty_active_badge)
+
+        # Wink-style "Distinguish Faces" Card (housed neatly in bottom collapsible drawer)
         face_card = QFrame()
         face_card.setObjectName('beautyFaceCard')
         face_card.setStyleSheet(
-            '#beautyFaceCard { background: rgba(255,255,255,0.035); border: 1px solid rgba(169,139,255,0.22); border-radius: 8px; }'
+            '#beautyFaceCard { background: #151822; border: 1px solid #222634; border-radius: 8px; }'
         )
         face_v = QVBoxLayout(face_card)
         face_v.setContentsMargins(8, 6, 8, 6)
@@ -175,7 +174,7 @@ class BeautyPanelMixin:
         face_hdr = QHBoxLayout()
         face_hdr.setContentsMargins(0, 0, 0, 0)
         face_hdr.setSpacing(6)
-        self.beauty_distinguish_faces = QCheckBox(tr('Distinguish faces'))
+        self.beauty_distinguish_faces = ToggleSwitch(tr('Distinguish faces'))
         self.beauty_distinguish_faces.setChecked(True)
         self.beauty_distinguish_faces.setMinimumWidth(0)
         self.beauty_distinguish_faces.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -194,7 +193,7 @@ class BeautyPanelMixin:
         self.beauty_face_avatar_layout.setContentsMargins(0, 0, 0, 0)
         self.beauty_face_avatar_layout.setSpacing(6)
         face_v.addWidget(self.beauty_face_avatar_host)
-        self.mesh_enabled = QCheckBox(tr('478-point face mesh'))
+        self.mesh_enabled = ToggleSwitch(tr('478-point face mesh'))
         self.mesh_enabled.setToolTip(tr('Follow eyes, eyebrows, iris and lips with a local Face Landmarker model.'))
         self.mesh_enabled.toggled.connect(self._mesh_changed)
         face_v.addWidget(self.mesh_enabled)
@@ -207,7 +206,7 @@ class BeautyPanelMixin:
             import_row.addWidget(button, 1)
         face_v.addLayout(import_row)
         self.waist_label = QLabel('')
-        self.waist_slider = ResolveSliderBar(0., 1., 0., step=.02, accent='#a98bff')
+        self.waist_slider = ResolveSliderBar(0., 1., 0., step=.02, accent='#7C5CFF')
         self.waist_slider.setAccessibleName(tr('Waist shaping'))
         self.waist_slider.setToolTip(tr('One upright person with visible shoulders and hips. Low confidence skips this frame.'))
         self.waist_slider.committed.connect(lambda v: self._on_beauty_slider_committed('waist_slim', v))
@@ -216,41 +215,18 @@ class BeautyPanelMixin:
         face_v.addWidget(self.waist_slider)
         from .portrait_models import MODELS, model_root
         self._portrait_assets = {k for k, (name, _, _) in MODELS.items() if (model_root()/name).is_file()}
-        layout.addWidget(face_card)
         from .ui_semantic_portrait import SemanticPortraitPanel
         self.semantic_portrait = SemanticPortraitPanel(self)
-        layout.addWidget(self.semantic_portrait)
-
-        # Master Beauty Strength Slider (Wink global recipe intensity 0-100%)
-        ms_row = QHBoxLayout()
-        ms_row.setContentsMargins(0, 0, 0, 0)
-        ms_row.setSpacing(4)
-        self.beauty_master_label = QLabel(tr('Master strength'))
-        self.beauty_master_label.setToolTip(tr('Scale the overall intensity of the active beauty recipe (0% - 100%)'))
-        self.beauty_master_value = QLabel('100%')
-        self.beauty_master_value.setObjectName('sectionHint')
-        self.beauty_master_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        ms_row.addWidget(self.beauty_master_label, 1)
-        ms_row.addWidget(self.beauty_master_value)
-        layout.addLayout(ms_row)
-
-        self.beauty_master_slider = ResolveSliderBar(0.0, 1.0, 1.0, step=0.02, accent='#a98bff')
-        self.beauty_master_slider.setAccessibleName(tr('Master strength'))
-        self.beauty_master_slider.setToolTip(tr('Drag to scale all beauty adjustments smoothly; double-click resets to 100%'))
-        self.beauty_master_slider.previewed.connect(self._on_beauty_master_previewed)
-        self.beauty_master_slider.committed.connect(self._on_beauty_master_committed)
-        layout.addWidget(self.beauty_master_slider)
         from .ui_beauty_precision import PrecisionPanel
         self.beauty_precision = PrecisionPanel(self)
-        layout.addWidget(self.beauty_precision)
 
-        # Built-in Free Wink Beauty Recipes Gallery (7 visual cards in a tidy 4x2 compact grid)
+        # Studio 2.2 Screen C: Single clean row of 4 editorial portrait preset cards
         self.beauty_preset_gallery = AssetGallery(
             'beautyPresetGallery',
             no_plus=True,
-            min_cell_w=68,
+            min_cell_w=62,
             max_cols=4,
-            max_rows=2,
+            max_rows=1,
         )
         self.beauty_preset_gallery.setAccessibleName(tr('Portrait beauty presets'))
         self._populate_beauty_presets()
@@ -258,37 +234,38 @@ class BeautyPanelMixin:
         self.beauty_preset_gallery.itemActivated.connect(self._on_beauty_preset_clicked)
         layout.addWidget(self.beauty_preset_gallery)
 
-        # Persistent "My Recipes" bar (Save / Apply / Delete custom Wink recipes locally!)
-        recipe_row = QHBoxLayout()
-        recipe_row.setContentsMargins(0, 0, 0, 0)
-        recipe_row.setSpacing(4)
-        self.beauty_custom_combo = QComboBox()
-        self.beauty_custom_combo.setMinimumWidth(0)
-        self.beauty_custom_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.beauty_custom_combo.setToolTip(tr('Apply one of your saved local beauty recipes'))
-        self.beauty_custom_combo.activated.connect(self._on_custom_recipe_activated)
-        self.beauty_save_recipe_button = QPushButton(tr('Save recipe'))
-        self.beauty_save_recipe_button.setObjectName('soundCatChip')
-        self.beauty_save_recipe_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.beauty_save_recipe_button.setToolTip(tr('Save current beauty settings as a reusable local recipe'))
-        self.beauty_save_recipe_button.clicked.connect(self.save_current_beauty_recipe)
-        self.beauty_delete_recipe_button = QPushButton('×')
-        self.beauty_delete_recipe_button.setObjectName('soundCatChip')
-        self.beauty_delete_recipe_button.setFixedWidth(26)
-        self.beauty_delete_recipe_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.beauty_delete_recipe_button.setToolTip(tr('Delete selected custom beauty recipe'))
-        self.beauty_delete_recipe_button.clicked.connect(self.delete_selected_beauty_recipe)
-        recipe_row.addWidget(self.beauty_custom_combo, 1)
-        recipe_row.addWidget(self.beauty_save_recipe_button)
-        recipe_row.addWidget(self.beauty_delete_recipe_button)
-        layout.addLayout(recipe_row)
+        # Master Beauty Strength Slider (compact single-line Wink style)
+        ms_row = QHBoxLayout()
+        ms_row.setContentsMargins(0, 1, 0, 1)
+        ms_row.setSpacing(6)
+        self.beauty_master_label = QLabel(tr('Master strength'))
+        self.beauty_master_label.setFixedWidth(72)
+        self.beauty_master_label.setStyleSheet('color: #C7CEE2; font-size: 8.5pt; font-weight: 600;')
+        self.beauty_master_label.setToolTip(tr('Scale the overall intensity of the active beauty recipe (0% - 100%)'))
+        self.beauty_master_value = QLabel('100%')
+        self.beauty_master_value.setObjectName('sectionHint')
+        self.beauty_master_value.setFixedWidth(38)
+        self.beauty_master_value.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.beauty_master_value.setStyleSheet(
+            'background: #161922; border: 1px solid #232836; border-radius: 5px;'
+            ' color: #D8DDF0; font-size: 8pt; padding: 1px 2px;'
+        )
+        self.beauty_master_slider = ResolveSliderBar(0.0, 1.0, 1.0, step=0.02, accent='#7C5CFF')
+        self.beauty_master_slider.setAccessibleName(tr('Master strength'))
+        self.beauty_master_slider.setToolTip(tr('Drag to scale all beauty adjustments smoothly; double-click resets to 100%'))
+        self.beauty_master_slider.previewed.connect(self._on_beauty_master_previewed)
+        self.beauty_master_slider.committed.connect(self._on_beauty_master_committed)
+        ms_row.addWidget(self.beauty_master_label)
+        ms_row.addWidget(self.beauty_master_slider, 1)
+        ms_row.addWidget(self.beauty_master_value)
+        layout.addLayout(ms_row)
 
         # 4 Wink sub-categories: Skin | Face | Makeup | Light & HD
         sub_row = QHBoxLayout()
         sub_row.setContentsMargins(0, 0, 0, 0)
         sub_row.setSpacing(3)
         self.beauty_sub_buttons: dict[str, QPushButton] = {}
-        self.beauty_stack = QStackedWidget()
+        self.beauty_stack = AdaptiveStackedWidget()
         self.beauty_sliders: dict[str, ResolveSliderBar] = {}
         self.beauty_value_labels: dict[str, QLabel] = {}
         self._beauty_label_widgets: dict[str, tuple[QLabel, str, str]] = {}
@@ -316,25 +293,27 @@ class BeautyPanelMixin:
             page = QWidget()
             page_layout = QVBoxLayout(page)
             page_layout.setContentsMargins(2, 4, 2, 2)
-            page_layout.setSpacing(6)
+            page_layout.setSpacing(5)
             for field_name, title_key, tip_key in field_specs:
+                # Studio 2.0 Wink-style compact single-line slider row with numeric pill
                 row_box = QWidget()
-                row_v = QVBoxLayout(row_box)
-                row_v.setContentsMargins(0, 0, 0, 0)
-                row_v.setSpacing(2)
-                header = QHBoxLayout()
-                header.setContentsMargins(0, 0, 0, 0)
-                header.setSpacing(4)
+                row_h = QHBoxLayout(row_box)
+                row_h.setContentsMargins(0, 1, 0, 1)
+                row_h.setSpacing(6)
                 lbl = QLabel(tr(title_key))
+                lbl.setFixedWidth(72)
                 lbl.setToolTip(tr(tip_key))
+                lbl.setStyleSheet('color: #C7CEE2; font-size: 8.5pt;')
                 val_lbl = QLabel('0%')
                 val_lbl.setObjectName('sectionHint')
-                val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                header.addWidget(lbl, 1)
-                header.addWidget(val_lbl)
-                row_v.addLayout(header)
+                val_lbl.setFixedWidth(38)
+                val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                val_lbl.setStyleSheet(
+                    'background: #161922; border: 1px solid #232836; border-radius: 5px;'
+                    ' color: #D8DDF0; font-size: 8pt; padding: 1px 2px;'
+                )
 
-                slider = ResolveSliderBar(0.0, 1.0, 0.0, step=0.02, accent=accent)
+                slider = ResolveSliderBar(0.0, 1.0, 0.0, step=0.02, accent='#7C5CFF')
                 slider.setAccessibleName(tr(title_key))
                 slider.setToolTip(f"{tr(tip_key)}\n{tr('Double-click to reset to 0%')}")
                 slider.previewed.connect(
@@ -343,7 +322,9 @@ class BeautyPanelMixin:
                 slider.committed.connect(
                     lambda v, fn=field_name: self._on_beauty_slider_committed(fn, v)
                 )
-                row_v.addWidget(slider)
+                row_h.addWidget(lbl)
+                row_h.addWidget(slider, 1)
+                row_h.addWidget(val_lbl)
                 row_box.setToolTip(tr(tip_key))
                 page_layout.addWidget(row_box)
 
@@ -356,7 +337,30 @@ class BeautyPanelMixin:
         layout.addLayout(sub_row)
         layout.addWidget(self.beauty_stack)
 
-        # Bottom action row: Sync to track + Reset
+        # Persistent "My Recipes" bar (Save / Apply / Delete custom Wink recipes locally!)
+        recipe_row = QHBoxLayout()
+        recipe_row.setContentsMargins(0, 0, 0, 0)
+        recipe_row.setSpacing(4)
+        self.beauty_custom_combo = QComboBox()
+        self.beauty_custom_combo.setMinimumWidth(0)
+        self.beauty_custom_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.beauty_custom_combo.setToolTip(tr('Apply one of your saved local beauty recipes'))
+        self.beauty_custom_combo.activated.connect(self._on_custom_recipe_activated)
+        self.beauty_save_recipe_button = QPushButton(tr('Save recipe'))
+        self.beauty_save_recipe_button.setObjectName('soundCatChip')
+        self.beauty_save_recipe_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.beauty_save_recipe_button.setToolTip(tr('Save current beauty settings as a reusable local recipe'))
+        self.beauty_save_recipe_button.clicked.connect(self.save_current_beauty_recipe)
+        self.beauty_delete_recipe_button = QPushButton('×')
+        self.beauty_delete_recipe_button.setObjectName('soundCatChip')
+        self.beauty_delete_recipe_button.setFixedWidth(26)
+        self.beauty_delete_recipe_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.beauty_delete_recipe_button.setToolTip(tr('Delete selected custom beauty recipe'))
+        self.beauty_delete_recipe_button.clicked.connect(self.delete_selected_beauty_recipe)
+        recipe_row.addWidget(self.beauty_custom_combo, 1)
+        recipe_row.addWidget(self.beauty_save_recipe_button)
+        recipe_row.addWidget(self.beauty_delete_recipe_button)
+        # Action row: Sync to track + Reset
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 2, 0, 0)
         actions.setSpacing(6)
@@ -372,7 +376,16 @@ class BeautyPanelMixin:
         self.beauty_reset_button.setToolTip(tr('Reset all portrait beauty sliders on the selected clip'))
         actions.addWidget(self.beauty_sync_track_button, 1)
         actions.addWidget(self.beauty_reset_button, 1)
-        layout.addLayout(actions)
+
+        # Studio 2.2 Screen C bottom collapsible drawer: Multi-face Tracking / 478-pt Mesh & Recipes
+        self.beauty_advanced_drawer = CollapsibleDrawer(tr('Multi-face Tracking / 478-pt Mesh'), expanded=False)
+        adv_l = self.beauty_advanced_drawer.body_layout
+        adv_l.addLayout(recipe_row)
+        adv_l.addLayout(actions)
+        adv_l.addWidget(face_card)
+        adv_l.addWidget(self.semantic_portrait)
+        adv_l.addWidget(self.beauty_precision)
+        layout.addWidget(self.beauty_advanced_drawer)
 
         layout.addStretch()
         self._reload_custom_beauty_recipes_combo()

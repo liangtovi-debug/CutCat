@@ -51,37 +51,37 @@ _ASSETS_DIR = Path(__file__).resolve().parent / 'assets'
 
 _PM_STYLE = """
 QDialog#projectManagerDialog {
-    background: #0c0c13;
-    color: #f0eef9;
+    background: #090A0E;
+    color: #ECEEF5;
 }
 QFrame#pmHeader {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #181826, stop:1 #12121d);
-    border-bottom: 1px solid #28273e;
+    background: #0D0F15;
+    border-bottom: 1px solid #1E222E;
 }
 QFrame#pmSidebar {
-    background: #11111a;
-    border-right: 1px solid #242338;
+    background: #0C0E14;
+    border-right: 1px solid #1C202B;
 }
 QFrame#pmFooter {
-    background: #12121c;
-    border-top: 1px solid #26253c;
+    background: #0D0F15;
+    border-top: 1px solid #1E222E;
 }
 QLabel#pmTitle {
-    color: #f5f3ff;
+    color: #F4F6FB;
     font-size: 13pt;
     font-weight: 700;
     background: transparent;
 }
 QLabel#pmSubBadge {
-    color: #a99ce0;
-    background: #1d1a30;
-    border: 1px solid #352e59;
-    border-radius: 10px;
+    color: #9DA4BC;
+    background: #151822;
+    border: 1px solid #242938;
+    border-radius: 9px;
     padding: 2px 10px;
     font-size: 8.5pt;
 }
 QLabel#pmSectionLabel {
-    color: #8f8aad;
+    color: #747A91;
     font-size: 8pt;
     font-weight: 600;
     padding: 4px 6px 2px 6px;
@@ -92,150 +92,150 @@ QPushButton#pmNavBtn {
     border: 1px solid transparent;
     border-radius: 8px;
     padding: 7px 10px;
-    color: #cfcce4;
+    color: #9DA4BC;
     text-align: left;
     font-size: 9pt;
 }
 QPushButton#pmNavBtn:hover {
-    background: #1d1c2e;
-    color: #ffffff;
+    background: #161922;
+    color: #FFFFFF;
 }
 QPushButton#pmNavBtn:checked {
-    background: #2a234a;
-    border: 1px solid #6c55c9;
-    color: #ffffff;
+    background: #1B1830;
+    border: 1px solid #7C5CFF;
+    color: #FFFFFF;
     font-weight: 600;
 }
 QPushButton#pmTemplateBtn {
-    background: #171724;
-    border: 1px solid #2a2940;
+    background: #141720;
+    border: 1px solid #222634;
     border-radius: 7px;
     padding: 5px 8px;
-    color: #d6d3ea;
+    color: #C7CEE2;
     text-align: left;
     font-size: 8.3pt;
 }
 QPushButton#pmTemplateBtn:hover {
-    background: #23203a;
-    border-color: #6b54c4;
-    color: #ffffff;
+    background: #1C202C;
+    border-color: #3E465E;
+    color: #FFFFFF;
 }
 QLineEdit#pmSearch {
-    background: #171724;
-    border: 1px solid #2d2c44;
+    background: #151822;
+    border: 1px solid #242938;
     border-radius: 8px;
     padding: 5px 10px;
-    color: #f0eef9;
+    color: #ECEEF5;
     min-height: 26px;
 }
 QLineEdit#pmSearch:focus {
-    border-color: #8a6bff;
+    border-color: #7C5CFF;
 }
 QComboBox#pmSort {
-    background: #171724;
-    border: 1px solid #32314a;
+    background: #151822;
+    border: 1px solid #242938;
     border-radius: 8px;
     padding: 4px 24px 4px 10px;
-    color: #eceaf7;
+    color: #E4E7F2;
     min-height: 26px;
 }
 QComboBox#pmSort:hover {
-    border-color: #6b54c4;
+    border-color: #3E465E;
 }
 QComboBox#pmSort::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 22px;
-    border-left: 1px solid #2a2940;
+    border-left: 1px solid #222634;
 }
 QComboBox#pmSort QAbstractItemView {
-    background: #181826;
-    border: 1px solid #3c3a5c;
-    color: #f0eef9;
-    selection-background-color: #6b4cd8;
+    background: #141720;
+    border: 1px solid #282E3F;
+    color: #ECEEF5;
+    selection-background-color: #7C5CFF;
 }
 QPushButton#pmPrimaryBtn {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7957eb, stop:1 #9c7dff);
-    border: 1px solid #bca6ff;
+    background: #7C5CFF;
+    border: 1px solid #8E73FF;
     border-radius: 8px;
-    color: #ffffff;
+    color: #FFFFFF;
     font-weight: 600;
     padding: 6px 14px;
     min-height: 26px;
 }
 QPushButton#pmPrimaryBtn:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8766f5, stop:1 #ad91ff);
+    background: #8B6FFF;
 }
 QPushButton#pmPrimaryBtn:disabled {
-    background: #252236;
-    border-color: #35314d;
-    color: #77738f;
+    background: #23203A;
+    border-color: #353059;
+    color: #787299;
 }
 QPushButton#pmSecondaryBtn {
-    background: #1e1e2d;
-    border: 1px solid #32314a;
+    background: #161922;
+    border: 1px solid #252A38;
     border-radius: 8px;
-    color: #e6e3f5;
+    color: #DCE0EE;
     padding: 6px 12px;
     min-height: 26px;
 }
 QPushButton#pmSecondaryBtn:hover {
-    background: #292840;
-    border-color: #5f5294;
-    color: #ffffff;
+    background: #1E2230;
+    border-color: #3E465E;
+    color: #FFFFFF;
 }
 QPushButton#pmSecondaryBtn:checked {
-    background: #302657;
-    border-color: #8c70f7;
-    color: #ffffff;
+    background: #221D3B;
+    border-color: #7C5CFF;
+    color: #FFFFFF;
 }
 QPushButton#pmSecondaryBtn:disabled {
-    background: #161620;
-    border-color: #242434;
-    color: #65627b;
+    background: #12141B;
+    border-color: #1E222E;
+    color: #5C6278;
 }
 QPushButton#pmDangerBtn {
-    background: #271822;
-    border: 1px solid #592e42;
+    background: #22151B;
+    border: 1px solid #4D2838;
     border-radius: 8px;
-    color: #f4b7c9;
+    color: #F2B5C6;
     padding: 6px 11px;
     min-height: 26px;
 }
 QPushButton#pmDangerBtn:hover {
-    background: #3d1e2f;
-    border-color: #9e476b;
-    color: #ffffff;
+    background: #361B28;
+    border-color: #913F62;
+    color: #FFFFFF;
 }
 QPushButton#pmDangerBtn:disabled {
-    background: #161620;
-    border-color: #242434;
-    color: #65627b;
+    background: #12141B;
+    border-color: #1E222E;
+    color: #5C6278;
 }
 QScrollArea#pmGridScroll {
-    background: #0d0d15;
+    background: #090A0E;
     border: 0;
 }
 QTreeWidget#pmListTree {
-    background: #0f0f18;
-    alternate-background-color: #141420;
-    border: 1px solid #26253b;
+    background: #0D0F15;
+    alternate-background-color: #12151E;
+    border: 1px solid #1E222E;
     border-radius: 10px;
-    color: #eceaf7;
+    color: #E4E7F2;
     outline: 0;
 }
 QTreeWidget#pmListTree::item {
     padding: 6px 4px;
 }
 QTreeWidget#pmListTree::item:selected {
-    background: #2d2552;
-    color: #ffffff;
+    background: #221D3B;
+    color: #FFFFFF;
 }
 QHeaderView::section {
-    background: #161624;
-    color: #a4a0bd;
+    background: #141720;
+    color: #8E94AA;
     border: 0;
-    border-bottom: 1px solid #2b2a42;
+    border-bottom: 1px solid #222634;
     padding: 6px 8px;
     font-weight: 600;
 }
@@ -279,10 +279,10 @@ class _ThumbPreviewWidget(QWidget):
         clip.addRoundedRect(rect, 8.0, 8.0)
         p.setClipPath(clip)
 
-        # Studio dark backdrop gradient
+        # Studio 2.0 neutral obsidian backdrop gradient
         bg = QLinearGradient(0, 0, self.width(), self.height())
-        bg.setColorAt(0.0, QColor('#171528'))
-        bg.setColorAt(1.0, QColor('#0d0d16'))
+        bg.setColorAt(0.0, QColor('#151822'))
+        bg.setColorAt(1.0, QColor('#0B0D12'))
         p.fillRect(rect, bg)
 
         if not self._pixmap.isNull():
@@ -331,10 +331,10 @@ class _ThumbPreviewWidget(QWidget):
         p.setFont(pf)
         tw = p.fontMetrics().horizontalAdvance(pill_text) + 12
         pill = QRectF(7, 7, min(tw, rect.width() - 44), 19)
-        p.setBrush(QColor(14, 14, 24, 205))
-        p.setPen(QPen(QColor(138, 107, 255, 110), 1.0))
+        p.setBrush(QColor(11, 13, 18, 215))
+        p.setPen(QPen(QColor(255, 255, 255, 34), 1.0))
         p.drawRoundedRect(pill, 5.0, 5.0)
-        p.setPen(QColor('#dfd7ff'))
+        p.setPen(QColor('#E4E7F2'))
         p.drawText(pill, Qt.AlignmentFlag.AlignCenter, pill_text)
 
         # Top-right favorite star badge
@@ -397,12 +397,12 @@ class ProjectCardWidget(QFrame):
     def _apply_style(self):
         if self._selected:
             self.setStyleSheet(
-                'QFrame#pmProjectCard { background: #221d3b; border: 2px solid #9677ff; border-radius: 11px; }'
+                'QFrame#pmProjectCard { background: #19182B; border: 2px solid #7C5CFF; border-radius: 10px; }'
             )
         else:
             self.setStyleSheet(
-                'QFrame#pmProjectCard { background: #151522; border: 1px solid #292840; border-radius: 11px; }'
-                'QFrame#pmProjectCard:hover { background: #1b1a2d; border: 1px solid #594994; }'
+                'QFrame#pmProjectCard { background: #12141B; border: 1px solid #222634; border-radius: 10px; }'
+                'QFrame#pmProjectCard:hover { background: #171A24; border: 1px solid #3A4158; }'
             )
 
     def mousePressEvent(self, event):
@@ -442,22 +442,26 @@ class _NewProjectDialog(QDialog):
         super().__init__(parent)
         self.setObjectName('newManagedProjectDialog')
         self.setWindowTitle(title_text or tr('New Project'))
-        self.setMinimumWidth(470)
+        self.setMinimumWidth(520)
         self._allow_fps_change = bool(allow_fps_change)
         self.setStyleSheet(
-            'QDialog { background: #12121c; color: #f0eef9; }'
-            'QLabel { color: #dad7ec; background: transparent; }'
-            'QCheckBox { color: #ece8ff; spacing: 8px; padding: 4px 2px; }'
-            'QLineEdit, QComboBox { background: #1b1b2b; border: 1px solid #34334e; border-radius: 7px;'
-            ' padding: 6px 10px; color: #ffffff; min-height: 26px; }'
-            'QComboBox:disabled { background: #151520; color: #7a7694; border-color: #26253a; }'
-            'QLineEdit:focus, QComboBox:focus { border-color: #8a6bff; }'
-            'QComboBox QAbstractItemView { background: #181826; border: 1px solid #3c3a5c;'
-            ' color: #f0eef9; selection-background-color: #6b4cd8; }'
-            'QPushButton { background: #212132; border: 1px solid #373652; border-radius: 7px;'
-            ' padding: 6px 14px; color: #eceaf7; min-height: 26px; }'
-            'QPushButton#primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #7957eb,stop:1 #9c7dff);'
-            ' border: 1px solid #bca6ff; color: #ffffff; font-weight: 600; }'
+            'QDialog { background: #111319; color: #ECEEF5; }'
+            'QLabel { color: #C7CEE2; background: transparent; }'
+            'QCheckBox { color: #ECEEF5; spacing: 8px; padding: 4px 2px; }'
+            'QLineEdit, QComboBox { background: #161922; border: 1px solid #252A38; border-radius: 7px;'
+            ' padding: 6px 10px; color: #FFFFFF; min-height: 26px; }'
+            'QComboBox:disabled { background: #12141B; color: #5C6278; border-color: #1E222E; }'
+            'QLineEdit:focus, QComboBox:focus { border-color: #7C5CFF; }'
+            'QComboBox QAbstractItemView { background: #141720; border: 1px solid #282E3F;'
+            ' color: #ECEEF5; selection-background-color: #7C5CFF; }'
+            'QPushButton { background: #161922; border: 1px solid #252A38; border-radius: 7px;'
+            ' padding: 6px 12px; color: #DCE0EE; min-height: 26px; }'
+            'QPushButton:hover { background: #1E2230; border-color: #3E465E; color: #FFFFFF; }'
+            'QPushButton#specPill { padding: 5px 8px; min-height: 26px; font-weight: 500; }'
+            'QPushButton#specPill:checked { background: #7C5CFF; border-color: #8E73FF; color: #FFFFFF; font-weight: 600; }'
+            'QPushButton#specPill:disabled { background: #12141B; border-color: #1E222E; color: #52586D; }'
+            'QPushButton#primary { background: #7C5CFF; border: 1px solid #8E73FF; color: #FFFFFF; font-weight: 600; }'
+            'QPushButton#primary:hover { background: #8B6FFF; }'
         )
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
@@ -485,11 +489,11 @@ class _NewProjectDialog(QDialog):
         )
         root.addWidget(self.auto_match_check)
 
-        # Three independent selectors: Aspect Ratio + Resolution + Frame Rate
+        # Three independent selectors: visual Screen 5 pill rows synced with full precision combos
         spec_frame = QFrame(self)
         spec_frame.setObjectName('projectSpecBox')
         spec_frame.setStyleSheet(
-            'QFrame#projectSpecBox { background: #161624; border: 1px solid #2b2944; border-radius: 10px; }'
+            'QFrame#projectSpecBox { background: #141720; border: 1px solid #222634; border-radius: 10px; }'
         )
         spec_grid = QGridLayout(spec_frame)
         spec_grid.setContentsMargins(12, 12, 12, 12)
@@ -500,7 +504,7 @@ class _NewProjectDialog(QDialog):
         lbl_res = QLabel(tr('Resolution'))
         lbl_fps = QLabel(tr('Frame rate'))
         for lbl in (lbl_aspect, lbl_res, lbl_fps):
-            lbl.setStyleSheet('color: #b7b2d4; font-size: 8.6pt; font-weight: 600;')
+            lbl.setStyleSheet('color: #9DA4BC; font-size: 8.6pt; font-weight: 600;')
 
         self.aspect_combo = QComboBox(spec_frame)
         self.aspect_combo.setObjectName('projectAspectCombo')
@@ -517,12 +521,39 @@ class _NewProjectDialog(QDialog):
         for key, label, fn, fd in PROJECT_FRAME_RATES:
             self.fps_combo.addItem(tr(label), (fn, fd))
 
+        self.aspect_pills: dict[str, QPushButton] = {}
+        aspect_pill_row = QHBoxLayout(); aspect_pill_row.setContentsMargins(0, 0, 0, 0); aspect_pill_row.setSpacing(5)
+        for akey in ('16:9', '9:16', '4:3', '1:1', '21:9'):
+            btn = QPushButton(akey, spec_frame); btn.setObjectName('specPill'); btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=akey: self._pick_aspect_pill(k))
+            self.aspect_pills[akey] = btn; aspect_pill_row.addWidget(btn, 1)
+
+        self.resolution_pills: dict[str, QPushButton] = {}
+        res_pill_row = QHBoxLayout(); res_pill_row.setContentsMargins(0, 0, 0, 0); res_pill_row.setSpacing(5)
+        for rkey, rlbl in (('720p', '720p'), ('1080p', '1080p'), ('2k', '2K'), ('4k', '4K UHD')):
+            btn = QPushButton(rlbl, spec_frame); btn.setObjectName('specPill'); btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, k=rkey: self._pick_resolution_pill(k))
+            self.resolution_pills[rkey] = btn; res_pill_row.addWidget(btn, 1)
+
+        self.fps_pills: dict[tuple[int, int], QPushButton] = {}
+        fps_pill_row = QHBoxLayout(); fps_pill_row.setContentsMargins(0, 0, 0, 0); fps_pill_row.setSpacing(5)
+        for fn_p, fd_p, flbl in ((24, 1, '24'), (25, 1, '25'), (30, 1, '30'), (50, 1, '50'), (60, 1, '60')):
+            btn = QPushButton(flbl, spec_frame); btn.setObjectName('specPill'); btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, val=(fn_p, fd_p): self._pick_fps_pill(val))
+            self.fps_pills[(fn_p, fd_p)] = btn; fps_pill_row.addWidget(btn, 1)
+
         spec_grid.addWidget(lbl_aspect, 0, 0)
-        spec_grid.addWidget(self.aspect_combo, 0, 1)
-        spec_grid.addWidget(lbl_res, 1, 0)
-        spec_grid.addWidget(self.resolution_combo, 1, 1)
-        spec_grid.addWidget(lbl_fps, 2, 0)
-        spec_grid.addWidget(self.fps_combo, 2, 1)
+        spec_grid.addLayout(aspect_pill_row, 0, 1)
+        spec_grid.addWidget(self.aspect_combo, 1, 1)
+        spec_grid.addWidget(lbl_res, 2, 0)
+        spec_grid.addLayout(res_pill_row, 2, 1)
+        spec_grid.addWidget(self.resolution_combo, 3, 1)
+        spec_grid.addWidget(lbl_fps, 4, 0)
+        spec_grid.addLayout(fps_pill_row, 4, 1)
+        spec_grid.addWidget(self.fps_combo, 5, 1)
         spec_grid.setColumnStretch(1, 1)
         root.addWidget(spec_frame)
 
@@ -554,8 +585,8 @@ class _NewProjectDialog(QDialog):
         self.spec_summary_label.setObjectName('projectSpecSummary')
         self.spec_summary_label.setWordWrap(True)
         self.spec_summary_label.setStyleSheet(
-            'background: #1b1830; border: 1px solid #3c3168; border-radius: 8px;'
-            ' color: #d8ceff; padding: 8px 10px; font-size: 8.6pt;'
+            'background: #151822; border: 1px solid #242938; border-radius: 8px;'
+            ' color: #D5DAE8; padding: 8px 10px; font-size: 8.6pt;'
         )
         root.addWidget(self.spec_summary_label)
 
@@ -590,14 +621,51 @@ class _NewProjectDialog(QDialog):
         self.resolution_combo.blockSignals(False)
         self._update_summary()
 
+    def _pick_aspect_pill(self, key: str):
+        idx = self.aspect_combo.findData(key)
+        if idx >= 0:
+            self.aspect_combo.setCurrentIndex(idx)
+        self._sync_spec_pills()
+
+    def _pick_resolution_pill(self, key: str):
+        idx = self.resolution_combo.findData(key)
+        if idx >= 0:
+            self.resolution_combo.setCurrentIndex(idx)
+        self._sync_spec_pills()
+
+    def _pick_fps_pill(self, val: tuple[int, int]):
+        for i in range(self.fps_combo.count()):
+            if self.fps_combo.itemData(i) == val:
+                self.fps_combo.setCurrentIndex(i)
+                break
+        self._sync_spec_pills()
+
+    def _sync_spec_pills(self):
+        ak = str(self.aspect_combo.currentData() or '')
+        rk = str(self.resolution_combo.currentData() or '')
+        fk = self.fps_combo.currentData()
+        for k, btn in self.aspect_pills.items():
+            btn.setChecked(k == ak)
+        for k, btn in self.resolution_pills.items():
+            btn.setChecked(k == rk)
+        for val, btn in self.fps_pills.items():
+            btn.setChecked(val == fk)
+
     def _sync_auto_mode(self, *_):
         auto = self.auto_match_check.isChecked()
         self.aspect_combo.setEnabled(not auto)
         self.resolution_combo.setEnabled(not auto)
         self.fps_combo.setEnabled((not auto) and self._allow_fps_change)
+        for btn in self.aspect_pills.values():
+            btn.setEnabled(not auto)
+        for btn in self.resolution_pills.values():
+            btn.setEnabled(not auto)
+        for btn in self.fps_pills.values():
+            btn.setEnabled((not auto) and self._allow_fps_change)
         self._update_summary()
 
     def _update_summary(self, *_):
+        self._sync_spec_pills()
         aspect_key = str(self.aspect_combo.currentData() or '16:9')
         res_key = str(self.resolution_combo.currentData() or '1080p')
         w, h = resolve_project_dimensions(aspect_key, res_key)

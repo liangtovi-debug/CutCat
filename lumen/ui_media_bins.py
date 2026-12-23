@@ -170,34 +170,30 @@ class MediaBinsMixin:
         self.media_tree.setObjectName('mediaBinTree')
         self.media_tree.setAccessibleName(tr('Media bins'))
         self.media_tree.setMinimumHeight(54)
-        self.media_tree.setMaximumHeight(92)
+        self.media_tree.setMaximumHeight(112)
         self.media_tree.currentItemChanged.connect(self._media_scope_changed)
         # Tree activation navigates only; it never appends a timeline clip.
         self.media_tree.itemDoubleClicked.connect(lambda item, _: self.media_tree.setCurrentItem(item))
 
-        # Place bin icon actions right in the Media top bar (matches studio design)
+        # Studio 2.2 clean Media header: view toggle stays compact right beside Import
         header_bar = getattr(self, '_media_header_bar', None)
         if header_bar is None:
             header_bar = QHBoxLayout(); header_bar.setSpacing(4)
             box.addLayout(header_bar)
-        for label, icon_name, callback in [
-            ('New bin', 'icon-folder-plus.svg', self.create_media_bin_dialog),
-            ('Rename bin', 'icon-rename.svg', self.rename_media_bin_dialog),
-            ('Import audio', 'icon-tab-audio.svg', self.import_audio_dialog),
-            ('Import audio from link', 'icon-plus.svg', self.import_audio_url_dialog),
-        ]:
-            header_bar.addWidget(self._icon_button(tr(label), icon_name, callback, width=28))
         self._media_grid_mode = False
-        self.media_view_toggle = self._icon_button(tr('Grid'), 'icon-tab-clip.svg', self.toggle_media_view_mode, width=28)
+        self.media_view_toggle = self._icon_button(tr('Grid'), 'icon-tab-clip.svg', self.toggle_media_view_mode, width=26)
         self.media_view_toggle.setObjectName('mediaViewToggle')
         self.media_view_toggle.setCheckable(True)
         header_bar.addWidget(self.media_view_toggle)
 
-        # Full-width top-to-bottom studio layout: search & filters -> compact bin rail -> 2-col thumbnail grid
-        box.setSpacing(5)
+        # Studio 2.2 Screen C / Screen D top filter strip: Search + sleek [All | Video | Audio] pills
+        box.setSpacing(6)
         self.media_search = QLineEdit(); self.media_search.setPlaceholderText(tr('Search name or path'))
-        self.media_search.setAccessibleName(tr('Search name or path')); box.addWidget(self.media_search)
-        filter_row = QHBoxLayout(); filter_row.setSpacing(5)
+        self.media_search.setClearButtonEnabled(True)
+        self.media_search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.media_search.setAccessibleName(tr('Search name or path'))
+        box.addWidget(self.media_search)
+
         self.media_type_filter = QComboBox(); self.media_usage_filter = QComboBox()
         self.media_type_filter.setProperty('compactMediaControl', True)
         self.media_usage_filter.setProperty('compactMediaControl', True)
@@ -206,17 +202,29 @@ class MediaBinsMixin:
         for text, value in [('All usage', 'all'), ('Used', 'used'), ('Unused', 'unused')]:
             self.media_usage_filter.addItem(tr(text), value)
         self.media_type_filter.setAccessibleName(tr('Media type')); self.media_usage_filter.setAccessibleName(tr('Media usage'))
-        filter_row.addWidget(self.media_type_filter, 1); filter_row.addWidget(self.media_usage_filter, 1); box.addLayout(filter_row)
+        self.media_type_filter.hide()
 
-        self.media_split = QSplitter(Qt.Orientation.Vertical)
-        self.media_split.setChildrenCollapsible(False)
-        self.media_split.setMinimumHeight(170)
-        self.media_split.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
-        self.media_split.addWidget(self.media_tree)
+        type_pill_row = QHBoxLayout(); type_pill_row.setContentsMargins(0, 0, 0, 0); type_pill_row.setSpacing(4)
+        self.media_type_pills = {}
+        from .i18n_widgets import QPushButton as _QPB
+        for label_key, value in (('All', 'all'), ('Video', 'video'), ('Audio only', 'audio')):
+            pill = _QPB(tr(label_key))
+            pill.setToolTip(tr(label_key))
+            pill.setObjectName('soundCatChip')
+            pill.setCheckable(True)
+            pill.setChecked(value == 'all')
+            pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.clicked.connect(lambda _=False, v=value: self._select_media_type_pill(v))
+            type_pill_row.addWidget(pill, 1)
+            self.media_type_pills[value] = pill
+        box.addLayout(type_pill_row)
 
+        # Primary 85%+ canvas: clean, uncluttered large media thumbnail grid
         self.bin = _DraggableMediaList(); self.bin.setMinimumWidth(0)
-        self.bin.setMinimumHeight(104)
-        self.bin.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.bin.setMinimumHeight(140)
+        self.bin.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.bin.setIconSize(QSize(64, 36))
         self.bin.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.bin.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -224,26 +232,53 @@ class MediaBinsMixin:
         self.bin.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.bin.itemDoubleClicked.connect(lambda _: self.add_selected_media())
         self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)
-        self.media_split.addWidget(self.bin)
-        self.media_split.setStretchFactor(0, 0)
-        self.media_split.setStretchFactor(1, 1)
-        self.media_split.setSizes([88, 176])
-        box.addWidget(self.media_split, 1)
+        box.addWidget(self.bin, 1)
 
-        meta_row = QHBoxLayout(); meta_row.setSpacing(6); meta_row.setContentsMargins(0, 2, 0, 0)
-        self.media_count = QLabel(''); self.media_count.setStyleSheet('color: #8c88a6; font-size: 8.5pt;'); meta_row.addWidget(self.media_count)
-        # Compact action menu works at narrow widths and avoids a tall button stack.
+        # Collapsible Drawer for Folders, Usage filter, Organize actions & Track/Proxy/Log tools
+        from .ui_studio_widgets import CollapsibleDrawer
+        self.media_organize_drawer = CollapsibleDrawer(tr('Folders & Organize'), expanded=False)
+        org_v = self.media_organize_drawer.body_layout
+        bin_tools_row = QHBoxLayout(); bin_tools_row.setContentsMargins(0, 0, 0, 0); bin_tools_row.setSpacing(4)
+        for label, icon_name, callback in [
+            ('New bin', 'icon-folder-plus.svg', self.create_media_bin_dialog),
+            ('Rename bin', 'icon-rename.svg', self.rename_media_bin_dialog),
+            ('Import audio', 'icon-tab-audio.svg', self.import_audio_dialog),
+            ('Import audio from link', 'icon-plus.svg', self.import_audio_url_dialog),
+        ]:
+            bin_tools_row.addWidget(self._icon_button(tr(label), icon_name, callback, width=26))
+        bin_tools_row.addWidget(self.media_usage_filter, 1)
+        org_v.addLayout(bin_tools_row)
+        org_v.addWidget(self.media_tree)
+        # Keep hidden media_split alias for any legacy inspection
+        self.media_split = self.media_organize_drawer
+
+        meta_row = QHBoxLayout(); meta_row.setSpacing(6); meta_row.setContentsMargins(0, 0, 0, 0)
+        self.media_count = QLabel(''); self.media_count.setStyleSheet('color: #747A91; font-size: 8.5pt;'); meta_row.addWidget(self.media_count)
         self.media_actions = QComboBox(); self.media_actions.setAccessibleName(tr('Organize media'))
         for text in ['Organize media', 'Move selected media…', 'Move bin…', 'Delete empty bin', 'Remove selected unused media']:
             self.media_actions.addItem(tr(text))
         self.media_actions.activated.connect(self._media_action); meta_row.addWidget(self.media_actions, 1)
         self.media_actions.setToolTip(tr('Project organization only. Original files are never moved or deleted.'))
-        box.addLayout(meta_row)
+        org_v.addLayout(meta_row)
+        box.addWidget(self.media_organize_drawer)
         layout.addWidget(self.media_browser, 1)
         self.toggle_media_view_mode()
         self.media_search.textChanged.connect(self.refresh_media_results)
-        self.media_type_filter.currentIndexChanged.connect(self.refresh_media_results)
+        self.media_type_filter.currentIndexChanged.connect(self._sync_media_type_pills_and_refresh)
         self.media_usage_filter.currentIndexChanged.connect(self.refresh_media_results)
+
+    def _select_media_type_pill(self, value: str):
+        idx = self.media_type_filter.findData(value)
+        if idx >= 0:
+            self.media_type_filter.setCurrentIndex(idx)
+
+    def _sync_media_type_pills_and_refresh(self, *_):
+        cur = self.media_type_filter.currentData()
+        for val, pill in getattr(self, 'media_type_pills', {}).items():
+            pill.blockSignals(True)
+            pill.setChecked(val == cur)
+            pill.blockSignals(False)
+        self.refresh_media_results()
 
     def selected_media_ids(self):
         valid = {m.id for m in visible_media(self.project, self.media_scope, self.media_search.text(),
@@ -292,6 +327,11 @@ class MediaBinsMixin:
     def retranslate_media_browser(self):
         # Language changes preserve Qt item identity, focus and staged selection.
         self.media_tree.setAccessibleName(tr('Media bins'))
+        for val, label_key in (('all', 'All'), ('video', 'Video'), ('audio', 'Audio only')):
+            pill = getattr(self, 'media_type_pills', {}).get(val)
+            if pill is not None:
+                pill.setText(tr(label_key))
+                pill.setToolTip(tr(label_key))
         for index, label in ((0, 'All media'), (1, 'Unfiled media')):
             item = self.media_tree.topLevelItem(index)
             if item is not None: item.setText(0, tr(label))
@@ -563,19 +603,30 @@ class MediaBinsMixin:
                 half = amp * (h * 0.30)
                 p.drawLine(int(bx), int(mid_y - half), int(bx), int(mid_y + half))
 
-        # Translucent rounded duration pill in top-right corner (matches redesign spec)
+        # Studio 2.2 sleek bottom-left duration badge + bottom-right resolution badge (4K / 1080p)
         dur_text = self._format_badge_duration(media.duration)
         bf = QFont(p.font()); bf.setPointSize(max(6, min(8, h // 6))); bf.setWeight(QFont.Weight.DemiBold)
         p.setFont(bf)
         fm = p.fontMetrics()
         bw = fm.horizontalAdvance(dur_text) + 9
         bh = fm.height() + 3
-        brect = QRectF(w - bw - 4, 4, bw, bh)
-        p.setPen(QPen(QColor(255, 255, 255, 34), 0.8))
-        p.setBrush(QColor(10, 10, 18, 212))
+        brect = QRectF(5, h - bh - 4, bw, bh)
+        p.setPen(QPen(QColor(255, 255, 255, 30), 0.7))
+        p.setBrush(QColor(10, 12, 18, 215))
         p.drawRoundedRect(brect, 4.0, 4.0)
         p.setPen(QColor('#f4f2ff'))
         p.drawText(brect, Qt.AlignmentFlag.AlignCenter, dur_text)
+        if media.has_video and getattr(media, 'width', 0) and getattr(media, 'height', 0):
+            long_edge = max(int(media.width), int(media.height))
+            res_tag = '4K' if long_edge >= 3800 else ('2K' if long_edge >= 2500 else ('1080p' if long_edge >= 1900 else ('720p' if long_edge >= 1200 else '')))
+            if res_tag:
+                rw = fm.horizontalAdvance(res_tag) + 8
+                rrect = QRectF(w - rw - 5, h - bh - 4, rw, bh)
+                p.setPen(QPen(QColor(255, 255, 255, 30), 0.7))
+                p.setBrush(QColor(10, 12, 18, 215))
+                p.drawRoundedRect(rrect, 4.0, 4.0)
+                p.setPen(QColor('#C7D0E8'))
+                p.drawText(rrect, Qt.AlignmentFlag.AlignCenter, res_tag)
 
         p.setClipping(False)
         p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#3c395e' if media.has_video else '#2b6173')), 1))

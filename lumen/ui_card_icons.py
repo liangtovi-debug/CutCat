@@ -763,59 +763,89 @@ def tool_card_icon(key: str) -> QIcon:
 
 @lru_cache(maxsize=16)
 def beauty_preset_icon(key: str) -> QIcon:
-    """Crisp Wink-inspired portrait beauty preset visual card icon."""
-    w, h = 50, 36
-    pm, p = _new_canvas(75, 54)
-    p.scale(1.5, 1.5)
+    """Studio 2.2 refined warm editorial portrait beauty preset thumbnail card."""
+    w, h = 64, 46
+    pm, p = _new_canvas(w, h, dpr=2.0)
+    # Soft editorial portrait backdrop + warm sculpted skin tone + hair + delicate highlight
     palettes = {
-        'natural_clear':    ('#3a2538', '#1d1424', '#ffb8d4', '#ffe2ee', '#ff8fb8'),
-        'peach_vitality':   ('#47262c', '#231318', '#ffb09c', '#ffe4d6', '#ff7b6b'),
-        'korean_cool':      ('#242648', '#13152a', '#b8dcff', '#eef7ff', '#8bc8ff'),
-        'pure_allure':      ('#4a2038', '#220f1e', '#ff99cc', '#ffe0f0', '#ff64aa'),
-        'editorial_sculpt': ('#3d2e1e', '#1c150e', '#f2c78c', '#fff0d4', '#e0a458'),
-        'anime_glow':       ('#32204c', '#18102b', '#e2adff', '#f7e6ff', '#c97cff'),
-        'reset':            ('#242434', '#151522', '#8a88a8', '#c8c6de', '#6e6c8a'),
+        'natural_clear':    ('#2f2732', '#1b1721', '#484056', '#f2d0be', '#e0a993', '#231b1c', '#f5b8c2'),
+        'peach_vitality':   ('#3a252a', '#21151a', '#593d46', '#f7d2c2', '#e89d8b', '#2b1b1c', '#ff969e'),
+        'korean_cool':      ('#222738', '#141724', '#3f4966', '#f7e0d8', '#dfc0ba', '#1a1a24', '#c9d9ff'),
+        'pure_allure':      ('#382230', '#1e131c', '#56394c', '#f5d2c8', '#e59cad', '#22171e', '#ff8cb8'),
+        'editorial_sculpt': ('#332820', '#1a1410', '#544336', '#e8be9e', '#c98e6a', '#1d1612', '#f0c68b'),
+        'anime_glow':       ('#2c213d', '#171124', '#4e3c6b', '#f8dfd6', '#dda7cb', '#211830', '#cfa8ff'),
+        'reset':            ('#1c1f2b', '#13151e', '#32384c', '#c8c6de', '#8a88a8', '#232636', '#8a88a8'),
     }
-    c1, c2, border, glow_c, accent = palettes.get(key, palettes['natural_clear'])
-    _draw_card_base(p, w, h, c1, c2, border)
+    bg1, bg2, border, skin_hi, skin_lo, hair, blush = palettes.get(key, palettes['natural_clear'])
+    r = _draw_card_base(p, w, h, bg1, bg2, border)
+    clip = QPainterPath()
+    clip.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
+    p.setClipPath(clip)
 
     if key == 'reset':
-        p.setPen(QPen(QColor('#d2d0e6'), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setPen(QPen(QColor('#B8BECF'), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawArc(QRectF(17, 10, 16, 16), 35 * 16, 290 * 16)
-        p.drawPolyline(QPolygonF([QPointF(30, 10), QPointF(33, 14), QPointF(28, 15)]))
+        p.drawArc(QRectF(23, 14, 18, 18), 35 * 16, 290 * 16)
+        p.drawPolyline(QPolygonF([QPointF(38, 14), QPointF(41, 18), QPointF(36, 19)]))
     else:
-        rg = QRadialGradient(QPointF(w / 2, h / 2), 16)
-        gcol = QColor(glow_c)
-        gcol.setAlpha(180)
-        acol = QColor(accent)
-        acol.setAlpha(0)
-        rg.setColorAt(0.0, gcol)
-        rg.setColorAt(1.0, acol)
-        p.setBrush(rg)
+        # Soft studio key-light halo behind head
+        halo = QRadialGradient(QPointF(w * 0.5, h * 0.42), 26)
+        hc = QColor(blush)
+        hc.setAlpha(72)
+        halo.setColorAt(0.0, hc)
+        halo.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(w / 2, h / 2), 15, 15)
+        p.setBrush(halo)
+        p.drawRect(r)
 
-        # Graceful portrait head + shoulders silhouette
-        p.setBrush(QColor(glow_c))
-        p.setPen(QPen(QColor(accent), 1.0))
-        p.drawEllipse(QPointF(w / 2, 13.5), 5.2, 5.8)
-        shoulders = QPainterPath(QPointF(w / 2 - 9.5, 29))
-        shoulders.quadTo(QPointF(w / 2, 19.5), QPointF(w / 2 + 9.5, 29))
+        # Hair back mass
+        p.setBrush(QColor(hair))
+        hair_path = QPainterPath()
+        hair_path.addEllipse(QPointF(w * 0.5, 22.5), 14.5, 16.0)
+        p.drawPath(hair_path)
+        p.drawRoundedRect(QRectF(w * 0.5 - 15.0, 22.0, 30.0, 24.0), 8.0, 8.0)
+
+        # Neck & shoulders with warm skin gradient
+        sgrad = QLinearGradient(w * 0.35, 12, w * 0.65, 44)
+        sgrad.setColorAt(0.0, QColor(skin_hi))
+        sgrad.setColorAt(1.0, QColor(skin_lo))
+        p.setBrush(sgrad)
+        p.drawRoundedRect(QRectF(w * 0.5 - 4.2, 29.0, 8.4, 9.0), 3.0, 3.0)
+        shoulders = QPainterPath(QPointF(w * 0.5 - 18.0, 46.0))
+        shoulders.quadTo(QPointF(w * 0.5, 33.5), QPointF(w * 0.5 + 18.0, 46.0))
         shoulders.closeSubpath()
         p.drawPath(shoulders)
 
-        # Wink 4-point beauty star sparkle
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor('#ffffff'))
-        for sx, sy, sr in ((36.5, 10.5, 3.8), (13.0, 14.0, 2.2)):
-            star = QPolygonF([
-                QPointF(sx, sy - sr), QPointF(sx + sr * 0.28, sy - sr * 0.28),
-                QPointF(sx + sr, sy), QPointF(sx + sr * 0.28, sy + sr * 0.28),
-                QPointF(sx, sy + sr), QPointF(sx - sr * 0.28, sy + sr * 0.28),
-                QPointF(sx - sr, sy), QPointF(sx - sr * 0.28, sy - sr * 0.28),
-            ])
-            p.drawPolygon(star)
+        # Face oval
+        face_grad = QRadialGradient(QPointF(w * 0.47, 19.5), 11.5)
+        face_grad.setColorAt(0.0, QColor(skin_hi))
+        face_grad.setColorAt(1.0, QColor(skin_lo))
+        p.setBrush(face_grad)
+        p.drawEllipse(QPointF(w * 0.5, 21.5), 9.2, 11.0)
+
+        # Subtle rosy cheek glow
+        cheek = QColor(blush)
+        cheek.setAlpha(95)
+        p.setBrush(cheek)
+        p.drawEllipse(QPointF(w * 0.5 - 4.8, 24.0), 3.2, 2.0)
+        p.drawEllipse(QPointF(w * 0.5 + 4.8, 24.0), 3.2, 2.0)
+
+        # Soft bangs framing forehead
+        p.setBrush(QColor(hair))
+        bangs = QPainterPath(QPointF(w * 0.5 - 10.5, 16.0))
+        bangs.quadTo(QPointF(w * 0.5 - 2.0, 12.0), QPointF(w * 0.5 + 10.5, 17.5))
+        bangs.quadTo(QPointF(w * 0.5 + 9.0, 8.5), QPointF(w * 0.5, 8.2))
+        bangs.quadTo(QPointF(w * 0.5 - 9.0, 8.5), QPointF(w * 0.5 - 10.5, 16.0))
+        p.drawPath(bangs)
+
+        # Delicate eyes & lip tint accent
+        p.setBrush(QColor('#2c2126'))
+        p.drawEllipse(QPointF(w * 0.5 - 3.6, 21.2), 1.15, 0.9)
+        p.drawEllipse(QPointF(w * 0.5 + 3.6, 21.2), 1.15, 0.9)
+        lip = QColor(blush).darker(115)
+        lip.setAlpha(190)
+        p.setBrush(lip)
+        p.drawRoundedRect(QRectF(w * 0.5 - 2.3, 26.6, 4.6, 1.5), 0.7, 0.7)
     p.end()
     return QIcon(pm)
 

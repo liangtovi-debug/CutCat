@@ -124,7 +124,7 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         before = snapshot()
         press(window.bin, 'Delete')
         require(snapshot() == before, 'media-bin Delete used a stale timeline selection')
-        window.side_tabs.setCurrentIndex(1)
+        window.open_asset_panel(window.captions_panel)
         window.caption_list.blockSignals(True)
         window.caption_list.setCurrentRow(0)
         window.caption_list.blockSignals(False)
@@ -458,9 +458,9 @@ def _run(folder):
                     for _ in range(10): app.processEvents()
                     if mode == 'professional':
                         # Scroll only after the native font/layout has settled.
-                        window.inspector.ensureWidgetVisible(window.wheel_controls['lift'].spins[-1])
+                        window.color_panel.ensureWidgetVisible(window.wheel_controls['lift'].spins[-1])
                         # Keep the inspector's tab labels fully visible in this overview.
-                        window.inspector.verticalScrollBar().setValue(0)
+                        window.color_panel.verticalScrollBar().setValue(0)
                         for _ in range(10): app.processEvents()
                     if window.width() != 1920 or window.height() != 1080:
                         raise RuntimeError('Frozen UI does not fit the requested 1920x1080 client area')
@@ -469,7 +469,8 @@ def _run(folder):
                         raise RuntimeError('Frozen UI screenshot failed')
                     screenshots.append(filename)
                     if mode == 'professional':
-                        window.inspector.ensureWidgetVisible(window.remove_lut_button)
+                        window.color_tabs.setCurrentIndex(3)
+                        window.color_panel.ensureWidgetVisible(window.remove_lut_button)
                         for _ in range(10): app.processEvents()
                         if window.lut_strength.value() != .4:
                             raise RuntimeError('Frozen LUT strength control did not retain project value')
@@ -477,23 +478,24 @@ def _run(folder):
                         if not window.grab().save(str(folder / lut_filename)):
                             raise RuntimeError('Frozen LUT UI screenshot failed')
                         screenshots.append(lut_filename)
+                        window.color_tabs.setCurrentIndex(1)
                         window.select_clip_effect('edge')
                         for _ in range(10): app.processEvents()
-                        if window.side_tabs.currentWidget() is not window.clip_effects_panel:
-                            raise RuntimeError('Effects did not open its independent panel')
+                        if window.active_asset_panel() is not window.clip_effects_panel:
+                            raise RuntimeError('Effects did not open its independent left asset panel')
                         effect_filename = f'frozen-ui-{locale}-effects.png'
                         if not window.grab().save(str(folder / effect_filename)):
                             raise RuntimeError('Frozen Effects UI screenshot failed')
                         screenshots.append(effect_filename)
                         window.select_overlay('star')
                         for _ in range(10): app.processEvents()
-                        if window.side_tabs.currentWidget() is not window.stickers_panel:
-                            raise RuntimeError('Sticker did not open its independent panel')
+                        if window.active_asset_panel() is not window.stickers_panel:
+                            raise RuntimeError('Sticker did not open its independent left asset panel')
                         sticker_filename = f'frozen-ui-{locale}-stickers.png'
                         if not window.grab().save(str(folder / sticker_filename)):
                             raise RuntimeError('Frozen Stickers UI screenshot failed')
                         screenshots.append(sticker_filename)
-                        window.side_tabs.setCurrentWidget(window.sounds_panel)
+                        window.open_asset_panel(window.sounds_panel)
                         for _ in range(10): app.processEvents()
                         if window.sound_list.count() < len(sounds + extra) or not window.sound_insert_button.isEnabled():
                             raise RuntimeError('Packaged sound browser is unavailable')
@@ -501,6 +503,7 @@ def _run(folder):
                         if not window.grab().save(str(folder / sound_filename)):
                             raise RuntimeError('Frozen Sounds UI screenshot failed')
                         screenshots.append(sound_filename)
+                        window.open_asset_panel('media')
                         window.select_clip('clip')
                         window.side_tabs.setCurrentIndex(0)
             window.select_clip('clip')

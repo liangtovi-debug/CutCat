@@ -26,7 +26,7 @@ class ResolveSliderBar(QWidget):
         *,
         step: float = 0.05,
         gradient: tuple[str, str, str] | None = None,
-        accent: str = '#9c7dff',
+        accent: str = '#7C5CFF',
         parent=None,
     ):
         super().__init__(parent)
@@ -58,7 +58,7 @@ class ResolveSliderBar(QWidget):
             self.update()
 
     def _track_rect(self) -> QRectF:
-        return QRectF(7.0, self.height() / 2.0 - 3.0, max(1.0, self.width() - 14.0), 6.0)
+        return QRectF(7.0, self.height() / 2.0 - 1.75, max(1.0, self.width() - 14.0), 3.5)
 
     def _pos_for(self, val: float) -> float:
         tr_rect = self._track_rect()
@@ -90,27 +90,27 @@ class ResolveSliderBar(QWidget):
             grad.setColorAt(1.0, QColor(self._gradient[2]))
             p.setBrush(grad)
         else:
-            p.setBrush(QColor('#171625'))
-        p.setPen(QPen(QColor('#363452' if self._hovered else '#28273e'), 1.0))
-        p.drawRoundedRect(track, 3.0, 3.0)
+            p.setBrush(QColor('#222634'))
+        p.setPen(QPen(QColor('#363D52' if self._hovered else '#272C3D'), 0.8))
+        p.drawRoundedRect(track, 1.75, 1.75)
 
         nx = self._pos_for(self.neutral)
         vx = self._pos_for(self._value)
         if self._gradient is None and abs(vx - nx) > 1.0:
-            fill = QRectF(min(nx, vx), track.top() + 0.5, abs(vx - nx), track.height() - 1.0)
+            fill = QRectF(min(nx, vx), track.top(), abs(vx - nx), track.height())
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(self._accent))
-            p.drawRoundedRect(fill, 2.5, 2.5)
+            p.drawRoundedRect(fill, 1.75, 1.75)
 
         # Neutral reference tick
-        p.setPen(QPen(QColor(255, 255, 255, 115), 1.2))
-        p.drawLine(QPointF(nx, track.top() - 2.5), QPointF(nx, track.bottom() + 2.5))
+        p.setPen(QPen(QColor(255, 255, 255, 95), 1.0))
+        p.drawLine(QPointF(nx, track.top() - 2.2), QPointF(nx, track.bottom() + 2.2))
 
         # Thumb handle
         cy = track.center().y()
-        r = 5.5 if (self._hovered or self._dragging) else 4.6
-        p.setPen(QPen(QColor('#ffffff' if self._dragging else self._accent), 1.7))
-        p.setBrush(QColor('#f4f0ff' if (self._hovered or self._dragging) else '#d8d2f0'))
+        r = 5.4 if (self._hovered or self._dragging) else 4.6
+        p.setPen(QPen(QColor('#FFFFFF' if self._dragging else self._accent), 1.6))
+        p.setBrush(QColor('#FFFFFF' if (self._hovered or self._dragging) else '#E6E9F2'))
         p.drawEllipse(QPointF(vx, cy), r, r)
 
     def enterEvent(self, event):
@@ -226,11 +226,11 @@ class ResolveMasterWheel(QWidget):
             p.setOpacity(0.4)
         rect = QRectF(self.rect()).adjusted(1.0, 1.5, -1.0, -1.5)
         grad = QLinearGradient(rect.left(), 0, rect.right(), 0)
-        grad.setColorAt(0.0, QColor('#12121d'))
-        grad.setColorAt(0.5, QColor('#26243b' if self._hovered or self._dragging else '#1d1c2e'))
-        grad.setColorAt(1.0, QColor('#12121d'))
+        grad.setColorAt(0.0, QColor('#101219'))
+        grad.setColorAt(0.5, QColor('#1F2432' if self._hovered or self._dragging else '#171B25'))
+        grad.setColorAt(1.0, QColor('#101219'))
         p.setBrush(grad)
-        p.setPen(QPen(QColor('#7f65d9' if (self._hovered or self._dragging) else '#302e48'), 1.0))
+        p.setPen(QPen(QColor('#7C5CFF' if (self._hovered or self._dragging) else '#262B3A'), 1.0))
         p.drawRoundedRect(rect, 4.0, 4.0)
 
         # Brushed knurled notches simulating DaVinci physical master wheel
@@ -243,8 +243,8 @@ class ResolveMasterWheel(QWidget):
         x = rect.left() + offset
         while x < rect.right():
             dist = abs(x - rect.center().x()) / max(1.0, rect.width() / 2.0)
-            alpha = int(max(35, 145 * (1.0 - 0.65 * dist)))
-            p.setPen(QPen(QColor(190, 184, 224, alpha), 1.0))
+            alpha = int(max(30, 125 * (1.0 - 0.65 * dist)))
+            p.setPen(QPen(QColor(178, 185, 206, alpha), 1.0))
             p.drawLine(QPointF(x, rect.top() + 2.5), QPointF(x, rect.bottom() - 2.5))
             x += step
 
@@ -253,7 +253,7 @@ class ResolveMasterWheel(QWidget):
         delta_frac = max(-0.46, min(0.46, (self._level - self.neutral) / (span * 0.55)))
         ix = rect.center().x() + delta_frac * rect.width()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor('#b99eff' if abs(self._level - self.neutral) > 1e-3 else '#7f7b9e'))
+        p.setBrush(QColor('#7C5CFF' if abs(self._level - self.neutral) > 1e-3 else '#7D849B'))
         p.drawRoundedRect(QRectF(ix - 2.0, rect.top() + 1.5, 4.0, rect.height() - 3.0), 1.5, 1.5)
         p.restore()
 
@@ -334,13 +334,13 @@ class ColorWheel(QWidget):
             for x in range(size):
                 dx, dy = (x - half) / rad_max, (half - y) / rad_max
                 radius = math.hypot(dx, dy)
-                if 0.80 <= radius <= 1.0:
-                    edge_alpha = min(1.0, (1.0 - radius) * 42.0, (radius - 0.80) * 42.0)
+                if 0.84 <= radius <= 1.0:
+                    edge_alpha = min(1.0, (1.0 - radius) * 44.0, (radius - 0.84) * 44.0)
                     col = QColor.fromHsvF((math.atan2(dy, dx) / (2 * math.pi)) % 1.0, 0.88, 0.96)
                     col.setAlphaF(max(0.0, min(1.0, edge_alpha)))
                     self.disc.setPixelColor(x, y, col)
-                elif radius < 0.80:
-                    self.disc.setPixelColor(x, y, QColor('#13131e'))
+                elif radius < 0.84:
+                    self.disc.setPixelColor(x, y, QColor('#0C0E14'))
 
     def sizeHint(self):
         from PySide6.QtCore import QSize
@@ -362,16 +362,16 @@ class ColorWheel(QWidget):
         p.drawImage(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2), self.disc)
 
         # DaVinci Resolve precision inner reticle & 25% / 50% / 75% chroma guide rings
-        inner_r = radius * 0.78
-        p.setPen(QPen(QColor('#32304c'), 1.1))
+        inner_r = radius * 0.82
+        p.setPen(QPen(QColor('#242938'), 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(center, inner_r, inner_r)
-        p.setPen(QPen(QColor('#24233a'), 1.0, Qt.PenStyle.DotLine))
+        p.setPen(QPen(QColor('#1C202C'), 1.0, Qt.PenStyle.DotLine))
         p.drawEllipse(center, inner_r * 0.5, inner_r * 0.5)
         p.drawEllipse(center, inner_r * 0.25, inner_r * 0.25)
-        p.setPen(QPen(QColor('#3e3c5c'), 1.0))
-        p.drawLine(center - QPointF(inner_r * 0.82, 0), center + QPointF(inner_r * 0.82, 0))
-        p.drawLine(center - QPointF(0, inner_r * 0.82), center + QPointF(0, inner_r * 0.82))
+        p.setPen(QPen(QColor('#2B3143'), 1.0))
+        p.drawLine(center - QPointF(inner_r * 0.84, 0), center + QPointF(inner_r * 0.84, 0))
+        p.drawLine(center - QPointF(0, inner_r * 0.84), center + QPointF(0, inner_r * 0.84))
 
         r, g, b = self.values
         x, y = (2 * r - g - b) / 3.0, (g - b) / math.sqrt(3.0)
@@ -379,20 +379,20 @@ class ColorWheel(QWidget):
         marker = center + QPointF(x / 0.5 / length * inner_r, -y / 0.5 / length * inner_r)
 
         if math.hypot(marker.x() - center.x(), marker.y() - center.y()) > 2.0:
-            tint = QColor.fromHsvF((math.atan2(y, x) / (2 * math.pi)) % 1.0, 0.78, 0.96, 0.26)
+            tint = QColor.fromHsvF((math.atan2(y, x) / (2 * math.pi)) % 1.0, 0.78, 0.96, 0.24)
             rg = QRadialGradient(marker, inner_r * 0.78)
             rg.setColorAt(0.0, tint)
             rg.setColorAt(1.0, QColor(0, 0, 0, 0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(rg)
             p.drawEllipse(center, inner_r - 1.0, inner_r - 1.0)
-            p.setPen(QPen(QColor(216, 200, 255, 180), 1.4))
+            p.setPen(QPen(QColor(210, 214, 232, 165), 1.3))
             p.drawLine(center, marker)
 
         # Precision crosshair handle
-        p.setPen(QPen(QColor('#63e6ff' if self._fine_mode else '#ffffff'), 2.0))
-        p.setBrush(QColor('#46b8d9' if self._fine_mode else '#9274f7'))
-        p.drawEllipse(marker, 5.4, 5.4)
+        p.setPen(QPen(QColor('#63e6ff' if self._fine_mode else '#FFFFFF'), 1.8))
+        p.setBrush(QColor('#46b8d9' if self._fine_mode else '#7C5CFF'))
+        p.drawEllipse(marker, 5.0, 5.0)
 
         if self._fine_mode and self.dragging:
             f = p.font()
@@ -488,10 +488,10 @@ class WheelControl(QWidget):
         self.reset_button.setFixedSize(18, 18)
         self.reset_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reset_button.setStyleSheet(
-            'QPushButton { background: transparent; border: 1px solid #353352; border-radius: 9px; '
-            'padding: 0px; margin: 0px; color: #a7a2c8; font-size: 9pt; font-weight: 600; }'
-            'QPushButton:hover { background: #2c2548; border-color: #9073f7; color: #ffffff; }'
-            'QPushButton:disabled { color: #56546b; border-color: #252438; }'
+            'QPushButton { background: transparent; border: 1px solid transparent; border-radius: 9px; '
+            'padding: 0px; margin: 0px; color: #7D849B; font-size: 9pt; font-weight: 600; }'
+            'QPushButton:hover { background: #1E2230; border-color: #363D52; color: #FFFFFF; }'
+            'QPushButton:disabled { color: #4A4F63; border-color: transparent; }'
         )
         self.reset_button.setToolTip(tr('Reset this wheel'))
         self.reset_button.clicked.connect(self.reset_wheel)
@@ -521,7 +521,7 @@ class WheelControl(QWidget):
             header.setSpacing(2)
             title = QLabel(name)
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            title.setStyleSheet('color: #cfcbe8; font-size: 8.5pt; font-weight: 600;')
+            title.setStyleSheet('color: #C8CEDF; font-size: 8.5pt; font-weight: 600;')
             header.addStretch(1)
             header.addWidget(title)
             header.addWidget(self.reset_button)

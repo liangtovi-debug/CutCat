@@ -6,14 +6,16 @@ import weakref
 from PySide6.QtCore import QObject, QRectF, Qt, QSignalBlocker
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QListWidgetItem, QPushButton, QSizePolicy, QWidget,
+    QGridLayout, QHBoxLayout, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
+from .color_widgets import ResolveSliderBar
 from .i18n import locale_events, tr
-from .i18n_widgets import QComboBox
+from .i18n_widgets import QComboBox, QLabel
 from .ui_asset_gallery import AssetGallery, ITEM_ENABLED
 from .ui_card_icons import tool_card_icon
+from .ui_studio_widgets import CollapsibleDrawer, SmartAudioCard
 
 _AUDIO_TOOL_SPECS = (
     ('normalize', 'Normalize', 'Normalize audio (−14 LUFS)…'),
@@ -27,11 +29,17 @@ _AUDIO_TOOL_SPECS = (
 )
 
 _GAIN_PILL_SPECS = (
-    ('-12', -12.0, 'BGM Soft (−12 dB)'),
-    ('-6', -6.0, 'Background (−6 dB)'),
-    ('0 dB', 0.0, 'Dialogue Unity (0 dB)'),
-    ('+3', 3.0, 'Voice Lift (+3 dB)'),
-    ('+6', 6.0, 'Loud Punch (+6 dB)'),
+    ('-12dB', -12.0, 'BGM Soft (−12 dB)'),
+    ('-6dB', -6.0, 'Background (−6 dB)'),
+    ('0dB', 0.0, 'Dialogue Unity (0 dB)'),
+    ('+3dB', 3.0, 'Voice Lift (+3 dB)'),
+)
+
+_SMART_AUDIO_CARD_SPECS = (
+    ('silence', 'Remove Silence', 'Auto-trim pauses'),
+    ('normalize', 'Loudness Norm', '−14 LUFS target'),
+    ('duck', 'Auto-Ducking', '−8 dB under voice'),
+    ('beat', 'Beat Detection', 'Mark rhythm beats'),
 )
 
 
@@ -61,7 +69,7 @@ class AudioGainMeterBar(QWidget):
         painter.setPen(QPen(QColor('#2c2845'), 1))
         painter.drawRoundedRect(rect, 6, 6)
 
-        bar = rect.adjusted(6, 6, -6, -6)
+        bar = rect.adjusted(5, 4, -5, -4)
         painter.setBrush(QColor('#1e1b30'))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(bar, 4, 4)
@@ -85,7 +93,7 @@ class AudioGainMeterBar(QWidget):
         painter.setPen(QPen(QColor(255, 255, 255, 140), 1))
         painter.drawLine(round(zero_x), round(bar.top()), round(zero_x), round(bar.bottom()))
 
-        # Readout badge text
+        # Readout badge text centered inside full widget rect so it never clips vertically
         if not self._has_audio:
             label = tr('No audio stream')
         elif self._muted:
@@ -104,30 +112,35 @@ class AudioGainMeterBar(QWidget):
         font.setPointSize(8)
         font.setBold(True)
         painter.setFont(font)
-        painter.drawText(bar.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, label)
+        painter.drawText(rect.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, label)
 
 
 def _populate_audio_tools_gallery(window, *_):
     gallery = getattr(window, 'audio_tools_gallery', None)
-    if gallery is None or not isValid(gallery):
-        return
-    prev_enabled = {
-        str(gallery.item(i).data(Qt.ItemDataRole.UserRole) or ''): gallery.item(i).data(ITEM_ENABLED)
-        for i in range(gallery.count())
-    }
-    gallery.clear()
-    for key, label, tip in _AUDIO_TOOL_SPECS:
-        item = QListWidgetItem(tool_card_icon(key), tr(label))
-        item.setData(Qt.ItemDataRole.UserRole, key)
-        item.setToolTip(tr(tip))
-        if key in prev_enabled and prev_enabled[key] is not None:
-            item.setData(ITEM_ENABLED, prev_enabled[key])
-        gallery.addItem(item)
-    gallery.reflow()
+    if gallery is not None and isValid(gallery):
+        prev_enabled = {
+            str(gallery.item(i).data(Qt.ItemDataRole.UserRole) or ''): gallery.item(i).data(ITEM_ENABLED)
+            for i in range(gallery.count())
+        }
+        gallery.clear()
+        for key, label, tip in _AUDIO_TOOL_SPECS:
+            item = QListWidgetItem(tool_card_icon(key), tr(label))
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setToolTip(tr(tip))
+            if key in prev_enabled and prev_enabled[key] is not None:
+                item.setData(ITEM_ENABLED, prev_enabled[key])
+            gallery.addItem(item)
+        gallery.reflow()
     for _text, db_val, tip in _GAIN_PILL_SPECS:
         pill = getattr(window, 'audio_gain_pills', {}).get(db_val)
         if pill is not None and isValid(pill):
             pill.setToolTip(tr(tip))
+    if hasattr(window, 'audio_mute_pill') and isValid(window.audio_mute_pill):
+        window.audio_mute_pill.setText(tr('Mute'))
+    for key, title_k, sub_k in _SMART_AUDIO_CARD_SPECS:
+        card = getattr(window, 'smart_audio_cards', {}).get(key)
+        if card is not None and isValid(card):
+            card.set_card_labels(tr(title_k), tr(sub_k))
 
 
 def _trigger_audio_tool(window, key: str):
@@ -148,7 +161,7 @@ def _trigger_audio_tool(window, key: str):
         from .ui_audio_analysis import open_audio_analysis
         open_audio_analysis(window)
     elif key == 'sound_lib' and hasattr(window, 'sounds_panel'):
-        window.side_tabs.setCurrentWidget(window.sounds_panel)
+        window.open_asset_panel(window.sounds_panel)
 
 
 class _AudioToolsLocaleBridge(QObject):
@@ -163,21 +176,159 @@ class _AudioToolsLocaleBridge(QObject):
 
 
 def build_audio_polish_controls(window, aform):
-    """Attach CapCut-style Studio Audio meter bar, visual tool cards, and quick gain/fade pills."""
+    """Studio 2.2 Screen B Audio Inspector:
+    Volume & Gain pills + slider | Fade In & Out sliders | 2x2 Smart Audio Cards | Voice & Advanced Drawer.
+    """
     from PySide6.QtWidgets import QFormLayout
     aform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+
+    def _section_label(text_key: str) -> QLabel:
+        lbl = QLabel(tr(text_key))
+        lbl.setStyleSheet('color: #9DA4BC; font-size: 8.5pt; font-weight: 600; padding-top: 4px;')
+        return lbl
+
+    # ── 1. Volume & Gain (Screen B: [Mute | -12dB | -6dB | 0dB | +3dB] + sleek slider + meter) ──
+    aform.addRow(_section_label('Volume & Gain'))
+    gain_row = QWidget()
+    gl = QHBoxLayout(gain_row)
+    gl.setContentsMargins(0, 0, 0, 0)
+    gl.setSpacing(3)
+    window.audio_mute_pill = QPushButton(tr('Mute'))
+    window.audio_mute_pill.setObjectName('soundCatChip')
+    window.audio_mute_pill.setCheckable(True)
+    window.audio_mute_pill.setMinimumWidth(0)
+    window.audio_mute_pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    window.audio_mute_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+    window.audio_mute_pill.clicked.connect(lambda checked=False: window.mute.setChecked(bool(checked)))
+    gl.addWidget(window.audio_mute_pill, 1)
+    window.audio_gain_pills = {}
+    for text, db_val, tip in _GAIN_PILL_SPECS:
+        pill = QPushButton(text)
+        pill.setObjectName('soundCatChip')
+        pill.setCheckable(True)
+        pill.setMinimumWidth(0)
+        pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        pill.setToolTip(tr(tip))
+        pill.clicked.connect(lambda _checked=False, v=db_val: _apply_gain_value(window, v))
+        gl.addWidget(pill, 1)
+        window.audio_gain_pills[db_val] = pill
+    aform.addRow(gain_row)
+
+    gain_sl_row = QWidget()
+    gsl = QHBoxLayout(gain_sl_row); gsl.setContentsMargins(0, 1, 0, 1); gsl.setSpacing(6)
+    window.audio_gain_slider = ResolveSliderBar(-36.0, 18.0, 0.0, step=0.5, accent='#7C5CFF')
+    window.audio_gain_slider.setAccessibleName(tr('Gain'))
+    window.audio_gain_readout = QLabel('0.0 dB')
+    window.audio_gain_readout.setFixedWidth(54)
+    window.audio_gain_readout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    window.audio_gain_readout.setStyleSheet(
+        'background: #161922; border: 1px solid #232836; border-radius: 5px;'
+        ' color: #D8DDF0; font-size: 8pt; padding: 1px 3px;'
+    )
+    window.audio_gain_slider.previewed.connect(
+        lambda v: window.audio_gain_readout.setText(f'{v:+.1f} dB' if v > 0 else f'{v:.1f} dB')
+    )
+    window.audio_gain_slider.committed.connect(lambda v: _apply_gain_value(window, float(v)))
+    gsl.addWidget(window.audio_gain_slider, 1)
+    gsl.addWidget(window.audio_gain_readout)
+    aform.addRow(gain_sl_row)
+
     window.audio_gain_meter = AudioGainMeterBar()
+    window.audio_gain_meter.setMinimumHeight(24)
+    window.audio_gain_meter.setMaximumHeight(26)
     aform.addRow(window.audio_gain_meter)
 
+    # ── 2. Fade In & Out (Screen B: single-line Fade In & Fade Out sliders with 0.0s readout) ──
+    aform.addRow(_section_label('Fade In & Out'))
+
+    def _make_fade_row(label_key: str, is_in: bool):
+        row_w = QWidget()
+        rh = QHBoxLayout(row_w); rh.setContentsMargins(0, 1, 0, 1); rh.setSpacing(6)
+        lbl = QLabel(tr(label_key))
+        lbl.setFixedWidth(44)
+        lbl.setStyleSheet('color: #A4ACC4; font-size: 8.5pt;')
+        sl = ResolveSliderBar(0.0, 5.0, 0.0, step=0.1, accent='#7C5CFF')
+        sl.setAccessibleName(tr(label_key))
+        val = QLabel('0.0s')
+        val.setFixedWidth(44)
+        val.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        val.setStyleSheet(
+            'background: #161922; border: 1px solid #232836; border-radius: 5px;'
+            ' color: #D8DDF0; font-size: 8pt; padding: 1px 2px;'
+        )
+        sl.previewed.connect(lambda v, vl=val: vl.setText(f'{v:.1f}s'))
+        def _commit(v, fade_in_flag=is_in):
+            fps = float(window.project.fps) if hasattr(window, 'project') else 30.0
+            frames = max(0, int(round(float(v) * fps)))
+            spin = window.fade_in if fade_in_flag else window.fade_out
+            spin.setValue(frames)
+        sl.committed.connect(_commit)
+        rh.addWidget(lbl)
+        rh.addWidget(sl, 1)
+        rh.addWidget(val)
+        return row_w, sl, val
+
+    fi_row, window.audio_fade_in_slider, window.audio_fade_in_readout = _make_fade_row('Fade in', True)
+    fo_row, window.audio_fade_out_slider, window.audio_fade_out_readout = _make_fade_row('Fade out', False)
+    aform.addRow(fi_row)
+    aform.addRow(fo_row)
+
+    # ── 3. Smart Audio 2x2 Action Cards (Screen B exact layout!) ──
+    aform.addRow(_section_label('Smart Audio'))
+    cards_box = QWidget()
+    cgrid = QGridLayout(cards_box)
+    cgrid.setContentsMargins(0, 2, 0, 2)
+    cgrid.setSpacing(6)
+    window.smart_audio_cards = {}
+    for idx, (key, title_k, sub_k) in enumerate(_SMART_AUDIO_CARD_SPECS):
+        card = SmartAudioCard(tr(title_k), tr(sub_k), tool_card_icon(key), checkable=(key == 'duck'))
+        card.clicked.connect(lambda _=False, k=key: _trigger_audio_tool(window, k))
+        cgrid.addWidget(card, idx // 2, idx % 2)
+        window.smart_audio_cards[key] = card
+    aform.addRow(cards_box)
+
+    # ── 4. Voice & Advanced Audio (Voice preset + Separation + Gain Curve + Loudness) ──
+    aform.addRow(_section_label('Voice & Advanced Audio'))
+    window.audio_voice_preset = QComboBox()
+    window.audio_voice_preset.setAccessibleName(tr('Voice and audio processing preset'))
+    window.audio_voice_preset.addItem(tr('Original audio · no preset'), '')
+    from .audio_presets import AUDIO_PRESET_ORDER, AUDIO_PRESETS
+    for key in AUDIO_PRESET_ORDER:
+        window.audio_voice_preset.addItem(tr(AUDIO_PRESETS[key][0]), key)
+    window.audio_voice_preset.currentIndexChanged.connect(lambda *_: window.apply_audio_preset())
+    aform.addRow(window.audio_voice_preset)
+
+    adv_btn_row = QWidget()
+    ab = QHBoxLayout(adv_btn_row); ab.setContentsMargins(0, 0, 0, 0); ab.setSpacing(4)
+    window.voice_stems_button = window._button(tr('Local voice processing…'), lambda: _voice_stems(window))
+    window.voice_stems_button.setObjectName('soundCatChip')
+    window.voice_stems_button.setMinimumWidth(0)
+    window.voice_stems_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    window.voice_stems_button.setToolTip(tr('Use the source selection before gain and effects. Add WAV files to the audio library.'))
+    sep_chip = window._button(tr('Separate'), lambda: _trigger_audio_tool(window, 'separate'))
+    sep_chip.setObjectName('soundCatChip')
+    sep_chip.setMinimumWidth(0)
+    sep_chip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    curve_chip = window._button(tr('Vol curve'), lambda: _trigger_audio_tool(window, 'gain_curve'))
+    curve_chip.setObjectName('soundCatChip')
+    curve_chip.setMinimumWidth(0)
+    curve_chip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    ab.addWidget(window.voice_stems_button, 2)
+    ab.addWidget(sep_chip, 1)
+    ab.addWidget(curve_chip, 1)
+    aform.addRow(adv_btn_row)
+
+    # Hidden legacy widgets retained & synced for programmatic/test callers
     window.audio_tools_gallery = AssetGallery('audioQuickTools', action=True, min_cell_w=66, max_rows=2, max_cols=4)
     window.audio_tools_gallery.setAccessibleName(tr('Audio quick tools'))
     _populate_audio_tools_gallery(window)
     window.audio_tools_gallery.actionTriggered.connect(lambda key: _trigger_audio_tool(window, key))
     bridge = _AudioToolsLocaleBridge(window, window.audio_tools_gallery)
     locale_events.changed.connect(bridge.on_locale_changed)
+    window.audio_tools_gallery.hide()
     aform.addRow(window.audio_tools_gallery)
 
-    # Hidden legacy combo retained for programmatic/test callers; visually replaced by quick dB pills.
     window.audio_gain_preset = QComboBox()
     window.audio_gain_preset.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     window.audio_gain_preset.setMinimumContentsLength(8)
@@ -191,40 +342,8 @@ def build_audio_polish_controls(window, aform):
     window.audio_gain_preset.hide()
     aform.addRow(window.audio_gain_preset)
 
-    window.audio_voice_preset = QComboBox()
-    window.audio_voice_preset.setAccessibleName(tr('Voice and audio processing preset'))
-    window.audio_voice_preset.addItem(tr('Original audio · no preset'), '')
-    from .audio_presets import AUDIO_PRESET_ORDER, AUDIO_PRESETS
-    for key in AUDIO_PRESET_ORDER:
-        window.audio_voice_preset.addItem(tr(AUDIO_PRESETS[key][0]), key)
-    window.audio_voice_preset.currentIndexChanged.connect(lambda *_: window.apply_audio_preset())
-    aform.addRow(tr('Voice effects'), window.audio_voice_preset)
-    window.voice_stems_button = window._button(tr('Local voice processing…'), lambda: _voice_stems(window))
-    window.voice_stems_button.setToolTip(tr('Use the source selection before gain and effects. Add WAV files to the audio library.'))
-    aform.addRow(window.voice_stems_button)
-
-    gain_row = QWidget()
-    gl = QHBoxLayout(gain_row)
-    gl.setContentsMargins(0, 0, 0, 0)
-    gl.setSpacing(3)
-    window.audio_gain_pills = {}
-    for text, db_val, tip in _GAIN_PILL_SPECS:
-        pill = QPushButton(text)
-        pill.setObjectName('soundCatChip')
-        pill.setCheckable(True)
-        pill.setMinimumWidth(0)
-        pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        pill.setCursor(Qt.CursorShape.PointingHandCursor)
-        pill.setToolTip(tr(tip))
-        pill.clicked.connect(lambda _checked=False, v=db_val: _apply_gain_value(window, v))
-        gl.addWidget(pill, 1)
-        window.audio_gain_pills[db_val] = pill
-    aform.addRow(tr('Quick level'), gain_row)
-
     fade_row = QWidget()
-    fl = QHBoxLayout(fade_row)
-    fl.setContentsMargins(0, 0, 0, 0)
-    fl.setSpacing(4)
+    fl = QHBoxLayout(fade_row); fl.setContentsMargins(0, 0, 0, 0); fl.setSpacing(4)
     window.audio_fade_half_btn = QPushButton(tr('0.5s'))
     window.audio_fade_one_btn = QPushButton(tr('1.0s'))
     window.audio_fade_clear_btn = QPushButton(tr('Clear'))
@@ -234,18 +353,13 @@ def build_audio_polish_controls(window, aform):
         (window.audio_fade_clear_btn, 0.0),
     ):
         btn.setObjectName('soundCatChip')
-        btn.setMinimumWidth(0)
-        btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(lambda _checked=False, s=sec: window.apply_audio_fades_selected(s))
         fl.addWidget(btn, 1)
-    aform.addRow(tr('Quick fades'), fade_row)
+    fade_row.hide()
+    aform.addRow(fade_row)
 
-    # Hidden legacy smart buttons synced with audio_tools_gallery for test compatibility.
     smart_box = QWidget()
-    grid = QGridLayout(smart_box)
-    grid.setContentsMargins(0, 0, 0, 0)
-    grid.setSpacing(4)
+    grid = QGridLayout(smart_box); grid.setContentsMargins(0, 0, 0, 0); grid.setSpacing(4)
     window.audio_normalize_btn = window._button(tr('Normalize −14'), window.normalize_selected_clip_loudness)
     window.audio_duck_btn = window._button(tr('Duck −8 dB'), window.auto_duck_selected_music)
     window.audio_beat_btn = window._button(tr('Detect beats'), window.detect_beats_for_selected_clip)
@@ -365,6 +479,25 @@ def refresh_audio_polish_controls(window, clip, media):
         choice.setEnabled(has_audio and not window.project.is_track_edit_locked(clip.track))
         window.voice_stems_button.setEnabled(has_audio and not media.compound_id and not window.jobs)
     window.audio_gain_meter.set_level(gain_db, muted=muted, has_audio=has_audio)
+    if hasattr(window, 'audio_mute_pill'):
+        window.audio_mute_pill.setEnabled(has_audio)
+        window.audio_mute_pill.blockSignals(True)
+        window.audio_mute_pill.setChecked(has_audio and muted)
+        window.audio_mute_pill.blockSignals(False)
+    if hasattr(window, 'audio_gain_slider'):
+        window.audio_gain_slider.setEnabled(has_audio)
+        window.audio_gain_slider.set_value(max(-36.0, min(18.0, gain_db)))
+        window.audio_gain_readout.setText(tr('Muted') if muted else (f'{gain_db:+.1f} dB' if gain_db > 0 else f'{gain_db:.1f} dB'))
+    if hasattr(window, 'audio_fade_in_slider'):
+        fps = max(1.0, float(window.project.fps))
+        fi_sec = (float(clip.fade_in) / fps) if clip is not None else 0.0
+        fo_sec = (float(clip.fade_out) / fps) if clip is not None else 0.0
+        window.audio_fade_in_slider.setEnabled(has_audio)
+        window.audio_fade_in_slider.set_value(min(5.0, fi_sec))
+        window.audio_fade_in_readout.setText(f'{fi_sec:.1f}s')
+        window.audio_fade_out_slider.setEnabled(has_audio)
+        window.audio_fade_out_slider.set_value(min(5.0, fo_sec))
+        window.audio_fade_out_readout.setText(f'{fo_sec:.1f}s')
     for btn in (window.audio_gain_preset, window.audio_fade_half_btn,
                 window.audio_fade_one_btn, window.audio_fade_clear_btn,
                 window.audio_normalize_btn, window.audio_beat_btn, window.audio_silence_btn):
@@ -375,6 +508,15 @@ def refresh_audio_polish_controls(window, clip, media):
         pill.blockSignals(True)
         pill.setChecked(has_audio and not muted and abs(gain_db - db_val) < 0.05)
         pill.blockSignals(False)
+    cards = getattr(window, 'smart_audio_cards', {})
+    if cards:
+        cards['silence'].setEnabled(has_audio)
+        cards['normalize'].setEnabled(has_audio)
+        cards['duck'].setEnabled(has_audio and is_audio_track)
+        cards['duck'].blockSignals(True)
+        cards['duck'].setChecked(bool(clip is not None and is_audio_track and getattr(clip, 'gain_keyframes', ())))
+        cards['duck'].blockSignals(False)
+        cards['beat'].setEnabled(has_audio)
     gallery = getattr(window, 'audio_tools_gallery', None)
     if gallery is not None:
         can_curve = bool(hasattr(window, 'audio_gain_button') and window.audio_gain_button.isEnabled())

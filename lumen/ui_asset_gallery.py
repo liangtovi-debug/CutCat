@@ -30,9 +30,9 @@ class _CardPainter(QStyledItemDelegate):
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         if not enabled:
             p.setOpacity(.44)
-        p.setBrush(QColor('#292244' if selected else '#242338' if (hovered and enabled) else '#191927'))
-        edge = '#54e2bd' if playing else '#b195ff' if selected or (focused and enabled) else '#7863b0' if (hovered and enabled) else '#29283d'
-        p.setPen(QPen(QColor(edge), 2 if selected or (focused and enabled) else 1))
+        p.setBrush(QColor('#201C36' if selected else '#1C202C' if (hovered and enabled) else '#151822'))
+        edge = '#2DD4BF' if playing else '#7C5CFF' if selected or (focused and enabled) else '#3A4158' if (hovered and enabled) else '#222634'
+        p.setPen(QPen(QColor(edge), 1.8 if selected or (focused and enabled) else 1.0))
         p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 9, 9)
         font = option.font
         font.setPixelSize(view.label_size())
@@ -52,48 +52,72 @@ class _CardPainter(QStyledItemDelegate):
             self._label(p, text, title, fm, Qt.AlignmentFlag.AlignLeft)
             self._label(p, text.translated(0, line), detail or '', fm, Qt.AlignmentFlag.AlignLeft, '#b8b5d0')
         else:
-            text = QRect(r.left() + 5, r.bottom() - line - 5, r.width() - 10, line + 1)
-            art = r.adjusted(6, 5, -6, 0)
-            art.setBottom(text.top() - 3)
             if view.sound:
-                self._sound(p, art, icon, detail, playing, font)
-            elif icon:
-                icon.paint(p, art)
-            self._label(p, text, title, fm, Qt.AlignmentFlag.AlignHCenter)
-            if enabled and not view.action and not view.no_plus and (hovered or selected or focused):
-                button = view.add_rect(option.rect).adjusted(2, 2, -2, -2)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor('#9877ff' if hovered else '#7351de'))
-                p.drawRoundedRect(button, 6, 6)
-                p.setPen(QPen(QColor('white'), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-                c = button.center()
-                p.drawLine(c.x()-4, c.y(), c.x()+4, c.y())
-                p.drawLine(c.x(), c.y()-4, c.x(), c.y()+4)
+                self._sound(p, r, icon, title, detail, playing, enabled, hovered, selected, focused, font, fm, line)
+            else:
+                text = QRect(r.left() + 5, r.bottom() - line - 4, r.width() - 10, line + 1)
+                art = r.adjusted(4, 4, -4, 0)
+                art.setBottom(text.top() - 3)
+                if icon:
+                    icon.paint(p, art)
+                self._label(p, text, title, fm, Qt.AlignmentFlag.AlignHCenter)
+                if enabled and not view.action and not view.no_plus and (hovered or selected or focused):
+                    button = view.add_rect(option.rect).adjusted(2, 2, -2, -2)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor('#8B6FFF' if hovered else '#7C5CFF'))
+                    p.drawEllipse(button)
+                    p.setPen(QPen(QColor('white'), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    c = button.center()
+                    p.drawLine(c.x()-4, c.y(), c.x()+4, c.y())
+                    p.drawLine(c.x(), c.y()-4, c.x(), c.y()+4)
         p.restore()
 
     @staticmethod
-    def _label(p, rect, text, fm, alignment, color='#f3efff'):
+    def _label(p, rect, text, fm, alignment, color='#E6E9F2'):
         p.setPen(QColor(color))
         p.drawText(rect, alignment | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine,
                    fm.elidedText(text, Qt.TextElideMode.ElideRight, max(1, rect.width())))
 
     @staticmethod
-    def _sound(p, art, icon, duration, playing, font):
+    def _sound(p, r, icon, title, duration, playing, enabled, hovered, selected, focused, font, fm, line):
+        """Studio 2.2 Screen B wide 2-column sound waveform card."""
         p.save()
+        # Upper waveform band: left play triangle + crisp waveform + top-right duration
+        top_h = max(28, r.height() - line - 14)
+        play_x, play_y = r.left() + 9, r.top() + top_h // 2 - 4
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor('#61eac6' if playing else '#ede9ff'))
-        x, y = art.left() + 5, art.top() + 6
+        p.setBrush(QColor('#2DD4BF' if playing else '#D8DDF0'))
         if playing:
-            p.drawRoundedRect(QRect(x, y, 9, 9), 2, 2)
+            p.drawRoundedRect(QRect(play_x, play_y, 8, 8), 2, 2)
         else:
-            p.drawPolygon(QPolygonF([QPointF(x, y-1), QPointF(x+8, y+4), QPointF(x, y+9)]))
+            p.drawPolygon(QPolygonF([QPointF(play_x, play_y - 1), QPointF(play_x + 7, play_y + 4), QPointF(play_x, play_y + 9)]))
         small = p.font()
-        small.setPixelSize(max(10, font.pixelSize() - 1))
+        small.setPixelSize(max(10, font.pixelSize() - 2))
         p.setFont(small)
-        p.setPen(QColor('#c2bed8'))
-        p.drawText(QRect(x + 14, art.top(), art.width() - 35, 21), Qt.AlignmentFlag.AlignVCenter, duration)
+        p.setPen(QColor('#8D94AD'))
+        dur_w = QFontMetrics(small).horizontalAdvance(duration or '') + 4
+        p.drawText(QRect(r.right() - dur_w - 7, r.top() + 5, dur_w, 14),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, duration or '')
         if icon:
-            icon.paint(p, art.adjusted(3, 23, -3, -1))
+            wave_rect = QRect(play_x + 13, r.top() + 8, max(20, r.width() - 32), max(18, top_h - 6))
+            icon.paint(p, wave_rect)
+
+        # Bottom row: left title + bottom-right circular violet + insert badge
+        p.setFont(font)
+        plus_sz = 20
+        plus_r = QRect(r.right() - plus_sz - 7, r.bottom() - plus_sz - 5, plus_sz, plus_sz)
+        title_rect = QRect(r.left() + 8, r.bottom() - line - 7, max(10, plus_r.left() - r.left() - 12), line + 2)
+        p.setPen(QColor('#ECEEF5'))
+        p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine,
+                   fm.elidedText(title, Qt.TextElideMode.ElideRight, max(1, title_rect.width())))
+        if enabled:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor('#8B6FFF' if (hovered or selected or focused) else '#4A3D8A'))
+            p.drawEllipse(plus_r)
+            p.setPen(QPen(QColor('#FFFFFF'), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            c = plus_r.center()
+            p.drawLine(c.x() - 3, c.y(), c.x() + 3, c.y())
+            p.drawLine(c.x(), c.y() - 3, c.x(), c.y() + 3)
         p.restore()
 
 
@@ -147,11 +171,13 @@ class AssetGallery(QListWidget):
         fm = QFontMetrics(font)
         if self.compact:
             cell_h = max(56, 2 * fm.height() + 16)
+        elif self.sound:
+            cell_h = 54 + fm.height()
         elif self.action:
             cell_h = 46 + fm.height()
         else:
-            cell_h = 77 + fm.height()
-        base_w = self._min_cell_w or (150 if self.compact else 105 if self.sound else 74 if self.action else 89)
+            cell_h = 68 + fm.height()
+        base_w = self._min_cell_w or (150 if self.compact else 132 if self.sound else 74 if self.action else 88)
         cell_w = base_w + max(0, self.label_size() - 13) * 6
         width = max(1, self.maximumViewportSize().width())
         columns = max(1, width // cell_w)
@@ -197,8 +223,9 @@ class AssetGallery(QListWidget):
         if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, 'compact'):
             self.reflow()
 
-    @staticmethod
-    def add_rect(cell):
+    def add_rect(self, cell):
+        if self.sound:
+            return QRect(cell.right() - 32, cell.bottom() - 30, 26, 26)
         return QRect(cell.right() - 28, cell.top() + 5, 24, 24)
 
     def _add_at(self, point):

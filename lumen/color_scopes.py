@@ -333,7 +333,7 @@ class _ScopeCanvas(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor('#0b0c13'))
+        painter.fillRect(self.rect(), QColor('#090B10'))
         if self.owner.data is None:
             text = tr('Preview out of date · rebuild preview for scopes.') if self.owner.stale else tr('No preview frame · build or play preview.')
             self._text(painter, QRectF(self.rect()).adjusted(12, 6, -12, -6), text,
@@ -452,7 +452,7 @@ class Scopes(QWidget):
         self.mode_choice.setCurrentIndex(index)
 
     def sizeHint(self) -> QSize:
-        return QSize(480, 260)
+        return QSize(480, 210)
 
     def minimumSizeHint(self) -> QSize:
         # Two real rows in compact mode: native selector/source caption and a
@@ -479,7 +479,7 @@ class Scopes(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._compact = self.height() < 210
+        self._compact = self.height() < 240
         self._retranslate()
 
     def _plot_images(self, mode, rect):

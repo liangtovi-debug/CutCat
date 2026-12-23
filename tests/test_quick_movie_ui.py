@@ -96,8 +96,10 @@ def test_header_one_click_keeps_source_and_creates_editable_movie(
     w.project_path = saved
     before = saved.read_bytes(), w.project.to_dict()
     app.processEvents()
-    for button in (w.sentence_movie_button, w.quick_movie_button, w.export_button):
+    for button in (w.sentence_movie_button, w.export_button):
         assert button.isVisible() and w.rect().contains(button.mapTo(w, button.rect().center()))
+    w.open_asset_panel('ai'); app.processEvents()
+    assert w.quick_movie_button.isVisible() and w.rect().contains(w.quick_movie_button.mapTo(w, w.quick_movie_button.rect().center()))
     QTest.mouseClick(w.quick_movie_button, Qt.MouseButton.LeftButton)
     draft, = opened()
     assert draft.editor is not w.editor and draft.project_path is None

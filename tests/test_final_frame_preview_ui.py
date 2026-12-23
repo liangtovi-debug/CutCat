@@ -532,7 +532,7 @@ def test_narrow_main_viewer_preserves_all_five_playback_actions(window, app, loc
                 if result is not None: return result
     row = find_row(viewer.layout())
     controls = [row.itemAt(i).widget() for i in range(row.count()) if row.itemAt(i).widget()]
-    assert len(controls) == 5 and controls[0] is w.play_button
+    assert len(controls) == 5 and controls[1] is w.play_button
     assert controls[3] is w.preview_button and controls[4] is w.final_frame_preview_button
     for button in controls:
         # IconButton paints the icon alone, retaining the translated text as its accessible name.
@@ -544,7 +544,7 @@ def test_narrow_main_viewer_preserves_all_five_playback_actions(window, app, loc
         assert viewer.rect().contains(button.geometry())
     assert all(not left.geometry().intersects(right.geometry()) for left, right in zip(controls, controls[1:]))
     w.seek_frame(5)
-    controls[1].click(); assert w.timeline.playhead == 4
+    controls[0].click(); assert w.timeline.playhead == 4
     controls[2].click(); assert w.timeline.playhead == 5
     assert w.final_frame_preview_action.isEnabled()
     set_locale('en')

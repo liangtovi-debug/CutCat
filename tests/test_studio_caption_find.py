@@ -250,7 +250,7 @@ def _pending_find_editor(page, monkeypatch, query='target'):
     page.refresh()
     page.select_caption('selected')
     page.seek_frame(0)
-    page.side_tabs.setCurrentIndex(1)
+    page.open_asset_panel(page.captions_panel)
     page.caption_find.setFocus()
     QApplication.processEvents()
     assert page.caption_find.hasFocus()

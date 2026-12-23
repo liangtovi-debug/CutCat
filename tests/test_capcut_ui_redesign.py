@@ -131,9 +131,10 @@ def test_audio_tools_gallery_and_quick_level_pills(window, app, tmp_path):
     assert w.audio_gain_pills[-6.0].isChecked()
     assert not w.audio_gain_pills[0.0].isChecked()
 
-    # Clicking SFX lib jumps directly to Sounds tab
+    # Clicking SFX lib opens Sounds on the Left Asset Hub without disrupting Right Audio Inspector
     _click_gallery_row(gallery, 7, app)
-    assert w.side_tabs.currentWidget() is w.sounds_panel
+    assert w.active_asset_panel() is w.sounds_panel
+    assert w.side_tabs.currentWidget() is w.audio_panel
 
     # Chinese localization
     w.set_ui_language('zh-CN', persist=False)
@@ -145,7 +146,7 @@ def test_captions_quick_tools_style_and_animation_galleries(window, app):
     w = window
     w.resize(1440, 930)
     w.show()
-    w.side_tabs.setCurrentIndex(1)
+    w.open_asset_panel(w.captions_panel)
     app.processEvents()
 
     assert w.caption_style_preset.isHidden()
@@ -277,3 +278,128 @@ def test_menus_and_narrow_320px_zero_horizontal_scroll(window, app, tmp_path):
                 app.processEvents()
             if hasattr(page, 'horizontalScrollBar'):
                 assert page.horizontalScrollBar().maximum() == 0, f'Side tab {tab_idx} overflowed at 320px'
+
+
+def test_ui_polish_inspector_monitor_status_and_menus(window, app, tmp_path):
+    w = window
+    w.resize(1440, 930)
+    w.show()
+    populate(w, tmp_path)
+    w.set_workspace_mode('professional', persist=False)
+    w.set_ui_language('zh-CN', persist=False)
+    app.processEvents()
+
+    # 1. Clip quick tools only show on the Edit subtab, giving Color/Mask full vertical room.
+    w.inspector_tabs.setCurrentIndex(0)
+    app.processEvents()
+    assert not w.clip_quick_tools.isHidden()
+    w.inspector_tabs.setCurrentIndex(1)
+    app.processEvents()
+    assert w.clip_quick_tools.isHidden()
+    w.inspector_tabs.setCurrentIndex(2)
+    app.processEvents()
+    assert w.clip_quick_tools.isHidden()
+    w.inspector_tabs.setCurrentIndex(0)
+    app.processEvents()
+    assert not w.clip_quick_tools.isHidden()
+
+    # 2. Color LUT & Camera Library drawer starts collapsed and expands on toggle.
+    w.inspector_tabs.setCurrentIndex(1)
+    app.processEvents()
+    assert not w.color_lut_drawer_toggle.isChecked()
+    assert w.color_lut_drawer.isHidden()
+    w.color_lut_drawer_toggle.setChecked(True)
+    app.processEvents()
+    assert not w.color_lut_drawer.isHidden()
+    w.color_lut_drawer_toggle.setChecked(False)
+    app.processEvents()
+    assert w.color_lut_drawer.isHidden()
+
+    # 3. Monitor bar provides a 1-click scopes toggle (collapsed by default in Standard cinema mode) and live quality menu.
+    assert w.scopes_toggle_button.isVisible()
+    assert not w.scopes_toggle_button.isChecked()
+    assert not w.scopes.isVisible()
+    w.scopes_toggle_button.click()
+    app.processEvents()
+    assert w.scopes.isVisible()
+    w.scopes_toggle_button.click()
+    app.processEvents()
+    assert not w.scopes.isVisible()
+    assert w.live_quality_button.menu() is not None
+    assert w.live_quality_button.menu().objectName() == 'livePreviewQuality'
+
+    # 4. Status bar hides progress bar & cancel button when idle; timeline command chip avoids Ctrl+K clash.
+    assert w.progress_bar.isHidden()
+    assert w.cancel_button.isHidden()
+    assert 'Ctrl+K' not in w.palette_button.text()
+    assert w.palette_button.text() == '命令'
+
+    # 5. Effects secondary button uses outlined secondaryAccent instead of competing solid primary CTA.
+    assert w.effect_add_button.objectName() == 'primary'
+    assert w.effect_add_track_button.objectName() == 'secondaryAccent'
+
+    # 6. Menu cleanup: Edit groups linked A/V submenu, Audio has smart audio actions, Help removes duplicate palette.
+    bar_menus = {a.text(): a.menu() for a in w.menuBar().actions() if a.menu() is not None}
+    edit_submenus = [a.text() for a in bar_menus['编辑'].actions() if a.menu() is not None]
+    assert '音画联动与分离' in edit_submenus
+    audio_labels = [a.text() for a in bar_menus['音频'].actions() if not a.isSeparator()]
+    assert any('静音' in lbl for lbl in audio_labels)
+    assert any('LUFS' in lbl for lbl in audio_labels)
+    assert any('闪避' in lbl for lbl in audio_labels)
+    help_actions = list(bar_menus['帮助'].actions())
+    assert w.shortcuts.actions['app.command_palette'] not in help_actions
+
+    # 7. Studio 2.2 Left 48px Vertical Asset Rail is strictly decoupled from Right 5-Tab Flat Property Inspector.
+    assert w.studio_icon_rail.isVisible()
+    assert set(w.studio_rail_buttons) == {'media', 'sounds', 'captions', 'stickers', 'effects', 'ai'}
+    assert [w.side_tabs.tabText(i) for i in range(w.side_tabs.count())] == ['画面', '调色', '美颜', '音频', '蒙版']
+    assert w.studio_rail_buttons['media'].text() == '媒体'
+    assert w.studio_rail_buttons['sounds'].text() == '音效'
+    # Open Effects on Left while Right stays on Color!
+    w.side_tabs.setCurrentWidget(w.color_panel)
+    w.studio_rail_buttons['effects'].click()
+    app.processEvents()
+    assert w.active_asset_panel() is w.clip_effects_panel
+    assert w.studio_rail_buttons['effects'].isChecked()
+    assert w.side_tabs.currentWidget() is w.color_panel
+    assert w.inspector_tabs.currentIndex() == 1
+    # Open Sounds on Left while Right switches independently to Audio!
+    w.studio_rail_buttons['sounds'].click()
+    w.side_tabs.setCurrentWidget(w.audio_panel)
+    app.processEvents()
+    assert w.active_asset_panel() is w.sounds_panel
+    assert w.side_tabs.currentWidget() is w.audio_panel
+    w.set_ui_language('en', persist=False)
+    app.processEvents()
+    assert w.studio_rail_buttons['media'].text() == 'Media'
+    assert w.studio_rail_buttons['sounds'].text() == 'SFX'
+    assert [w.side_tabs.tabText(i) for i in range(w.side_tabs.count())] == ['Picture', 'Grade', 'Beauty', 'Audio', 'Mask']
+
+    # 8. Studio 2.1 Portrait 9:16 3-column layout & Dual-Screen 4-Up Pro Scopes window.
+    w.apply_layout_mode('portrait', persist=False, auto_canvas=False)
+    app.processEvents()
+    assert w._portrait_outer_split is not None
+    assert w._portrait_outer_split.count() == 3
+    assert w._portrait_outer_split.widget(1) is w.viewer_card
+    assert w._portrait_outer_split.widget(2) is w.side_tabs
+    assert w.video._portrait_safe_zone is True
+    w.apply_layout_mode('dual_screen', persist=False)
+    app.processEvents()
+    assert w.secondary_monitor is not None and w.secondary_monitor.isVisible()
+    assert w.secondary_monitor.quad_scopes.isVisible()
+    w.apply_layout_mode('standard', persist=False)
+    app.processEvents()
+    assert w.video._portrait_safe_zone is False
+    assert w.secondary_monitor is None
+
+    # 9. Studio 2.0 Project Spec Dialog visual pill selectors stay synced with combos.
+    from lumen.ui_project_manager import ProjectSpecDialog
+    dlg = ProjectSpecDialog('Studio2Test', auto_match=False)
+    try:
+        dlg.aspect_pills['9:16'].click()
+        dlg.resolution_pills['4k'].click()
+        dlg.fps_pills[(60, 1)].click()
+        name, width, height, fn, fd, is_auto = dlg.values()
+        assert (name, width, height, fn, fd, is_auto) == ('Studio2Test', 2160, 3840, 60, 1, False)
+    finally:
+        dlg.close()

@@ -210,14 +210,15 @@ def test_ui_wink_v3_hold_compare_face_boxes_and_agent_controls(app, tmp_path):
         assert clicked == [0]
 
         # Switching away from Beauty tab clears monitor face boxes automatically!
-        w.side_tabs.setCurrentWidget(w.ai_panel)
+        w.side_tabs.setCurrentWidget(w.inspector)
         app.processEvents()
         assert w.video._beauty_face_boxes == ()
-        # Freefall Plan A controls visible & narrow-320px safe
+        # Freefall Plan A controls visible & narrow-320px safe on Left Asset Hub
+        w.open_asset_panel(w.ai_panel)
+        w.left_asset_stack.setFixedWidth(320)
+        app.processEvents()
         assert w.agent_vision_toggle.isChecked()
         assert w.agent_voice_button.isVisible()
-        w.side_tabs.setFixedWidth(320)
-        app.processEvents()
         assert w.ai_panel.horizontalScrollBar().maximum() == 0
     finally:
         w.dirty = False

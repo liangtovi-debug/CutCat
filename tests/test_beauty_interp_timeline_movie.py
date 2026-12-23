@@ -66,21 +66,24 @@ def _make_window(tmp_path: Path, project: Project | None = None, lang: str = 'zh
 def test_side_tabs_order_picture_rename_and_beauty_both_modes(app, tmp_path):
     w = _make_window(tmp_path, lang='zh-CN')
     try:
+        # Studio 2.2: Right Inspector holds 5 flat direct property tabs (Picture / Grade / Beauty / Audio / Mask),
+        # while Asset Libraries (Media / SFX / Captions / Stickers / Effects / AI) live on the Left Rail.
         zh_labels = [w.side_tabs.tabText(i) for i in range(w.side_tabs.count())]
-        assert zh_labels == ['画面', '字幕', '音频', '美颜', '特效', '贴纸', '音效库', '本地 AI']
+        assert zh_labels == ['画面', '调色', '美颜', '音频', '蒙版']
+        assert [w.studio_rail_buttons[k].text() for k in ('media', 'sounds', 'captions', 'stickers', 'effects', 'ai')] == [
+            '媒体', '音效', '字幕', '贴纸', '特效', 'AI'
+        ]
 
         beauty_idx = w.side_tabs.indexOf(w.beauty_panel)
         audio_idx = w.side_tabs.indexOf(w.audio_panel)
-        effects_idx = w.side_tabs.indexOf(w.clip_effects_panel)
-        assert beauty_idx == audio_idx + 1
-        assert effects_idx == beauty_idx + 1
+        assert audio_idx == beauty_idx + 1
 
-        # Both Beauty and Effects must remain visible in BOTH Simple and Professional modes
+        # Both Beauty (Right Inspector) and Effects (Left Asset Rail) remain visible in Simple & Professional modes
         for mode in ('simple', 'professional'):
             w.set_workspace_mode(mode, persist=False)
             app.processEvents()
             assert w.side_tabs.isTabVisible(beauty_idx)
-            assert w.side_tabs.isTabVisible(effects_idx)
+            assert w.studio_rail_buttons['effects'].isVisible()
 
         # Effects no longer includes face_fx (moved to Beauty tab)
         assert 'face_fx' not in w.effect_cat_buttons
@@ -89,11 +92,14 @@ def test_side_tabs_order_picture_rename_and_beauty_both_modes(app, tmp_path):
         for moved in ('portrait_soften', 'face_brighten', 'face_clarity'):
             assert moved not in effect_kinds
 
-        # English locale tab labels
+        # English locale tab & rail labels
         w.set_ui_language('en', persist=False)
         app.processEvents()
         en_labels = [w.side_tabs.tabText(i) for i in range(w.side_tabs.count())]
-        assert en_labels == ['Picture', 'Captions', 'Audio', 'Beauty', 'Effects', 'Stickers', 'Sounds', 'Local AI']
+        assert en_labels == ['Picture', 'Grade', 'Beauty', 'Audio', 'Mask']
+        assert [w.studio_rail_buttons[k].text() for k in ('media', 'sounds', 'captions', 'stickers', 'effects', 'ai')] == [
+            'Media', 'SFX', 'Captions', 'Stickers', 'Effects', 'AI'
+        ]
     finally:
         w.dirty = False
         w.close()

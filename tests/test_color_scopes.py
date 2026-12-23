@@ -464,6 +464,8 @@ def test_mainwindow_allocates_and_paints_actual_scope_traces(app, tmp_path, size
     window.loaded_preview_mode = window.preview_mode
     window.update_playback_controls()
     window.scope_counter = 0
+    window.scopes_toggle_button.setChecked(True)
+    window._toggle_scopes_panel()
     window.scopes.set_image(image)
     window.scopes.set_stale(False)
     window.scopes.set_mode(mode)

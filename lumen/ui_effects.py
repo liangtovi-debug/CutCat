@@ -298,14 +298,33 @@ class EffectsPanelMixin:
         return self.sticker_choice.itemText(index) if index >= 0 else Path(path).stem
 
     def _build_clip_effects(self):
-        scroll = QScrollArea(); scroll.setWidgetResizable(True)
-        panel = QWidget(); layout = QVBoxLayout(panel); scroll.setWidget(panel)
-        layout.setSpacing(6)
-        self.effects_clip_label = QLabel(tr('Select a picture clip on the timeline.'))
-        self.effects_clip_label.setWordWrap(True); layout.addWidget(self.effects_clip_label)
-        self.effects_clip_label.setToolTip(tr('Effects run top to bottom after clip color correction, before picture compositing. Reorder to change the result.'))
+        class _EffectsPanelWrapper(QWidget):
+            def __init__(self, scroll_area):
+                super().__init__()
+                self._scroll = scroll_area
+            def verticalScrollBar(self): return self._scroll.verticalScrollBar()
+            def horizontalScrollBar(self): return self._scroll.horizontalScrollBar()
+            def viewport(self): return self._scroll.viewport()
+            def ensureWidgetVisible(self, *args, **kwargs): return self._scroll.ensureWidgetVisible(*args, **kwargs)
 
-        # CapCut-style 2-row effect taxonomy (always browsable, even before clip selection)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); self.clip_effects_scroll = scroll
+        wrapper = _EffectsPanelWrapper(scroll); wrapper.setObjectName('clipEffectsPanel')
+        outer = QVBoxLayout(wrapper); outer.setContentsMargins(7, 6, 7, 6); outer.setSpacing(6)
+
+        # Studio 2.2 Screen A header: Effects Library title + live search bar (pinned above scroll!)
+        fx_top = QHBoxLayout(); fx_top.setContentsMargins(0, 0, 0, 0); fx_top.setSpacing(6)
+        fx_heading = QLabel(tr('Effects Library')); fx_heading.setProperty('sectionHeading', True)
+        self.effect_search = QLineEdit()
+        self.effect_search.setPlaceholderText(tr('Search effects, transitions or AE plugins…'))
+        self.effect_search.setClearButtonEnabled(True)
+        self.effect_search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.effect_search.setAccessibleName(tr('Search effects, transitions or AE plugins…'))
+        self.effect_search.textChanged.connect(self._populate_effect_gallery)
+        fx_top.addWidget(fx_heading)
+        fx_top.addWidget(self.effect_search, 1)
+        outer.addLayout(fx_top)
+
+        # Studio 2.2 Screen A single-row sleek pill category bar (pinned above scroll!)
         self._effect_category = 'all'
         self._effect_cat_specs = (
             ('all', 'All', None),
@@ -319,31 +338,37 @@ class EffectsPanelMixin:
                 'chroma_key_green', 'chroma_key_blue', 'chroma_key:#00b140',
                 'portrait_glow', 'portrait_silhouette', 'portrait_cutout',
             }),
-            ('transitions', 'Transition effects', set()),
+            ('transitions', 'Transitions', set()),
             ('ae_plugins', 'AE Plugins', set()),
         )
-        cat_container = QWidget()
-        cat_vbox = QVBoxLayout(cat_container)
-        cat_vbox.setContentsMargins(0, 0, 0, 0)
-        cat_vbox.setSpacing(3)
+        cat_row = QHBoxLayout()
+        cat_row.setContentsMargins(0, 0, 0, 0)
+        cat_row.setSpacing(3)
         self.effect_cat_buttons = {}
-        for row_specs in (self._effect_cat_specs[:3], self._effect_cat_specs[3:]):
-            row_layout = QHBoxLayout()
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(3)
-            for key, label, _kinds in row_specs:
-                pill = QPushButton(tr(label))
-                pill.setObjectName('soundCatChip')
-                pill.setCheckable(True)
-                pill.setChecked(key == 'all')
-                pill.setMinimumWidth(0)
-                pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-                pill.setCursor(Qt.CursorShape.PointingHandCursor)
-                pill.clicked.connect(lambda _=False, k=key: self._select_effect_category(k))
-                row_layout.addWidget(pill, 1)
-                self.effect_cat_buttons[key] = pill
-            cat_vbox.addLayout(row_layout)
-        layout.addWidget(cat_container)
+        for key, label, _kinds in self._effect_cat_specs:
+            pill = QPushButton(tr(label))
+            pill.setObjectName('soundCatChip')
+            pill.setCheckable(True)
+            pill.setChecked(key == 'all')
+            pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.clicked.connect(lambda _=False, k=key: self._select_effect_category(k))
+            cat_row.addWidget(pill, 1)
+            self.effect_cat_buttons[key] = pill
+        outer.addLayout(cat_row)
+
+        outer.addWidget(scroll, 1)
+        panel = QWidget(); layout = QVBoxLayout(panel); scroll.setWidget(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.effects_clip_label = QLabel(tr('Select a picture clip on the timeline.'))
+        self.effects_clip_label.setStyleSheet('color: #7D849B; font-size: 8pt;')
+        self.effects_clip_label.setWordWrap(True)
+        self.effects_clip_label.setToolTip(tr('Effects run top to bottom after clip color correction, before picture compositing. Reorder to change the result.'))
+        self.effects_clip_label.hide()
+        layout.addWidget(self.effects_clip_label)
 
         # Inline CapCut Transitions view (visible when 'Transitions' category is active)
         self.effects_transitions_panel = QWidget()
@@ -404,13 +429,6 @@ class EffectsPanelMixin:
         self.ae_plugins_panel.hide()
         layout.addWidget(self.ae_plugins_panel)
 
-        # Always-available button to place any effect onto a dedicated FX adjustment track
-        self.effect_add_track_button = self._button(tr('Add to FX track (stretchable)'), self.add_effect_to_fx_track, True)
-        self.effect_add_track_button.setMinimumWidth(0)
-        self.effect_add_track_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.effect_add_track_button.setToolTip(tr('Add the selected effect to a dedicated FX track above video tracks. Drag its edges freely to adjust duration over all lower clips.'))
-        layout.addWidget(self.effect_add_track_button)
-
         # Selected FX track clip editor (shown when an FX track adjustment clip is selected on Timeline)
         self.fx_track_editor = QGroupBox(tr('Selected FX track clip'))
         fxe_v = QVBoxLayout(self.fx_track_editor); fxe_v.setSpacing(5)
@@ -433,6 +451,7 @@ class EffectsPanelMixin:
         fxe_v.addWidget(self.fx_clip_amount_slider)
         self.fx_mix_button = self._button(tr('◆ FX mix at playhead…'), self.edit_fx_mix)
         self.fx_mix_button.setMinimumWidth(0)
+        self.fx_mix_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         fxe_v.addWidget(self.fx_mix_button)
         fx_btns = QHBoxLayout(); fx_btns.setContentsMargins(0, 0, 0, 0); fx_btns.setSpacing(4)
         self.fx_clip_split_btn = self._button(tr('Split at playhead'), self.split_selected_effect_clip)
@@ -475,7 +494,7 @@ class EffectsPanelMixin:
         self.effect_kind.addItem(tr('Negative · invert color'), 'negative')
         self.effect_kind.hide()
         controls.addWidget(self.effect_kind)
-        self.effect_gallery = AssetGallery('effectGallery', min_cell_w=90, outer_scroll=scroll)
+        self.effect_gallery = AssetGallery('effectGallery', min_cell_w=80, max_cols=3, outer_scroll=scroll)
         self.effect_gallery.setAccessibleName(tr('Effect library'))
         self.effect_gallery.addRequested.connect(self.add_clip_effect)
         self._populate_effect_gallery()
@@ -484,10 +503,21 @@ class EffectsPanelMixin:
         self.effect_kind.currentIndexChanged.connect(self._on_effect_kind_synced)
         locale_events.changed.connect(self._populate_effect_gallery)
         controls.addWidget(self.effect_gallery)
-        self.effect_add_button = self._button(tr('Add effect to selected clip'), self.add_clip_effect, True)
+
+        # Studio 2.2 Screen A pinned bottom dual action bar (always visible right below gallery!)
+        self.effect_cta_bar = QWidget()
+        fx_cta_row = QHBoxLayout(self.effect_cta_bar); fx_cta_row.setContentsMargins(0, 2, 0, 0); fx_cta_row.setSpacing(6)
+        self.effect_add_track_button = self._button(tr('Add to FX track'), self.add_effect_to_fx_track, False)
+        self.effect_add_track_button.setObjectName('secondaryAccent')
+        self.effect_add_track_button.setMinimumWidth(0)
+        self.effect_add_track_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.effect_add_track_button.setToolTip(tr('Add the selected effect to a dedicated FX track above video tracks. Drag its edges freely to adjust duration over all lower clips.'))
+        self.effect_add_button = self._button(tr('Apply to clip'), self.add_clip_effect, True)
         self.effect_add_button.setMinimumWidth(0)
         self.effect_add_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        controls.addWidget(self.effect_add_button)
+        fx_cta_row.addWidget(self.effect_add_track_button, 1)
+        fx_cta_row.addWidget(self.effect_add_button, 1)
+        outer.addWidget(self.effect_cta_bar)
         self.effect_list = AssetGallery('appliedEffects', compact=True, collapse_empty=True)
         self.effect_list.setAccessibleName(tr('Applied effects'))
         self.effect_list.currentItemChanged.connect(self.load_clip_effect)
@@ -550,26 +580,40 @@ class EffectsPanelMixin:
         self.effect_studio_note.setWordWrap(True)
         self.effect_studio_note.hide()
         self.effect_matte_button = self._button(tr('Inspect alpha matte'), self.inspect_chroma_matte)
+        self.effect_matte_button.setMinimumWidth(0)
+        self.effect_matte_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.effect_matte_button.setToolTip(tr('Render the current frame straight-alpha matte (white = keep, black = transparent)'))
         self.effect_matte_button.hide()
         form.addRow(self.effect_matte_button)
         self.cutout_refine_button = self._button(tr('Refine cutout…'), self._refine_cutout)
+        self.cutout_refine_button.setMinimumWidth(0)
+        self.cutout_refine_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.cutout_refine_button.hide()
         form.addRow(self.cutout_refine_button)
         form.addRow(self.effect_enabled)
         self.effect_apply_button = self._button(tr('Apply effect settings'), self.apply_clip_effect)
+        self.effect_apply_button.setMinimumWidth(0)
+        self.effect_apply_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         form.addRow(self.effect_apply_button)
         row = QHBoxLayout()
         self.effect_up_button = self._button(tr('Move up'), lambda: self.move_clip_effect(-1))
         self.effect_down_button = self._button(tr('Move down'), lambda: self.move_clip_effect(1))
+        for b in (self.effect_up_button, self.effect_down_button):
+            b.setMinimumWidth(0)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         row.addWidget(self.effect_up_button); row.addWidget(self.effect_down_button); form.addRow(row)
-        form.addRow(self._button(tr('Delete effect'), self.delete_clip_effect))
+        del_fx_btn = self._button(tr('Delete effect'), self.delete_clip_effect)
+        del_fx_btn.setMinimumWidth(0)
+        del_fx_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        form.addRow(del_fx_btn)
         controls.addWidget(self.effect_editor)
         self.effects_transition_button = self._button(tr('Video transitions…'), self.add_video_transition_dialog)
+        self.effects_transition_button.setMinimumWidth(0)
+        self.effects_transition_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.effects_transition_button.setIcon(QIcon(str(Path(__file__).parent / 'assets/ui/icon-transition.svg')))
         self.effects_transition_button.setToolTip(tr('Select two adjacent video clips on the same track to add or edit a transition.'))
-        layout.addWidget(self.effects_transition_button)
-        layout.addStretch(); return scroll
+        self.effects_transitions_panel.layout().addWidget(self.effects_transition_button)
+        layout.addStretch(); return wrapper
 
     def selected_overlay(self):
         return next((o for o in self.project.overlays if o.id == self.overlay_selection), None)
@@ -650,6 +694,8 @@ class EffectsPanelMixin:
             self.ae_plugins_panel.setVisible(is_ae)
         if hasattr(self, 'effects_controls'):
             self.effects_controls.setVisible(not is_tr and not is_ae)
+        if hasattr(self, 'effect_cta_bar'):
+            self.effect_cta_bar.setVisible(not is_tr and not is_ae)
         if is_tr:
             self._populate_inline_transition_gallery()
         elif is_ae:
@@ -923,6 +969,7 @@ class EffectsPanelMixin:
                 allowed = kinds
                 break
         cur_kind = self.effect_kind.currentData() or ''
+        query = (self.effect_search.text().strip().casefold() if hasattr(self, 'effect_search') else '')
         self.effect_gallery.blockSignals(True)
         self.effect_gallery.clear()
         matched_row = -1
@@ -932,6 +979,8 @@ class EffectsPanelMixin:
             if allowed is not None and kind not in allowed:
                 continue
             short = self._card_label(kind)
+            if query and query not in str(short).casefold() and query not in str(full).casefold() and query not in kind.casefold():
+                continue
             item = QListWidgetItem(effect_card_icon(kind), short)
             item.setData(Qt.ItemDataRole.UserRole, kind)
             item.setToolTip(f'{full}\n{tr("Double-click to add to selected clip")}')
@@ -1143,7 +1192,7 @@ class EffectsPanelMixin:
 
     def select_overlay(self, overlay_id):
         self.overlay_selection = overlay_id
-        self.side_tabs.setCurrentWidget(self.stickers_panel)
+        self.open_asset_panel(self.stickers_panel)
         for index in range(self.overlay_list.count()):
             item = self.overlay_list.item(index)
             if item.data(Qt.ItemDataRole.UserRole) == overlay_id:
@@ -1415,7 +1464,7 @@ class EffectsPanelMixin:
         if (len(self.selected_clip_ids) > 1 and self.selected_parameter_clip() is None) or clip is None or not any(e.id == effect_id for e in clip.effects):
             return
         self.effect_selection = effect_id
-        self.side_tabs.setCurrentWidget(self.clip_effects_panel)
+        self.open_asset_panel(self.clip_effects_panel)
         for index in range(self.effect_list.count()):
             item = self.effect_list.item(index)
             if item.data(Qt.ItemDataRole.UserRole) == effect_id:
@@ -1609,7 +1658,7 @@ class EffectsPanelMixin:
         self.timeline.selection = ''
         self.timeline.caption_selection = ''
         self.timeline.overlay_selection = ''
-        self.side_tabs.setCurrentWidget(self.clip_effects_panel)
+        self.open_asset_panel(self.clip_effects_panel)
         self.refresh_fx_track_clip_editor()
         self.refresh_split_control()
         if hasattr(self, 'delete_clips_button'):

@@ -33,7 +33,7 @@ def test_layout_controls_are_visible_bounded_and_localized(window, app, locale, 
     window.set_ui_language(locale, persist=False)
     window.set_workspace_mode(mode, persist=False)
     window.show()
-    window.side_tabs.setCurrentIndex(1)
+    window.open_asset_panel(window.captions_panel)
     app.processEvents()
     form = appearance_form(window)
     assert form.labelForField(window.caption_safe_margin).text() == margin_label
@@ -70,8 +70,8 @@ def test_staged_layout_survives_locale_mode_navigation_and_applies_one_undo(wind
         w.set_ui_language(locale, persist=False)
         for workspace in ('simple', 'professional', mode):
             w.set_workspace_mode(workspace, persist=False)
-            w.side_tabs.setCurrentIndex(0)
-            w.side_tabs.setCurrentIndex(1)
+            w.open_asset_panel('media')
+            w.open_asset_panel(w.captions_panel)
             app.processEvents()
             assert w.caption_safe_margin.value() == 12
             assert w.caption_max_lines.value() == 4

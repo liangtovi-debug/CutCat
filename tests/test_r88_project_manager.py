@@ -46,14 +46,14 @@ def test_home_icon_positioned_right_of_workspace_switch_and_fits_1000px(qapp, tm
             assert ws_switch is not None
             idx_ws = widgets.index(ws_switch)
             idx_home = widgets.index(win.home_project_button)
-            idx_lang = widgets.index(win.language_choice)
-            assert idx_home == idx_ws + 1 and idx_home < idx_lang
+            idx_ai = widgets.index(win.sentence_movie_button)
+            assert idx_home == idx_ws + 1 and idx_home < idx_ai
 
-            # Real painted geometry: Home button sits strictly right of Simple/Pro switch and left of language combo.
+            # Real painted geometry: Home button sits strictly right of Simple/Pro switch and left of AI Cut.
             assert win.home_project_button.isVisible()
             assert not win.home_project_button.icon().isNull()
             assert win.home_project_button.x() >= ws_switch.x() + ws_switch.width()
-            assert win.home_project_button.x() + win.home_project_button.width() <= win.language_choice.x() + 2
+            assert win.home_project_button.x() + win.home_project_button.width() <= win.sentence_movie_button.x() + 2
 
             # At 1000px narrow width, Home button & Export button remain completely inside window bounds.
             win.resize(1000, 720)

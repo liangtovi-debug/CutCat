@@ -318,8 +318,8 @@ def test_simple_can_jump_to_restoration_without_resetting_its_draft(window, app,
     assert button.text() == ('Quality restoration' if locale == 'en' else '画质修复')
 
     def hittable():
-        p = button.mapTo(w.inspector.viewport(), button.rect().center())
-        return (button.isVisible() and w.inspector.viewport().rect().contains(p)
+        p = button.mapTo(w.color_panel.viewport(), button.rect().center())
+        return (button.isVisible() and w.color_panel.viewport().rect().contains(p)
                 and w.childAt(button.mapTo(w, button.rect().center())) is button)
 
     for _ in range(40):
@@ -340,6 +340,7 @@ def test_simple_can_jump_to_restoration_without_resetting_its_draft(window, app,
     assert w.project == before and w.revision == revision and not w.editor.can_undo
     assert not w.jobs
 
+    w.inspector_tabs.setCurrentIndex(1)
     w.set_workspace_mode('professional', persist=False)
     assert not button.isVisible()
     w.set_workspace_mode('simple', persist=False)

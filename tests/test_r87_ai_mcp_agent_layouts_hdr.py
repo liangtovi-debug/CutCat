@@ -308,7 +308,7 @@ def test_layouts_portrait_dual_screen_unnumbered_headings_and_topbar_alignment(q
 
             win.apply_layout_mode('color_studio')
             QApplication.processEvents()
-            assert win.side_tabs.currentWidget() is win.inspector
+            assert win.side_tabs.currentWidget() is win.color_panel
 
             win.apply_layout_mode('dual_screen')
             QApplication.processEvents()
@@ -329,17 +329,17 @@ def test_layouts_portrait_dual_screen_unnumbered_headings_and_topbar_alignment(q
             assert win.secondary_monitor is None
             assert win.viewer_card.isVisible()
 
-            # 4. Narrow 320px Local AI panel must have 0px horizontal overflow!
-            win.side_tabs.setCurrentWidget(win.ai_panel)
-            win.side_tabs.setFixedWidth(320)
+            # 4. Narrow 320px Local AI panel inside Left Asset Hub must have 0px horizontal overflow!
+            win.open_asset_panel(win.ai_panel)
+            win.left_asset_stack.setFixedWidth(320)
             QApplication.processEvents()
             ai_scroll = win.ai_panel if isinstance(win.ai_panel, QScrollArea) else win.ai_panel.findChild(QScrollArea)
             assert ai_scroll is not None
             assert ai_scroll.horizontalScrollBar().maximum() == 0, (
                 f'Horizontal overflow in Local AI ({locale}): {ai_scroll.horizontalScrollBar().maximum()}px'
             )
-            win.side_tabs.setMaximumWidth(16777215)
-            win.side_tabs.setMinimumWidth(0)
+            win.left_asset_stack.setMaximumWidth(16777215)
+            win.left_asset_stack.setMinimumWidth(142)
         finally:
             _close_win(win)
 

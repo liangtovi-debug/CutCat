@@ -47,7 +47,7 @@ def test_sticker_async_import_real_asset_at_playhead_and_one_undo(window, app, t
     assert overlay.asset_path==str(path) and overlay.keyframes[0].frame==0
     assert w.revision==revision+1 and w.active_selection_type=='overlay'
     assert w.timeline.overlay_selection==overlay.id and w.timeline.selection==''
-    assert w.side_tabs.currentWidget() is w.stickers_panel
+    assert w.active_asset_panel() is w.stickers_panel
     w.undo(); assert not w.project.overlays and len(w.project.clips)==1
     w.redo(); assert w.project.overlays[0]==overlay
     assert path.exists() and w.import_sticker_button.isEnabled() and not w.test_warnings
@@ -204,7 +204,7 @@ def test_delete_keyframe_focus_never_deletes_sticker_or_clip(window, app, tmp_pa
 def test_clip_effect_add_settings_bypass_reorder_and_delete(window, tmp_path):
     w=window; populate(w,tmp_path); blur=add_effect(w); vignette=add_effect(w,'vignette')
     assert [e.kind for e in w.effect_clip().effects]==['blur','vignette']
-    assert w.selected_effect().id==vignette.id and w.side_tabs.currentWidget() is w.clip_effects_panel
+    assert w.selected_effect().id==vignette.id and w.active_asset_panel() is w.clip_effects_panel
     before=w.project.to_dict(); revision=w.revision
     w.effect_amount.setValue(.65); w.effect_enabled.setChecked(False)
     assert w.project.to_dict()==before

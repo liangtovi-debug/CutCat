@@ -234,7 +234,7 @@ def test_software_viewer_paints_decoded_frame(app):
     app.processEvents()
     rendered = viewer.grab().toImage()
     assert rendered.pixelColor(160, 120) == QColor('#12ab34')
-    assert rendered.pixelColor(160, 5) == QColor('#0f0f18')
+    assert rendered.pixelColor(160, 5) == QColor('#07080B')
     viewer.close()
 
 
@@ -397,7 +397,7 @@ def test_caption_timeline_row_selection(window, app, tmp_path):
     w = window; populate(w, tmp_path)
     caption = w.editor.add_caption(5, 30, 'Timeline cue'); w.changed(); w.show(); app.processEvents()
     QTest.mouseClick(w.timeline, Qt.MouseButton.LeftButton, pos=w.timeline.caption_rect(caption).center().toPoint())
-    assert w.selected_caption().id == caption.id and w.side_tabs.currentIndex() == 1
+    assert w.selected_caption().id == caption.id and w.active_asset_panel() is w.captions_panel
     assert w.timeline.caption_selection == caption.id
 
 

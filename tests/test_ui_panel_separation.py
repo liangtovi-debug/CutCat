@@ -30,15 +30,15 @@ def test_independent_top_level_panels_and_workspace_visibility(
     w.set_ui_language(language, persist=False)
     w.set_workspace_mode(mode, persist=False)
     w.show(); app.processEvents()
-    effects_index = w.side_tabs.indexOf(w.clip_effects_panel)
-    stickers_index = w.side_tabs.indexOf(w.stickers_panel)
+    effects_index = w.left_asset_stack.indexOf(w.clip_effects_panel)
+    stickers_index = w.left_asset_stack.indexOf(w.stickers_panel)
     assert effects_index >= 0 and stickers_index >= 0
     assert effects_index != stickers_index
-    assert w.side_tabs.tabText(effects_index) == labels[0]
-    assert w.side_tabs.tabText(stickers_index) == labels[1]
-    # Both panels are core workflows in both modes (also see test_workspace_ui).
-    assert w.side_tabs.isTabVisible(effects_index)
-    assert w.side_tabs.isTabVisible(stickers_index)
+    assert w.studio_rail_buttons['effects'].text() == labels[0]
+    assert w.studio_rail_buttons['stickers'].text() == labels[1]
+    # Both panels are core Left Asset Hub workflows in both modes (also see test_workspace_ui).
+    assert w.studio_rail_buttons['effects'].isVisible()
+    assert w.studio_rail_buttons['stickers'].isVisible()
     assert w.clip_effects_panel.objectName() == 'clipEffectsPanel'
     assert w.stickers_panel.objectName() == 'stickersPanel'
     assert not hasattr(w, 'effects_tabs')
@@ -66,11 +66,11 @@ def test_selecting_each_kind_routes_to_its_panel_without_merging_lists(window, t
     project = w.project.to_dict()
     revision = w.revision
     w.select_clip_effect(blur.id)
-    assert w.side_tabs.currentWidget() is w.clip_effects_panel
+    assert w.active_asset_panel() is w.clip_effects_panel
     assert w.selected_overlay().id == second.id
     assert w.active_selection_type == 'effect'
     w.select_overlay(first.id)
-    assert w.side_tabs.currentWidget() is w.stickers_panel
+    assert w.active_asset_panel() is w.stickers_panel
     assert w.selected_effect().id == blur.id
     assert w.selected_clip() is None and w.selected_clip_ids == ()
     assert w.active_selection_type == 'overlay'
@@ -98,14 +98,14 @@ def test_panel_navigation_locale_and_workspace_retain_both_staged_editors(
     snapshot = state(w)
     for language in ('zh-CN', 'en', 'zh-CN', 'en'):
         w.set_ui_language(language, persist=False)
-        w.side_tabs.setCurrentWidget(w.stickers_panel)
-        w.side_tabs.setCurrentWidget(w.clip_effects_panel)
+        w.open_asset_panel(w.stickers_panel)
+        w.open_asset_panel(w.clip_effects_panel)
         w.set_workspace_mode('simple', persist=False)
-        assert w.side_tabs.currentWidget() is w.clip_effects_panel
+        assert w.active_asset_panel() is w.clip_effects_panel
         w.set_ui_language('en' if language == 'zh-CN' else 'zh-CN', persist=False)
         w.set_workspace_mode('professional', persist=False)
         app.processEvents()
-        assert w.side_tabs.currentWidget() is w.clip_effects_panel
+        assert w.active_asset_panel() is w.clip_effects_panel
         assert (w.stickers_panel, w.clip_effects_panel, w.overlay_list, w.effect_list) == widgets
         assert w.selected_overlay().id == overlay.id
         assert w.selected_effect().id == effect.id
@@ -124,12 +124,16 @@ def test_panel_navigation_locale_and_workspace_retain_both_staged_editors(
 @pytest.mark.parametrize('panel_name', ['clip_effects_panel', 'stickers_panel', 'ai_panel', 'inspector'])
 def test_visible_panels_keep_their_destination_across_modes(window, panel_name):
     panel = getattr(window, panel_name)
-    window.side_tabs.setCurrentWidget(panel)
+    is_left = window._is_left_asset_panel(panel)
+    if is_left:
+        window.open_asset_panel(panel)
+    else:
+        window.side_tabs.setCurrentWidget(panel)
     for _ in range(3):
         window.set_workspace_mode('simple', persist=False)
-        assert window.side_tabs.currentWidget() is panel
+        assert (window.active_asset_panel() if is_left else window.side_tabs.currentWidget()) is panel
         window.set_workspace_mode('professional', persist=False)
-        assert window.side_tabs.currentWidget() is panel
+        assert (window.active_asset_panel() if is_left else window.side_tabs.currentWidget()) is panel
 
 
 def test_retained_effect_selection_reopens_effects_not_stickers_in_simple(window, tmp_path):
@@ -139,8 +143,8 @@ def test_retained_effect_selection_reopens_effects_not_stickers_in_simple(window
     w.set_workspace_mode('simple', persist=False)
     before = w.project.to_dict()
     w.select_clip_effect(effect.id)
-    assert w.side_tabs.currentWidget() is w.clip_effects_panel
-    assert w.side_tabs.isTabVisible(w.side_tabs.indexOf(w.clip_effects_panel))
+    assert w.active_asset_panel() is w.clip_effects_panel
+    assert not w.studio_rail_buttons['effects'].isHidden()
     assert w.selected_effect().id == effect.id
     assert w.project.to_dict() == before
 

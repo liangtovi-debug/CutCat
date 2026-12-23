@@ -128,7 +128,7 @@ class QuickMovieMixin:
             req_text = editor.toPlainText().strip()
             dialog.accept()
             if hasattr(self, 'ai_panel'):
-                self.side_tabs.setCurrentWidget(self.ai_panel)
+                self.open_asset_panel(self.ai_panel)
             if req_text and hasattr(self, 'agent_prompt_input'):
                 self.agent_prompt_input.setText(req_text)
                 self.send_agent_chat_prompt(req_text)

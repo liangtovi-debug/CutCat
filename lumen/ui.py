@@ -86,6 +86,7 @@ from .ui_ripple_delete import open_ripple_delete, close_ripple_delete
 from .ui_asset_gallery import AssetGallery, ITEM_ENABLED
 from .ai_config_store import load_movie_engine, save_movie_engine
 from .ui_layouts import LAYOUT_MODES, WorkspaceLayoutsMixin
+from .ui_studio_widgets import AdaptiveStackedWidget, CollapsibleDrawer, ToggleSwitch
 from .ui_project_manager import ProjectManagerMixin
 from .ui_beauty import BeautyPanelMixin
 from .ui_mask_key import MaskKeyPanelMixin
@@ -433,13 +434,13 @@ class Timeline(QWidget):
         self.setAcceptDrops(True)
         self.track_lock_buttons = []
         for track in range(4):
-            button = IconButton('', 'icon-unlock.svg', icon_size=13, width=26, parent=self)
+            button = IconButton('', 'icon-unlock.svg', icon_size=12, width=22, parent=self)
             button.setObjectName(f'trackEditLock{track}')
             button.setProperty('compactTimelineControl', True)
             button.setCheckable(True)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            button.setGeometry(56, 34 + track * 53 + 20, 26, 22)
-            button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; background: #20202e; border: 1px solid #303044; border-radius: 4px; } QPushButton:hover { border-color: #7d5ee6; } QPushButton:checked { background: #3f3122; border: 1px solid #e6b86a; }')
+            button.setGeometry(58, 34 + track * 53 + 22, 22, 20)
+            button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; background: transparent; border: 1px solid transparent; border-radius: 5px; } QPushButton:hover { background: #1D212F; border-color: #363E56; } QPushButton:checked { background: #36281C; border: 1px solid #E6B86A; }')
             button.clicked.connect(lambda checked, track=track: self._toggle_track_lock(track, checked))
             self.track_lock_buttons.append(button)
         locale_events.changed.connect(self._retranslate_timeline)
@@ -451,12 +452,12 @@ class Timeline(QWidget):
         self.refresh_track_lock_buttons()
 
     def _make_track_lock_button(self, track):
-        button = IconButton('', 'icon-unlock.svg', icon_size=13, width=26, parent=self)
+        button = IconButton('', 'icon-unlock.svg', icon_size=12, width=22, parent=self)
         button.setObjectName(f'trackEditLock{track}')
         button.setProperty('compactTimelineControl', True)
         button.setCheckable(True)
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; background: #20202e; border: 1px solid #303044; border-radius: 4px; } QPushButton:hover { border-color: #7d5ee6; } QPushButton:checked { background: #3f3122; border: 1px solid #e6b86a; }')
+        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; background: transparent; border: 1px solid transparent; border-radius: 5px; } QPushButton:hover { background: #1D212F; border-color: #363E56; } QPushButton:checked { background: #36281C; border: 1px solid #E6B86A; }')
         button.clicked.connect(lambda checked, track=track: self._toggle_track_lock(track, checked))
         button.show()
         return button
@@ -470,13 +471,20 @@ class Timeline(QWidget):
             return tr('Music 1') if idx == 1 else (tr('Music 2') if idx == 2 else f'{tr("Music")} {idx}')
         return f'T{track}'
 
+    def _track_short_badge(self, track) -> str:
+        if track in self.project.video_tracks:
+            return f'V{self.project.video_tracks.index(track) + 1}'
+        if track in self.project.audio_tracks:
+            return f'A{self.project.audio_tracks.index(track) + 1}'
+        return f'T{track}'
+
     def _make_track_mute_button(self, track):
         button = QPushButton('M', self)
         button.setObjectName(f'trackMute{track}')
         button.setProperty('compactTimelineControl', True)
         button.setCheckable(True)
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; font-size: 9pt; font-weight: 700; color: #b5b2c9; background: #20202e; border: 1px solid #303044; border-radius: 4px; } QPushButton:hover { border-color: #7d5ee6; } QPushButton:checked { color: #ffd4d4; background: #4a232b; border: 1px solid #e06c75; }')
+        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; font-size: 8pt; font-weight: 700; color: #7C849C; background: transparent; border: 1px solid transparent; border-radius: 5px; } QPushButton:hover { color: #ECEEF5; background: #1D212F; border-color: #363E56; } QPushButton:checked { color: #FFD4D4; background: #4A232B; border: 1px solid #E06C75; }')
         button.clicked.connect(lambda checked, track=track: self.track_mute_toggled.emit(track, checked))
         button.show()
         return button
@@ -500,7 +508,7 @@ class Timeline(QWidget):
                 button = self._make_track_lock_button(track)
                 self._track_lock_map[track] = button
                 self.track_lock_buttons.append(button)
-            button.setGeometry(56, vtop + row * 53 + 20, 26, 22)
+            button.setGeometry(58, vtop + row * 53 + 13, 22, 20)
             button.show()
             locked = self.project.is_track_edit_locked(track)
             button.blockSignals(True)
@@ -516,7 +524,7 @@ class Timeline(QWidget):
             if mbtn is None:
                 mbtn = self._make_track_mute_button(track)
                 self._track_mute_map[track] = mbtn
-            mbtn.setGeometry(30, vtop + row * 53 + 20, 22, 22)
+            mbtn.setGeometry(34, vtop + row * 53 + 13, 22, 20)
             mbtn.show()
             all_muted = track in self.project.muted_tracks
             mbtn.blockSignals(True)
@@ -1125,7 +1133,7 @@ class Timeline(QWidget):
                           (right - rect.left()) / self.scale, count)
         painter.save()
         painter.setClipRect(visible)
-        painter.setPen(QPen(QColor('#466c65' if clip.muted else '#42d9b4'), 1))
+        painter.setPen(QPen(QColor('#36524E' if clip.muted else '#2DD4BF'), 1))
         middle = visible.center().y()
         half = visible.height() / 2
         for i, value in enumerate(values):
@@ -1149,44 +1157,44 @@ class Timeline(QWidget):
         self._move_is_current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), QColor('#0e0e16'))
+        p.fillRect(self.rect(), QColor('#0A0C11'))
         p.setFont(self.font())
         fps = float(self.project.fps)
         dirty = event.rect()
         step_seconds, ticks = self.ruler_ticks(dirty.left(), dirty.right())
         track_bottom = self.timeline_content_bottom()
-        # Sleek ruler header band
-        p.fillRect(0, 0, self.width(), 33, QColor('#151522'))
-        p.setPen(QColor('#292940')); p.drawLine(0, 33, self.width(), 33)
+        # Sleek Studio 2.0 ruler header band
+        p.fillRect(0, 0, self.width(), 33, QColor('#0F1219'))
+        p.setPen(QColor('#1E222E')); p.drawLine(0, 33, self.width(), 33)
         # Dedicated FX adjustment tracks above video tracks (when present)
         fx_count = self.fx_track_count()
         vtop = self.video_tracks_top()
         for fx_row in range(fx_count):
             fy = 34 + fx_row * 44
-            fx_bg = QColor('#171226') if fx_row % 2 == 0 else QColor('#130f20')
+            fx_bg = QColor('#12101D') if fx_row % 2 == 0 else QColor('#0F0D18')
             p.fillRect(88, fy, max(0, self.width() - 88), 40, fx_bg)
-            p.setPen(QColor('#2a2045')); p.drawLine(88, fy + 40, self.width(), fy + 40)
+            p.setPen(QColor('#1E1B2E')); p.drawLine(88, fy + 40, self.width(), fy + 40)
         # Subtle alternating permanent clip track lanes (Video & Audio only — CapCut style)
         for row_idx in range(self.project.track_count):
             ry = vtop + row_idx * 53
-            lane_bg = QColor('#13131e') if row_idx % 2 == 0 else QColor('#101019')
+            lane_bg = QColor('#101218') if row_idx % 2 == 0 else QColor('#0D0F15')
             p.fillRect(88, ry, max(0, self.width() - 88), 46, lane_bg)
-            p.setPen(QColor('#1e1e2e')); p.drawLine(88, ry + 46, self.width(), ry + 46)
+            p.setPen(QColor('#191D28')); p.drawLine(88, ry + 46, self.width(), ry + 46)
         for sec in ticks:
             x = 88 + sec * fps * self.scale
-            p.setPen(QColor('#1e1e30')); p.drawLine(int(x), 34, int(x), track_bottom)
-            p.setPen(QColor('#464466')); p.drawLine(int(x), 23, int(x), 33)
-            p.setPen(QColor('#938fb0')); p.drawText(int(x) + 4, 15, f'{sec // 60}:{sec % 60:02}')
+            p.setPen(QColor('#171B25')); p.drawLine(int(x), 34, int(x), track_bottom)
+            p.setPen(QColor('#353B4E')); p.drawLine(int(x), 23, int(x), 33)
+            p.setPen(QColor('#7A8198')); p.drawText(int(x) + 4, 15, f'{sec // 60}:{sec % 60:02}')
             # Minor half-step tick
             half_x = x + (step_seconds * 0.5) * fps * self.scale
             if half_x < self.width():
-                p.setPen(QColor('#302e47')); p.drawLine(int(half_x), 28, int(half_x), 33)
+                p.setPen(QColor('#242938')); p.drawLine(int(half_x), 28, int(half_x), 33)
         start, end = self.preview_selection
         p.save()
         p.setClipRect(QRectF(88, 0, max(0, self.width() - 88), 33))
         if start is not None and end is not None and start < end:
-            p.fillRect(QRectF(88 + start * self.scale, 24, (end - start) * self.scale, 8), QColor('#5841a3'))
-        p.setPen(QPen(QColor('#b095ff'), 2))
+            p.fillRect(QRectF(88 + start * self.scale, 24, (end - start) * self.scale, 8), QColor('#46348F'))
+        p.setPen(QPen(QColor('#9D84FF'), 2))
         for frame, label in ((start, 'I'), (end, 'O')):
             if frame is not None:
                 x = 88 + frame * self.scale
@@ -1196,24 +1204,25 @@ class Timeline(QWidget):
         # Left headers for dedicated FX adjustment tracks
         for fx_row in range(fx_count):
             fy = 34 + fx_row * 44
-            p.fillRect(0, fy, 87, 40, QColor('#1a142c'))
+            p.fillRect(0, fy, 87, 40, QColor('#13111E'))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor('#c084fc'))
-            p.drawRoundedRect(QRectF(2, fy + 4, 3.5, 32), 1.75, 1.75)
-            p.setPen(QColor('#2e224b')); p.drawLine(0, fy + 40, 87, fy + 40)
-            p.setPen(QColor('#e8d4ff'))
+            p.setBrush(QColor('#A855F7'))
+            p.drawRoundedRect(QRectF(2, fy + 4, 3.0, 32), 1.5, 1.5)
+            p.setPen(QColor('#1F2230')); p.drawLine(0, fy + 40, 87, fy + 40)
+            p.setPen(QColor('#DFD3FF'))
             p.drawText(QRectF(11, fy, 74, 40), Qt.AlignmentFlag.AlignVCenter,
                        f'✦ {tr("FX")} {fx_row + 1}')
         # Permanent left track headers: ONLY Video & Audio tracks (no empty Subtitle/Sticker/Effects tracks)
         for row_idx, tid in enumerate(self.project.timeline_rows):
             y = vtop + row_idx * 53
-            p.fillRect(0, y, 87, 46, QColor('#161623'))
-            accent = QColor('#8b6dff') if self.project.is_video_track(tid) else QColor('#4fd2e8')
+            p.fillRect(0, y, 87, 46, QColor('#11141C'))
+            accent = QColor('#7C5CFF') if self.project.is_video_track(tid) else QColor('#1F9D8B')
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(accent)
-            p.drawRoundedRect(QRectF(2, y + 5, 3.5, 36), 1.75, 1.75)
-            p.setPen(QColor('#26263a')); p.drawLine(0, y + 46, 87, y + 46)
-            p.setPen(QColor('#e2dff5')); p.drawText(QRectF(11, y, 73, 19), Qt.AlignmentFlag.AlignVCenter, self._track_display_label(tid))
+            p.drawRoundedRect(QRectF(2, y + 6, 3.0, 34), 1.5, 1.5)
+            p.setPen(QColor('#1D212D')); p.drawLine(0, y + 46, 87, y + 46)
+            p.setPen(QColor('#C8CEDF'))
+            p.drawText(QRectF(11, y, 24, 46), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._track_short_badge(tid))
         # Draw stretchable FX adjustment layer clips on their dedicated FX tracks
         for ec in sorted(getattr(self.project, 'effect_clips', ()), key=lambda item: (item.track, item.start)):
             er = self.effect_clip_rect(ec)
@@ -1263,23 +1272,23 @@ class Timeline(QWidget):
             source = media.get(c.media_id)
             is_compound = bool(source is not None and getattr(source, 'compound_id', ''))
             if self.project.is_track_edit_locked(c.track):
-                color = '#3d342a'
+                color = '#383028'
             elif is_compound:
-                color = '#14383d'
+                color = '#123338'
             else:
-                color = '#27253d' if is_vid else '#142b33'
+                color = '#1E2A45' if is_vid else '#112829'
             selected = c.id in self.selected_clip_ids or c.id == self.selection
             if selected:
-                glow = (QColor(78, 224, 196, 80) if is_compound
-                        else (QColor(168, 140, 255, 65) if is_vid else QColor(79, 210, 232, 65)))
+                glow = (QColor(45, 212, 191, 70) if is_compound
+                        else (QColor(124, 92, 255, 72) if is_vid else QColor(45, 212, 191, 68)))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(glow, 4))
+                p.setPen(QPen(glow, 3.5))
                 p.drawRoundedRect(r.adjusted(-1, -1, 1, 1), 8, 8)
             if is_compound:
-                border_color = '#52f0d4' if selected else '#2f9688'
+                border_color = '#2DD4BF' if selected else '#1F8A7B'
             else:
-                border_color = ('#b49cff' if is_vid else '#55d4e8') if selected else ('#4e4970' if is_vid else '#2d6c7d')
-            p.setBrush(QColor(color)); p.setPen(QPen(QColor(border_color), 1.8 if selected else 1))
+                border_color = ('#7C5CFF' if is_vid else '#2DD4BF') if selected else ('#32446B' if is_vid else '#1F7068')
+            p.setBrush(QColor(color)); p.setPen(QPen(QColor(border_color), 1.8 if selected else 1.0))
             p.drawRoundedRect(r, 7, 7)
             has_video_thumb = source is not None and source.has_video and not is_compound and is_vid and r.width() >= 36
             if has_video_thumb:
@@ -1332,9 +1341,9 @@ class Timeline(QWidget):
                 r = self.caption_rect(caption)
                 if not region.intersects(r):
                     continue
-                p.setBrush(QColor('#6c51b8')); p.setPen(QPen(QColor('#d2beff' if caption.id == self.caption_selection else '#9378de'), 2 if caption.id == self.caption_selection else 1))
+                p.setBrush(QColor('#593F1A')); p.setPen(QPen(QColor('#F6C86E' if caption.id == self.caption_selection else '#A37029'), 1.8 if caption.id == self.caption_selection else 1.0))
                 p.drawRoundedRect(r, 5, 5)
-                p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#f7f5ff'))
+                p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#FFF8E7'))
                 p.drawText(r.adjusted(6, 0, -3, 0), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(caption.text.replace('\n', ' / '), Qt.TextElideMode.ElideRight, max(0, int(r.width() - 9)))); p.restore()
         if self.project.overlays:
             oy = self._floating_band_top('overlays')
@@ -1354,8 +1363,8 @@ class Timeline(QWidget):
                 p.drawText(r.adjusted(6, 0, -3, 0), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(self.sticker_names.get(overlay.asset_path, Path(overlay.asset_path).stem) + (tr(' · hidden') if not overlay.enabled else ''), Qt.TextElideMode.ElideRight, max(0, int(r.width() - 9)))); p.restore()
         paint_marker_band(self, p)
         x = 88 + self.playhead * self.scale
-        p.setPen(QPen(QColor(255, 178, 102, 55), 5)); p.drawLine(int(x), 24, int(x), track_bottom)
-        p.setPen(QPen(QColor('#ffb266'), 1.8)); p.drawLine(int(x), 23, int(x), track_bottom)
+        p.setPen(QPen(QColor(124, 92, 255, 55), 5)); p.drawLine(int(x), 24, int(x), track_bottom)
+        p.setPen(QPen(QColor('#7C5CFF'), 1.8)); p.drawLine(int(x), 23, int(x), track_bottom)
         cap = QPainterPath()
         cap.moveTo(x - 5.5, 16)
         cap.lineTo(x + 5.5, 16)
@@ -1363,7 +1372,7 @@ class Timeline(QWidget):
         cap.lineTo(x, 27)
         cap.lineTo(x - 5.5, 22)
         cap.closeSubpath()
-        p.setPen(QPen(QColor('#ffd8a8'), 1)); p.setBrush(QColor('#ffb266'))
+        p.setPen(QPen(QColor('#B9A6FF'), 1)); p.setBrush(QColor('#7C5CFF'))
         p.drawPath(cap)
         if not self.marquee_rect.isEmpty():
             p.setBrush(QColor(127, 94, 232, 55))
@@ -2121,15 +2130,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         left_head.addWidget(self.brand_label, 0, Qt.AlignmentFlag.AlignVCenter)
         self.menuBar().setCornerWidget(self.top_bar_left, Qt.Corner.TopLeftCorner)
 
+        # Studio 2.2 sleek uncluttered top bar: unified Project+Layout pill | Simple/Pro | Home | AI Cut | Export
         self.top_bar_right = QWidget(); self.top_bar_right.setObjectName('topBarRight')
-        head = QHBoxLayout(self.top_bar_right); head.setContentsMargins(4, 0, 6, 0); head.setSpacing(4)
-        head.addWidget(self.build_workspace_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
-        self.home_project_button = self.build_home_project_button()
-        head.addWidget(self.home_project_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.build_language_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
-        self.language_choice.setFixedWidth(96)
+        head = QHBoxLayout(self.top_bar_right); head.setContentsMargins(4, 0, 6, 0); head.setSpacing(6)
+
+        self.project_spec_pill = QFrame(self.top_bar_right)
+        self.project_spec_pill.setObjectName('projectSpecPill')
+        pill_l = QHBoxLayout(self.project_spec_pill)
+        pill_l.setContentsMargins(4, 2, 3, 2)
+        pill_l.setSpacing(4)
         self.canvas_preset_choice = QComboBox()
         self.canvas_preset_choice.setObjectName('canvasPreset')
+        self.canvas_preset_choice.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.canvas_preset_choice.setProperty('fixedHeaderCombo', True)
         self.canvas_preset_choice.setProperty('compactTopBar', True)
         self.canvas_preset_choice.setAccessibleName(tr('Canvas aspect ratio'))
@@ -2150,35 +2162,55 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.canvas_preset_choice.addItem(label, dims)
         self.canvas_preset_choice.addItem(tr('Custom ratio / FPS…'), '__custom__')
         self.canvas_preset_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.canvas_preset_choice.setFixedWidth(114)
+        self.canvas_preset_choice.setFixedWidth(108)
         self.canvas_preset_choice.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
         self.canvas_preset_choice.currentIndexChanged.connect(self._apply_canvas_preset)
-        head.addWidget(self.canvas_preset_choice, 0, Qt.AlignmentFlag.AlignVCenter)
-        head.addWidget(self.build_layout_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
-        self.layout_mode_choice.setFixedWidth(98)
+        pill_l.addWidget(self.canvas_preset_choice, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        pill_div = QFrame(self.project_spec_pill)
+        pill_div.setFixedSize(1, 14)
+        pill_div.setStyleSheet('background: #282E40; border: 0;')
+        pill_l.addWidget(pill_div, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        pill_l.addWidget(self.build_layout_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
+        self.layout_mode_choice.setFixedWidth(94)
+        head.addWidget(self.project_spec_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        head.addWidget(self.build_workspace_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
+        self.home_project_button = self.build_home_project_button()
+        head.addWidget(self.home_project_button, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # Keep language_choice live (accessible in View & Settings menu and programmatically) without crowding header
+        lang_widget = self.build_language_switch()
+        lang_widget.setParent(self.top_bar_right)
+        lang_widget.setFixedWidth(96)
+        lang_widget.hide()
+
         self.format_label = QLabel(''); self.format_label.setProperty('secondaryText', True)
         self.format_label.setObjectName('formatBadge')
         self.format_label.setWordWrap(False)
+        self.format_label.setParent(self.top_bar_right)
         self.format_label.hide()
-        head.addWidget(self.format_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # AI Engine & One-Click Movie controls are created here and mounted cleanly inside the Left AI Hub
         self.movie_engine_choice = self._new_movie_engine_choice()
         self.movie_engine_choice.setObjectName('movieEngine')
-        self.movie_engine_choice.setProperty('fixedHeaderCombo', True)
-        self.movie_engine_choice.setProperty('compactTopBar', True)
+        self.movie_engine_choice.setProperty('compactMediaControl', True)
+        self.movie_engine_choice.setMinimumWidth(0)
+        self.movie_engine_choice.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
         self.movie_engine_choice.setIconSize(QSize(12, 12))
         for idx in range(self.movie_engine_choice.count()):
             self.movie_engine_choice.setItemIcon(idx, _ui_icon('icon-tab-ai.svg'))
-        self.movie_engine_choice.setFixedWidth(104)
-        head.addWidget(self.movie_engine_choice, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.quick_movie_button = self._button(tr(ONE_CLICK), self.make_one_click_movie)
+        self.quick_movie_button.setObjectName('quickMovie')
+        self.quick_movie_button.setMinimumWidth(0)
+        self.quick_movie_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.quick_movie_button.setToolTip(tr('Use selected videos (or all imported videos) to build an editable movie draft; AI models decide optimal duration automatically.'))
+
         self.sentence_movie_button = self._button(tr(ONE_SENTENCE), self.open_sentence_movie)
         self.sentence_movie_button.setObjectName('sentenceMovie')
         self.sentence_movie_button.setProperty('compactTopBar', True)
         head.addWidget(self.sentence_movie_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.quick_movie_button = self._button(tr(ONE_CLICK), self.make_one_click_movie)
-        self.quick_movie_button.setObjectName('quickMovie')
-        self.quick_movie_button.setProperty('compactTopBar', True)
-        self.quick_movie_button.setToolTip(tr('Use selected videos (or all imported videos) to build an editable movie draft; AI models decide optimal duration automatically.'))
-        head.addWidget(self.quick_movie_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.export_button = self._button(tr('Export film'), self.export_dialog, True)
         self.export_button.setProperty('compactTopBar', True)
         self.export_button.setIcon(_ui_icon('icon-export.svg'))
@@ -2191,8 +2223,43 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.main_split = QSplitter(Qt.Orientation.Horizontal)
         self.main_split.setChildrenCollapsible(False)
         bin_card = QFrame(); bin_card.setObjectName('panelCard'); self.bin_card = bin_card
-        bin_card_layout = QVBoxLayout(bin_card); bin_card_layout.setContentsMargins(8, 7, 8, 7); bin_card_layout.setSpacing(0)
-        bin_panel = QWidget(); bin_layout = QVBoxLayout(bin_panel); bin_layout.setContentsMargins(3, 2, 3, 2); bin_layout.setSpacing(5)
+        bin_card_layout = QHBoxLayout(bin_card); bin_card_layout.setContentsMargins(0, 0, 0, 0); bin_card_layout.setSpacing(0)
+        # Studio 2.1 Left 48px Vertical Asset Library Icon Rail — strictly decoupled from Right Property Inspector
+        self.studio_icon_rail = QFrame(); self.studio_icon_rail.setObjectName('studioIconRail')
+        self.studio_icon_rail.setFixedWidth(48)
+        rail_layout = QVBoxLayout(self.studio_icon_rail); rail_layout.setContentsMargins(0, 6, 0, 6); rail_layout.setSpacing(2)
+        self.studio_rail_buttons: dict[str, QtWidgets.QToolButton] = {}
+        self._studio_rail_specs = (
+            ('media', 'Media', 'icon-folder.svg'),
+            ('sounds', 'SFX', 'icon-tab-sound.svg'),
+            ('captions', 'Captions', 'icon-tab-caption.svg'),
+            ('stickers', 'Stickers', 'icon-tab-sticker.svg'),
+            ('effects', 'Effects', 'icon-tab-effects.svg'),
+            ('ai', 'AI', 'icon-tab-ai.svg'),
+        )
+        for key, label_key, icon_name in self._studio_rail_specs:
+            rbtn = QtWidgets.QToolButton(self.studio_icon_rail)
+            rbtn.setObjectName('studioRailBtn')
+            rbtn.setProperty('compactTopBar', True)
+            rbtn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            rbtn.setIcon(_ui_icon(icon_name))
+            rbtn.setIconSize(QSize(16, 16))
+            rbtn.setText(str(tr(label_key)))
+            rbtn.setToolTip(str(tr(label_key)))
+            rbtn.setCheckable(True)
+            rbtn.setChecked(key == 'media')
+            rbtn.setFixedSize(48, 44)
+            rbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            rbtn.clicked.connect(lambda _=False, k=key: self.open_asset_panel(k))
+            self.studio_rail_buttons[key] = rbtn
+            rail_layout.addWidget(rbtn)
+        rail_layout.addStretch(1)
+        locale_events.changed.connect(self._retranslate_studio_rail)
+        bin_card_layout.addWidget(self.studio_icon_rail)
+        self.left_asset_stack = QtWidgets.QStackedWidget(bin_card)
+        self.left_asset_stack.setObjectName('leftAssetStack')
+        self.left_asset_stack.setMinimumWidth(142)
+        bin_panel = QWidget(); bin_layout = QVBoxLayout(bin_panel); bin_layout.setContentsMargins(7, 6, 7, 6); bin_layout.setSpacing(5)
         media_top = QHBoxLayout(); media_top.setSpacing(4); media_top.setContentsMargins(2, 0, 2, 2)
         media_heading = QLabel(tr('MEDIA')); media_heading.setProperty('sectionHeading', True); media_top.addWidget(media_heading)
         media_top.addStretch()
@@ -2220,18 +2287,20 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             '{name} \u2014 {warning}', name=tr('Apple Log 1'),
             warning=tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2, Apple LUT or Resolve matching claim.')))
         footer_row.addWidget(self.import_apple_log_button)
-        bin_layout.addLayout(footer_row)
+        # Tuck track target, relink, proxy, Apple Log & hints cleanly inside the collapsible Folders & Organize drawer
+        drawer_target = self.media_organize_drawer.body_layout if hasattr(self, 'media_organize_drawer') else bin_layout
+        drawer_target.addLayout(footer_row)
         self.apple_log_import_badge = QLabel(tr('BT.2020 · experimental'))
         self.apple_log_import_badge.setObjectName('appleLogBadge')
         self.apple_log_import_badge.setWordWrap(True)
         self.apple_log_import_badge.setToolTip(tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2, Apple LUT or Resolve matching claim.'))
-        bin_layout.addWidget(self.apple_log_import_badge)
+        drawer_target.addWidget(self.apple_log_import_badge)
         media_help = QLabel(tr('Double-click to append.\nDrop local files to import.'))
-        media_help.setStyleSheet('color: #7c7898; font-size: 8pt; padding: 0 2px;')
+        media_help.setStyleSheet('color: #6B7187; font-size: 8pt; padding: 0 2px;')
         media_help.setWordWrap(True)
-        bin_layout.addWidget(media_help)
+        drawer_target.addWidget(media_help)
         self.media_scroll = QScrollArea(); self.media_scroll.setWidgetResizable(True)
-        self.media_scroll.setMinimumWidth(190)
+        self.media_scroll.setMinimumWidth(142)
         for control in bin_panel.findChildren(QtWidgets.QComboBox):
             control.setProperty('compactMediaControl', True)
         for control in bin_panel.findChildren(QtWidgets.QPushButton):
@@ -2239,9 +2308,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 continue
             control.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
             if not control.toolTip():
-                control.setToolTip(control._translation_bindings.get('setText', control.text()))
+                control.setToolTip(getattr(control, '_translation_bindings', {}).get('setText', control.text()))
         self.media_scroll.setWidget(bin_panel)
-        bin_card_layout.addWidget(self.media_scroll)
+        self.left_asset_stack.addWidget(self.media_scroll)
+        bin_card_layout.addWidget(self.left_asset_stack, 1)
         self.main_split.addWidget(bin_card)
         viewer = QFrame(); viewer.setObjectName('panelCard'); self.viewer_card = viewer; view_layout = QVBoxLayout(viewer); view_layout.setContentsMargins(4, 2, 4, 2)
         # Keep real controls/font metrics intact and use compact gaps so the
@@ -2250,16 +2320,17 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         # Propagate the graph/header floor through the splitter. Otherwise a
         # resized splitter can clip children below the viewer's size hint.
         view_layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
-        # In Professional mode, let both the video and its scopes grow. With
-        # the scopes hidden in Simple mode the video gets the entire stretch.
-        view_layout.addWidget(self.video, 1)
-        self.position_label = QLabel('00:00.000 · f0'); self.position_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.position_label.setObjectName('positionReadout')
+        # Studio 2.2 Pure Cinema Monitor: full-bleed canvas + edge-to-edge scrub bar + sleek single-row transport
+        view_layout.addWidget(self.video, 5)
         self.scrub = QSlider(Qt.Orientation.Horizontal); self.scrub.valueChanged.connect(self.seek_frame)
-        seek_row = QHBoxLayout(); seek_row.setSpacing(8); seek_row.addWidget(self.position_label); seek_row.addWidget(self.scrub, 1); view_layout.addLayout(seek_row)
+        view_layout.addWidget(self.scrub)
+
+        self.position_label = QLabel('00:00.000 · f0'); self.position_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.position_label.setObjectName('positionReadout')
         transport_panel = QWidget()
-        transport_row = QHBoxLayout(transport_panel); transport_row.setSpacing(3); transport_row.setContentsMargins(0, 0, 0, 0)
-        self.range_preview_button = self._icon_button(tr('Preview around playhead'), 'icon-range.svg', self.open_range_preview, width=28)
+        transport_row = QHBoxLayout(transport_panel); transport_row.setSpacing(3); transport_row.setContentsMargins(2, 0, 0, 0)
+        transport_row.addWidget(self.position_label)
+        self.range_preview_button = self._icon_button(tr('Preview around playhead'), 'icon-range.svg', self.open_range_preview, width=26)
         self.range_preview_button.setToolTip(tr('Rendered range · Rec.709 SDR · 48 kHz stereo mix'))
         transport_row.addWidget(self.range_preview_button)
         self.preview_mode_choice = QComboBox()
@@ -2275,13 +2346,14 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         transport_row.addWidget(self.preview_mode_choice)
         transport_row.addStretch()
         playback = QHBoxLayout(); playback.setSpacing(3); playback.setContentsMargins(0, 0, 0, 0)
-        self.play_button = self._icon_button(tr('Play'), 'icon-play.svg', self.toggle_play, object_name='playButton', pause_icon='icon-pause.svg', width=32)
-        self.play_button.setToolTip(tr('Play') + ' / ' + tr('Pause'))
-        playback.addWidget(self.play_button)
         prev_frame_button = self._icon_button(tr('−1 frame'), 'icon-prev-frame.svg', lambda: self.seek_frame(self.timeline.playhead - 1), width=26)
         next_frame_button = self._icon_button(tr('+1 frame'), 'icon-next-frame.svg', lambda: self.seek_frame(self.timeline.playhead + 1), width=26)
         prev_frame_button.setIconSize(QSize(14, 14)); next_frame_button.setIconSize(QSize(14, 14))
-        playback.addWidget(prev_frame_button); playback.addWidget(next_frame_button)
+        self.play_button = self._icon_button(tr('Play'), 'icon-play.svg', self.toggle_play, object_name='playButton', pause_icon='icon-pause.svg', width=32)
+        self.play_button.setToolTip(tr('Play') + ' / ' + tr('Pause'))
+        playback.addWidget(prev_frame_button)
+        playback.addWidget(self.play_button)
+        playback.addWidget(next_frame_button)
         self.preview_button = self._icon_button(tr('Build and play'), 'icon-render-play.svg', self.build_and_play_preview, width=26)
         self.preview_button.setIconSize(QSize(14, 14))
         self.preview_button.setToolTip(tr('Render the full timeline preview, then play from the current playhead.'))
@@ -2297,18 +2369,30 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.canvas_gizmo_button.setToolTip(tr('On-canvas transform box: drag to move, corner-scale, or rotate the selected clip. Double-click to reset; hold Alt to bypass snapping.'))
         monitor_extras = QHBoxLayout(); monitor_extras.setSpacing(3); monitor_extras.setContentsMargins(0, 0, 0, 0)
         monitor_extras.addWidget(self.canvas_gizmo_button)
+        self.scopes_toggle_button = self._icon_button(tr('Toggle video scopes (Parade / Vectorscope / Waveform)'), 'icon-tab-color.svg', self._toggle_scopes_panel, width=26)
+        self.scopes_toggle_button.setObjectName('scopesToggle')
+        self.scopes_toggle_button.setCheckable(True)
+        self.scopes_toggle_button.setChecked(False)
+        self.scopes_toggle_button.setToolTip(tr('Toggle video scopes (Parade / Vectorscope / Waveform)'))
+        self.scopes_toggle_button.hide()
+        monitor_extras.addWidget(self.scopes_toggle_button)
+        self.live_quality_button = self._icon_button(tr('Live preview quality, decoder & DirectML mask size'), 'icon-monitor.svg', lambda: None, width=26)
+        self.live_quality_button.setObjectName('liveQualityButton')
+        self.live_quality_button.setToolTip(tr('Live preview quality, decoder & DirectML mask size'))
+        monitor_extras.addWidget(self.live_quality_button)
         zoom_panel = QWidget()
-        zoom_row = QHBoxLayout(zoom_panel); zoom_row.setSpacing(3); zoom_row.setContentsMargins(0, 0, 0, 0)
-        self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=30)
+        zoom_row = QHBoxLayout(zoom_panel); zoom_row.setSpacing(2); zoom_row.setContentsMargins(0, 0, 0, 0)
+        self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=26)
         self.monitor_zoom_out_btn.setObjectName('monitorZoomOut')
         self.monitor_zoom_out_btn.setToolTip(tr('Zoom out preview monitor (mouse wheel also zooms)'))
+        self.monitor_zoom_out_btn.hide()
         self.monitor_zoom_choice = QComboBox()
         self.monitor_zoom_choice.setObjectName('monitorZoomChoice')
         self.monitor_zoom_choice.setProperty('fixedHeaderCombo', True)
         self.monitor_zoom_choice.setProperty('compactMediaControl', True)
         self.monitor_zoom_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.monitor_zoom_choice.setMinimumContentsLength(5)
-        self.monitor_zoom_choice.setFixedWidth(84)
+        self.monitor_zoom_choice.setMinimumContentsLength(4)
+        self.monitor_zoom_choice.setFixedWidth(74)
         self.monitor_zoom_choice.setAccessibleName(tr('Preview zoom'))
         self.monitor_zoom_choice.setToolTip(tr('Zoom preview monitor to inspect color grading, beauty skin details, stickers, and subtitles.'))
         for zlabel, zval in (
@@ -2325,9 +2409,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ):
             self.monitor_zoom_choice.addItem(zlabel, zval)
         self.monitor_zoom_choice.currentIndexChanged.connect(self._on_monitor_zoom_choice)
-        self.monitor_zoom_in_btn = self._icon_button(tr('Zoom in monitor'), 'icon-zoom-in.svg', lambda: self.video.step_view_zoom(1), width=30)
+        self.monitor_zoom_in_btn = self._icon_button(tr('Zoom in monitor'), 'icon-zoom-in.svg', lambda: self.video.step_view_zoom(1), width=26)
         self.monitor_zoom_in_btn.setObjectName('monitorZoomIn')
         self.monitor_zoom_in_btn.setToolTip(tr('Zoom in preview monitor (drag to pan when zoomed)'))
+        self.monitor_zoom_in_btn.hide()
         self.video.zoomChanged.connect(self._sync_monitor_zoom_choice)
         zoom_row.addWidget(self.monitor_zoom_out_btn)
         zoom_row.addWidget(self.monitor_zoom_choice)
@@ -2338,26 +2423,60 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ref_panel = self.build_reference_controls()
         self.monitor_controls_bar = ResponsiveMonitorBar(transport_panel, zoom_panel, ref_panel)
         view_layout.addWidget(self.monitor_controls_bar)
-        self.preview_label = PreviewStatusLabel(tr('Import and add a clip to begin.')); self.preview_label.setProperty('secondaryText', True); view_layout.addWidget(self.preview_label)
-        self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); view_layout.addWidget(self.scopes, 1)
+        # Keep preview_label live for programmatic/tooltip/status inspection without cluttering cinema canvas
+        self.preview_label = PreviewStatusLabel(tr('Import and add a clip to begin.')); self.preview_label.setProperty('secondaryText', True); self.preview_label.hide(); view_layout.addWidget(self.preview_label)
+        self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); self.scopes.hide(); view_layout.addWidget(self.scopes, 3)
         self.main_split.addWidget(viewer)
-        self.side_tabs = QTabWidget()
+        class _StudioInspectorTabs(QTabWidget):
+            """Pure Right Property Inspector host; routes legacy Left Library panel calls cleanly."""
+
+            def __init__(self, owner):
+                super().__init__()
+                self._owner = owner
+
+            def setCurrentWidget(self, widget):
+                if widget is not None and self._owner._is_left_asset_panel(widget):
+                    self._owner.open_asset_panel(widget)
+                    return
+                super().setCurrentWidget(widget)
+
+        self.side_tabs = _StudioInspectorTabs(self)
         self.side_tabs.setObjectName('sideTabs')
         self.side_tabs.setMinimumWidth(320)
         self.side_tabs.setIconSize(QSize(13, 13))
         self.side_tabs.tabBar().setExpanding(False)
         self.side_tabs.setUsesScrollButtons(True)
-        self.inspector = self._build_inspector(); self.side_tabs.addTab(self.inspector, _ui_icon('icon-tab-clip.svg'), tr("Picture"))
-        self.captions_panel = self.build_caption_panel(); self.side_tabs.addTab(self.captions_panel, _ui_icon('icon-tab-caption.svg'), tr("Captions"))
-        self.audio_panel = self._build_audio_panel(); self.side_tabs.addTab(self.audio_panel, _ui_icon('icon-tab-audio.svg'), tr("Audio"))
-        self.beauty_panel = self.build_beauty_panel(); self.side_tabs.addTab(self.beauty_panel, beauty_tab_icon(), tr('Beauty'))
-        self.build_effects_panels()
-        self.side_tabs.addTab(self.clip_effects_panel, _ui_icon('icon-tab-effects.svg'), tr('Effects'))
-        self.side_tabs.addTab(self.stickers_panel, _ui_icon('icon-tab-sticker.svg'), tr('Stickers'))
+        # Studio 2.2 Right Dock: 5 Flat Direct Top-Level Property Tabs (Picture | Color | Beauty | Audio | Mask)
+        self.inspector = self._build_inspector()
+        self.audio_panel = self._build_audio_panel()
+        self.beauty_panel = self.build_beauty_panel()
+        self.side_tabs.addTab(self.inspector, tr('Picture'))
+        self.side_tabs.addTab(self.color_panel, tr('Grade'))
+        self.side_tabs.addTab(self.beauty_panel, tr('Beauty'))
+        self.side_tabs.addTab(self.audio_panel, tr('Audio'))
+        self.side_tabs.addTab(self.mask_panel, tr('Mask'))
+        # Wire _InspectorTabProxy after all 5 tabs are mounted
+        self.inspector_tabs.bind_side_tabs(self.side_tabs, (self.inspector, self.color_panel, self.mask_panel))
+        self.side_tabs.setCurrentWidget(self.color_panel)
+        # Left Dock: ALL creation / asset library hubs (Media / Sounds / Captions / Stickers / Effects / AI)
         self.sounds_panel = self.build_sounds_panel()
-        self.side_tabs.addTab(self.sounds_panel, _ui_icon('icon-tab-sound.svg'), tr('Sounds'))
+        self.captions_panel = self.build_caption_panel()
+        self.build_effects_panels()
         self.ai_panel = self.build_ai_panel()
-        self.side_tabs.addTab(self.ai_panel, _ui_icon('icon-tab-ai.svg'), tr('Local AI'))
+        if hasattr(self, '_ai_quick_movie_row'):
+            self._ai_quick_movie_row.addWidget(self.movie_engine_choice, 1)
+            self._ai_quick_movie_row.addWidget(self.quick_movie_button, 1)
+        self._left_asset_panels: dict[str, QWidget] = {
+            'media': self.media_scroll,
+            'sounds': self.sounds_panel,
+            'captions': self.captions_panel,
+            'stickers': self.stickers_panel,
+            'effects': self.clip_effects_panel,
+            'ai': self.ai_panel,
+        }
+        for _k in ('sounds', 'captions', 'stickers', 'effects', 'ai'):
+            self.left_asset_stack.addWidget(self._left_asset_panels[_k])
+        self.left_asset_stack.setCurrentWidget(self.media_scroll)
         saved_engine = load_movie_engine(self._ai_config_path)
         eng_idx = self.movie_engine_choice.findData(saved_engine)
         if eng_idx >= 0:
@@ -2365,22 +2484,22 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.movie_engine_choice.currentIndexChanged.connect(
             lambda *_: save_movie_engine(str(self.movie_engine_choice.currentData() or 'quick'), self._ai_config_path)
         )
+        self.left_asset_stack.currentChanged.connect(lambda _: self.sound_audition.stop())
         self.side_tabs.currentChanged.connect(lambda _: self.sound_audition.stop())
         self.side_tabs.currentChanged.connect(self._on_beauty_tab_visibility_changed)
         self.video.frameChanged.connect(lambda _img: self.refresh_beauty_face_overlay() if self._is_beauty_tab_active() else None)
         self.main_split.addWidget(self.side_tabs)
-        self.main_split.setSizes([335, 615, 490]); self.vertical_split.addWidget(self.main_split)
-        timeline_panel = QFrame(); timeline_panel.setObjectName('timelineBar'); self.timeline_card = timeline_panel; timeline_layout = QVBoxLayout(timeline_panel); timeline_layout.setContentsMargins(4, 3, 4, 3); timeline_layout.setSpacing(3)
+        self.main_split.setSizes([350, 710, 380]); self.vertical_split.addWidget(self.main_split)
+        timeline_panel = QFrame(); timeline_panel.setObjectName('timelineBar'); self.timeline_card = timeline_panel; timeline_layout = QVBoxLayout(timeline_panel); timeline_layout.setContentsMargins(6, 4, 6, 4); timeline_layout.setSpacing(3)
         timeline_layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
-        timeline_head = QHBoxLayout(); timeline_head.setSpacing(6)
-        timeline_heading = QLabel(tr('TIMELINE')); timeline_heading.setProperty('sectionHeading', True); timeline_head.addWidget(timeline_heading)
-        self.split_clip_button = self._icon_button(tr('Split at playhead'), 'icon-split.svg', self.split_selected)
-        self.delete_clips_button = self._icon_button(tr('Delete selected clips'), 'icon-delete.svg', self.delete_selected)
+        timeline_head = QHBoxLayout(); timeline_head.setSpacing(5)
+        timeline_head.addWidget(self._icon_button(tr('Undo'), 'icon-undo.svg', self.undo, width=26))
+        timeline_head.addWidget(self._icon_button(tr('Redo'), 'icon-redo.svg', self.redo, width=26))
+        self.split_clip_button = self._icon_button(tr('Split at playhead'), 'icon-split.svg', self.split_selected, width=26)
+        self.delete_clips_button = self._icon_button(tr('Delete selected clips'), 'icon-delete.svg', self.delete_selected, width=26)
         timeline_head.addWidget(self.split_clip_button)
         timeline_head.addWidget(self.delete_clips_button)
-        timeline_head.addWidget(self._icon_button(tr('Undo'), 'icon-undo.svg', self.undo))
-        timeline_head.addWidget(self._icon_button(tr('Redo'), 'icon-redo.svg', self.redo))
-        self.snapping_button = self._icon_button(tr('Snapping'), 'icon-snap.svg', self.toggle_snapping)
+        self.snapping_button = self._icon_button(tr('Snapping'), 'icon-snap.svg', self.toggle_snapping, width=26)
         self.snapping_button.setCheckable(True)
         self.snapping_button.setChecked(True)
         self.snapping_button.setToolTip(tr('Snapping on'))
@@ -2408,7 +2527,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timecode_label = QLabel('00:00:00:00 / 00:00:00:00')
         self.timecode_label.setObjectName('timecodeReadout')
         timeline_head.addWidget(self.timecode_label)
-        self.palette_button = self._button('⌘K' if sys.platform == 'darwin' else 'Ctrl+K', self.open_command_palette)
+        self.palette_button = self._button(tr('Commands'), self.open_command_palette)
         self.palette_button.setObjectName('timelineChip')
         self.palette_button.setToolTip(tr('Command Palette'))
         timeline_head.addWidget(self.palette_button)
@@ -2453,9 +2572,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.vertical_split.addWidget(timeline_panel); self.vertical_split.setStretchFactor(0, 3); self.vertical_split.setStretchFactor(1, 2); self.vertical_split.setSizes([500, 300]); outer.addWidget(self.vertical_split, 1)
         progress_widget = QWidget()
         progress = QHBoxLayout(progress_widget); progress.setContentsMargins(0, 0, 4, 0); progress.setSpacing(6)
-        self.progress_label = QLabel(tr('Ready · local files only')); self.progress_label.setStyleSheet('color: #8c88a6; font-size: 8.5pt;'); progress.addWidget(self.progress_label)
-        self.progress_bar = QProgressBar(); self.progress_bar.setRange(0, 100); self.progress_bar.setValue(0); self.progress_bar.setFixedWidth(130); self.progress_bar.setTextVisible(False); progress.addWidget(self.progress_bar)
-        self.cancel_button = self._icon_button(tr('Cancel job'), 'icon-stop.svg', self.cancel_progress_job, width=24); self.cancel_button.setEnabled(False); progress.addWidget(self.cancel_button)
+        self.progress_label = QLabel(tr('Ready · local files only')); self.progress_label.setStyleSheet('color: #747A91; font-size: 8.5pt;'); progress.addWidget(self.progress_label)
+        self.progress_bar = QProgressBar(); self.progress_bar.setRange(0, 100); self.progress_bar.setValue(0); self.progress_bar.setFixedWidth(130); self.progress_bar.setTextVisible(False); self.progress_bar.hide(); progress.addWidget(self.progress_bar)
+        self.cancel_button = self._icon_button(tr('Cancel job'), 'icon-stop.svg', self.cancel_progress_job, width=24); self.cancel_button.setEnabled(False); self.cancel_button.hide(); progress.addWidget(self.cancel_button)
         self.statusBar().addPermanentWidget(progress_widget)
         self.update_notice_button = QPushButton()
         self.update_notice_button.setObjectName('updateNotice')
@@ -2781,7 +2900,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.refresh_track_lock_buttons()
         self.timeline.setMinimumHeight(self.timeline.timeline_content_bottom() + 10)
         self.timeline.update()
-        self.side_tabs.setCurrentWidget(self.clip_effects_panel)
+        self.open_asset_panel(self.clip_effects_panel)
         self.statusBar().showMessage(tr('Added FX track {idx} above video tracks — add any effect and drag edges to stretch.', idx=current + 1), 5000)
 
     def move_effect_clip_ui(self, ec_id: str, start: int, track: int):
@@ -3597,11 +3716,94 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.curve_editor.update()
 
     def _build_inspector(self):
+        from PySide6.QtCore import QObject
+        class _InspectorTabProxy(QObject):
+            """Compatibility proxy routing legacy inspector_tabs (0=Edit, 1=Color, 2=Mask) to flat Studio 2.2 side_tabs."""
+            currentChanged = Signal(int)
+
+            def __init__(self, owner, pages):
+                super().__init__(owner)
+                self._owner = owner
+                self._pages = tuple(pages)  # (editing_widget, grade_widget, mask_key_panel)
+                self._side_tabs = None
+                self._panels = ()
+                self._last_index = 1
+
+            def bind_side_tabs(self, side_tabs, panels):
+                self._side_tabs = side_tabs
+                self._panels = tuple(panels)
+                side_tabs.currentChanged.connect(self._on_side_tab_changed)
+
+            def _on_side_tab_changed(self, _idx: int):
+                cur = self._side_tabs.currentWidget() if self._side_tabs is not None else None
+                if cur in self._panels:
+                    idx = self._panels.index(cur)
+                    self._last_index = idx
+                    self.currentChanged.emit(idx)
+
+            def count(self) -> int:
+                return len(self._pages)
+
+            def currentIndex(self) -> int:
+                if self._side_tabs is not None and self._panels:
+                    cur = self._side_tabs.currentWidget()
+                    if cur in self._panels:
+                        return self._panels.index(cur)
+                return self._last_index
+
+            def setCurrentIndex(self, index: int) -> None:
+                if 0 <= index < len(self._pages):
+                    self._last_index = index
+                    if self._side_tabs is not None and index < len(self._panels):
+                        self._side_tabs.setCurrentWidget(self._panels[index])
+                    self.currentChanged.emit(index)
+
+            def widget(self, index: int):
+                return self._pages[index] if 0 <= index < len(self._pages) else None
+
+            def currentWidget(self):
+                return self.widget(self.currentIndex())
+
+            def indexOf(self, widget) -> int:
+                if widget in self._pages:
+                    return self._pages.index(widget)
+                if widget in self._panels:
+                    return self._panels.index(widget)
+                return -1
+
+            def setTabEnabled(self, index: int, enabled: bool) -> None:
+                if self._side_tabs is not None and 0 <= index < len(self._panels):
+                    sidx = self._side_tabs.indexOf(self._panels[index])
+                    if sidx >= 0:
+                        self._side_tabs.setTabEnabled(sidx, enabled)
+
+            def isTabEnabled(self, index: int) -> bool:
+                if self._side_tabs is not None and 0 <= index < len(self._panels):
+                    sidx = self._side_tabs.indexOf(self._panels[index])
+                    if sidx >= 0:
+                        return self._side_tabs.isTabEnabled(sidx)
+                return True
+
+            def tabText(self, index: int) -> str:
+                if self._side_tabs is not None and 0 <= index < len(self._panels):
+                    sidx = self._side_tabs.indexOf(self._panels[index])
+                    if sidx >= 0:
+                        return self._side_tabs.tabText(sidx)
+                return ''
+
+            def tabBar(self):
+                return self._side_tabs.tabBar() if self._side_tabs is not None else None
+
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumWidth(275)
-        content = QWidget(); layout = QVBoxLayout(content); scroll.setWidget(content)
+        scroll.setObjectName('pictureEditPanel')
+        content = QWidget(); layout = QVBoxLayout(content); layout.setContentsMargins(8, 6, 8, 6); layout.setSpacing(6); scroll.setWidget(content)
         self._hidden_notes_holder = QWidget(content); self._hidden_notes_holder.hide()
-        inspector_heading = QLabel(tr('INSPECTOR')); inspector_heading.setProperty('sectionHeading', True); layout.addWidget(inspector_heading)
-        self.clip_name = QLabel(tr('Select a timeline clip')); self.clip_name.setObjectName('clipIdentityCard'); self.clip_name.setWordWrap(True); layout.addWidget(self.clip_name)
+        clip_header_row = QHBoxLayout(); clip_header_row.setContentsMargins(0, 0, 0, 0); clip_header_row.setSpacing(6)
+        self.clip_name = QLabel(tr('Select a timeline clip')); self.clip_name.setObjectName('clipIdentityCard'); self.clip_name.setWordWrap(True)
+        self.clip_name.setMinimumWidth(0)
+        self.clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        clip_header_row.addWidget(self.clip_name, 1)
+        layout.addLayout(clip_header_row)
         self.inspector_audio_status = plain_label('')
         self.inspector_audio_status.setStyleSheet('color: #eccb86;')
         self.inspector_audio_status.hide()
@@ -3612,9 +3814,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.clip_quick_tools.actionTriggered.connect(self._trigger_clip_quick_tool)
         locale_events.changed.connect(self._populate_clip_quick_tools)
         layout.addWidget(self.clip_quick_tools)
-        self.restoration_shortcut = self._button(tr('Quality restoration'), self.show_restoration_controls)
-        self.restoration_shortcut.hide()
-        layout.addWidget(self.restoration_shortcut, 0, Qt.AlignmentFlag.AlignLeft)
         self.track_lock_note = TrackLockNote(); self.track_lock_note.setWordWrap(True)
         self.track_lock_note.setStyleSheet('color: #f0c97d;')
         layout.addWidget(self.track_lock_note)
@@ -3622,7 +3821,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.linked_video_button = self._button(tr('Inspect linked video · V'), lambda: self.select_linked_role('video')); layout.addWidget(self.linked_video_button)
         self.linked_audio_button = self._button(tr('Inspect linked audio · A'), lambda: self.select_linked_role('audio')); layout.addWidget(self.linked_audio_button)
         self.linked_slip_button = self._button(tr('Joint source slip…'), lambda: self.open_linked_av_slip()); layout.addWidget(self.linked_slip_button)
-        self.inspector_tabs = QTabWidget(); self.inspector_tabs.setObjectName('inspectorSubTabs'); self.inspector_tabs.setIconSize(QSize(14, 14)); self.inspector_tabs.setUsesScrollButtons(True); layout.addWidget(self.inspector_tabs)
         timing = QGroupBox(tr('Timing · project frames')); form = QFormLayout(timing)
         timing_tip = tr('Changing source in or duration chooses a new source endpoint at the current playback speed. Moving only preserves the exact source range.')
         timing.setToolTip(timing_tip)
@@ -3745,9 +3943,34 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         locale_events.changed.connect(self.refresh_roll_range)
         edit_layout.addWidget(roll)
         edit_layout.addStretch()
-        self.inspector_tabs.addTab(editing, _ui_icon('icon-tab-edit.svg'), tr('Edit'))
-        grade = QWidget(); colorlayout = QVBoxLayout(grade)
-        self.grade_enabled = QCheckBox(tr('Enable selected clip correction')); self.grade_enabled.setChecked(True); self.grade_enabled.toggled.connect(self.apply_grade); colorlayout.addWidget(self.grade_enabled)
+        layout.addWidget(editing)
+
+        # Studio 2.2 Dedicated Flat Color Tab (Screen A & Screen D Display 1)
+        color_scroll = QScrollArea(); color_scroll.setWidgetResizable(True); color_scroll.setMinimumWidth(275)
+        color_scroll.setObjectName('colorInspectorPanel')
+        grade = QWidget(); colorlayout = QVBoxLayout(grade); colorlayout.setContentsMargins(8, 6, 8, 6); colorlayout.setSpacing(6)
+        color_scroll.setWidget(grade)
+        self.color_panel = color_scroll
+
+        color_hdr = QHBoxLayout(); color_hdr.setContentsMargins(0, 0, 0, 0); color_hdr.setSpacing(6)
+        self.color_clip_name = QLabel(tr('Select a timeline clip'))
+        self.color_clip_name.setObjectName('clipIdentityCard')
+        self.color_clip_name.setWordWrap(False)
+        self.color_clip_name.setMinimumWidth(0)
+        self.color_clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        color_hdr.addWidget(self.color_clip_name, 1)
+        self.restoration_shortcut = self._button(tr('Quality restoration'), self.show_restoration_controls)
+        self.restoration_shortcut.setObjectName('soundCatChip')
+        self.restoration_shortcut.hide()
+        color_hdr.addWidget(self.restoration_shortcut, 0, Qt.AlignmentFlag.AlignVCenter)
+        colorlayout.addLayout(color_hdr)
+        self.grade_enabled = ToggleSwitch(tr('Enable selected clip correction'), switch_on_right=True)
+        self.grade_enabled.setMinimumWidth(0)
+        self.grade_enabled.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.grade_enabled.setChecked(True)
+        self.grade_enabled.toggled.connect(self.apply_grade)
+        colorlayout.addWidget(self.grade_enabled)
+
         self.color_preset_choice = QComboBox()
         self.color_preset_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.color_preset_choice.setMinimumContentsLength(10)
@@ -3759,7 +3982,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.color_preset_choice.currentIndexChanged.connect(self._apply_color_look_preset)
         self.color_preset_choice.hide()
         colorlayout.addWidget(self.color_preset_choice)
-        self.color_look_gallery = AssetGallery('colorLookGallery', min_cell_w=86, max_rows=1)
+
+        # Screen A: Clean single row of 4-5 Look preset cards (never sprawling 11 cards in wide Dual-Screen)
+        self.color_look_gallery = AssetGallery('colorLookGallery', min_cell_w=64, max_rows=1, max_cols=5)
         self.color_look_gallery.setAccessibleName(tr('Color look presets'))
         self._populate_color_look_gallery()
         self.color_look_gallery.itemClicked.connect(self._on_color_look_activated)
@@ -3767,27 +3992,39 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.color_look_gallery.addRequested.connect(self._on_color_look_add)
         locale_events.changed.connect(self._populate_color_look_gallery)
         colorlayout.addWidget(self.color_look_gallery)
-        # Keep the two source corrections together and the two LUT actions
-        # together. A single row of four buttons widened every inspector tab.
-        color_actions = QtWidgets.QGridLayout()
-        color_actions.setSpacing(4)
+
+        self._color_actions_row = QWidget()
+        color_actions = QHBoxLayout(self._color_actions_row)
+        color_actions.setSpacing(6)
         color_actions.setContentsMargins(0, 0, 0, 0)
         self.auto_balance_button = self._button(tr('Auto Balance'), self.auto_balance_selected_clip)
-        self.auto_balance_button.setMinimumWidth(0); self.auto_balance_button.setStyleSheet('padding: 4px 6px;')
+        self.auto_balance_button.setMinimumWidth(0); self.auto_balance_button.setStyleSheet('padding: 4px 8px;')
         self.shot_match_button = self._button(tr('Shot Match'), self.shot_match_to_reference)
-        self.shot_match_button.setMinimumWidth(0); self.shot_match_button.setStyleSheet('padding: 4px 6px;')
+        self.shot_match_button.setMinimumWidth(0); self.shot_match_button.setStyleSheet('padding: 4px 8px;')
         self.shot_match_button.setToolTip(tr('Match current clip exposure, contrast, saturation & color balance to the captured Reference Still.'))
+        for button in (self.auto_balance_button, self.shot_match_button):
+            button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+            color_actions.addWidget(button, 1)
+        colorlayout.addWidget(self._color_actions_row)
+
+        self.color_lut_drawer_toggle = QCheckBox(tr('LUT & Camera Library'))
+        self.color_lut_drawer_toggle.setChecked(False)
+        self.color_lut_drawer_toggle.hide()
+        self.color_lut_drawer = QWidget()
+        lut_drawer_v = QVBoxLayout(self.color_lut_drawer)
+        lut_drawer_v.setContentsMargins(0, 0, 0, 0)
+        lut_drawer_v.setSpacing(4)
+        lut_btn_row = QHBoxLayout(); lut_btn_row.setContentsMargins(0, 0, 0, 0); lut_btn_row.setSpacing(4)
         self.export_lut_quick_button = self._button(tr('Export LUT'), self.export_grade_cube_lut)
         self.export_lut_quick_button.setToolTip(tr('Export grade as .cube LUT…'))
         self.export_lut_quick_button.setMinimumWidth(0); self.export_lut_quick_button.setStyleSheet('padding: 4px 6px;')
         self.import_lut_folder_button = self._button(tr('Import LUT folder'), self.import_lut_folder)
         self.import_lut_folder_button.setToolTip(tr('Scan a local folder and validate every .cube LUT before adding it to the color library.'))
         self.import_lut_folder_button.setMinimumWidth(0); self.import_lut_folder_button.setStyleSheet('padding: 4px 6px;')
-        for index, button in enumerate((self.auto_balance_button, self.shot_match_button,
-                                        self.export_lut_quick_button, self.import_lut_folder_button)):
+        for button in (self.export_lut_quick_button, self.import_lut_folder_button):
             button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
-            color_actions.addWidget(button, index // 2, index % 2)
-        colorlayout.addLayout(color_actions)
+            lut_btn_row.addWidget(button, 1)
+        lut_drawer_v.addLayout(lut_btn_row)
         self.lut_library_choice = QComboBox()
         self.lut_library_choice.setAccessibleName(tr('Imported LUT library'))
         self.lut_library_choice.addItem(tr('Choose an imported LUT…'), '')
@@ -3795,15 +4032,27 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self._populate_bundled_lut_library()
         self.lut_library_choice.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.lut_library_choice.setMinimumContentsLength(12)
-        colorlayout.addWidget(self.lut_library_choice)
+        lut_drawer_v.addWidget(self.lut_library_choice)
         self.camera_lut_button = self._button(tr('Camera LUTs · manufacturer downloads…'), self.camera_lut_dialog)
         self.camera_lut_button.setMinimumWidth(0)
         self.camera_lut_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
-        colorlayout.addWidget(self.camera_lut_button)
+        lut_drawer_v.addWidget(self.camera_lut_button)
+        self.color_lut_drawer.hide()
+        self.color_lut_drawer_toggle.toggled.connect(self.color_lut_drawer.setVisible)
+
+        # Dual-Screen Wide Grading Console container (hidden in Standard/Portrait; shows Left Wheels + Right Curves side-by-side in Dual-Screen!)
+        self._color_wide_active = False
+        self.color_wide_host = QWidget()
+        self._color_wide_layout = QHBoxLayout(self.color_wide_host)
+        self._color_wide_layout.setContentsMargins(0, 0, 0, 0)
+        self._color_wide_layout.setSpacing(10)
+        self.color_wide_host.hide()
+        colorlayout.addWidget(self.color_wide_host)
+
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
         colorlayout.addWidget(self.color_tabs)
-        basic = QWidget(); colorform = QFormLayout(basic); colorform.setVerticalSpacing(3); self.color_tabs.addTab(basic, tr('Basic'))
+        basic = QWidget(); self._color_basic_page = basic; colorform = QFormLayout(basic); colorform.setVerticalSpacing(3); self.color_tabs.addTab(basic, tr('Basic'))
         self.grade_spins = {}
         self.grade_sliders = {}
         basic_slider_specs = {
@@ -3843,14 +4092,14 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.contrast_pivot_note = QLabel(tr('Encoded Rec.709 RGB, not linear light. Pivot has no effect at Contrast 1.'), self._hidden_notes_holder)
                 self.contrast_pivot_note.setStyleSheet('color: #7c7896; font-size: 8pt;')
                 self.contrast_pivot_note.setWordWrap(True); self.contrast_pivot_note.hide()
-        wheels = QWidget(); wheel_layout = QVBoxLayout(wheels); wheel_layout.setSpacing(6); self.color_tabs.addTab(wheels, tr('Wheels'))
+        wheels = QWidget(); self._color_wheels_page = wheels; wheel_layout = QVBoxLayout(wheels); wheel_layout.setContentsMargins(0, 4, 0, 2); wheel_layout.setSpacing(6); self.color_tabs.addTab(wheels, tr('Wheels'))
         hint = QLabel(tr('DaVinci Resolve Wheels · Primaries (Lift / Gamma / Gain / Offset) + Log (Shadows / Midtones / Highlights) + Color Boost.\nHold Shift while dragging any wheel for 0.2× micro-precision fine tuning.')); hint.setWordWrap(True); self.wheel_formula = hint
         wheels.setToolTip(hint.text())
 
         # DaVinci Resolve multi-group switcher: Primaries (2×2) | Log Wheels (2×2) | Precision Zoom (Large Single Wheel)
         grp_row = QHBoxLayout(); grp_row.setSpacing(3); grp_row.setContentsMargins(0, 0, 0, 0)
         self.wheel_group_buttons = {}
-        self.wheel_group_stack = QtWidgets.QStackedWidget()
+        self.wheel_group_stack = AdaptiveStackedWidget()
         for grp_idx, (grp_key, grp_lbl, grp_tip) in enumerate((
             ('primaries', 'Primaries', 'DaVinci Primary Color Wheels: Lift, Gamma, Gain & Global Offset (2×2 large precision deck).'),
             ('log', 'Log Wheels', 'DaVinci Log Color Wheels: Shadows, Midtones, Highlights & Color Boost / Midtone Detail.'),
@@ -3995,7 +4244,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         legacy.setToolTip(tr('Compatibility control: 2^value gain on encoded RGB, after linear controls. Not linear exposure.'))
         self.grade_spins['exposure'] = legacy
         wheel_layout.addStretch()
-        curves = QWidget(); curve_layout = QVBoxLayout(curves); curve_layout.setSpacing(5); self.color_tabs.addTab(curves, tr('Curves'))
+        curves = QWidget(); self._color_curves_page = curves; curve_layout = QVBoxLayout(curves); curve_layout.setContentsMargins(0, 4, 0, 2); curve_layout.setSpacing(5); self.color_tabs.addTab(curves, tr('Curves'))
         self.curve_choice = QComboBox(); self.curve_choice.addItems([tr('Master'), tr('Red'), tr('Green'), tr('Blue'), tr('Hue vs Hue'), tr('Hue vs Saturation')]); self.curve_choice.currentIndexChanged.connect(self.refresh_curve); self.curve_choice.hide(); curve_layout.addWidget(self.curve_choice)
         curve_pill_row = QHBoxLayout(); curve_pill_row.setSpacing(3); curve_pill_row.setContentsMargins(0, 0, 0, 0)
         self.curve_channel_pills = []
@@ -4044,21 +4293,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.selective_curve_control = SelectiveCurveControl(); self.selective_curve_control.committed.connect(self.apply_selective_curve); self.selective_curve_control.pick_requested.connect(self.open_color_picker); curve_layout.addWidget(self.selective_curve_control); self.selective_curve_control.hide()
         hint = QLabel(tr('Drag points · double-click to add\nRight-click / Delete to remove interior points.\nPiecewise linear; endpoints keep x = 0 and 1.'), self._hidden_notes_holder); hint.setWordWrap(True); hint.hide(); self.custom_curve_hint = hint
         self.reset_curve_button = self._button(tr('Reset this curve'), self.reset_current_curve); curve_layout.addWidget(self.reset_curve_button); curve_layout.addStretch()
-        self.color_tabs.setCurrentIndex(1)
-        colorlayout.addWidget(self.build_white_balance_controls())
-        colorlayout.addWidget(self.build_grade_transfer_controls())
-        self.frame_grade_preview_button = self._button(tr('Current-frame grade preview…'), self.open_frame_grade_preview)
-        self.frame_grade_preview_button.setToolTip(tr('Explicit selected-clip still after the full grade and LUT, before effects and compositing. Refresh after adjustments; use Build preview for the full timeline.'))
-        colorlayout.addWidget(self.frame_grade_preview_button)
-        colorlayout.addWidget(self.build_input_color_controls())
-        self.stack_label = QLabel(tr('FIXED CORRECTION ORDER\n709 decode → neutral-reference white balance → linear exposure → RGB lift/gain, gamma → 709 encode → legacy gain / contrast around pivot / saturation / balance / tones → master + RGB curves → hue / saturation curves → joint qualifier → LUT (bounded domain) → clip / quantize\nSDR Rec.709 only · no HDR / OCIO management'))
-        self.stack_label.setWordWrap(True); self.stack_label.setStyleSheet('color: #9491a8; font-size: 9pt;'); self.color_details = QWidget(); details_layout = QVBoxLayout(self.color_details); details_layout.addWidget(self.stack_label); details_layout.addWidget(self.wheel_formula)
-        legacy_form = QFormLayout(); legacy_form.addRow(tr('Legacy code gain · log2'), legacy); details_layout.addLayout(legacy_form)
-        self.color_details_toggle = QCheckBox(tr('Advanced · processing details')); self.color_details_toggle.toggled.connect(self.color_details.setVisible); colorlayout.addWidget(self.color_details_toggle); colorlayout.addWidget(self.color_details); self.color_details.hide()
-        self.lut_controls = QWidget(); lut_layout = QVBoxLayout(self.lut_controls); lut_layout.setContentsMargins(0, 0, 0, 0); lut_layout.setSpacing(4)
+
+        # Studio 2.2 Screen A: Dedicated 4th sub-tab 'LUT' + Collapsible Drawer for WB / Transfer / Input / Qualifier
+        self.lut_controls = QWidget(); self._color_lut_page = self.lut_controls
+        lut_layout = QVBoxLayout(self.lut_controls); lut_layout.setContentsMargins(0, 4, 0, 2); lut_layout.setSpacing(5)
         self.lut_label = QLabel(tr('No LUT')); self.lut_label.setWordWrap(True); self.lut_label.setStyleSheet('color: #9e9aba; font-size: 8.5pt;'); lut_layout.addWidget(self.lut_label)
         lut_layout.addWidget(self._button(tr('Load .cube LUT…'), self.choose_lut))
-        self.lut_before_grade = QCheckBox(tr('Apply LUT before creative controls'))
+        self.lut_before_grade = ToggleSwitch(tr('Apply LUT before creative controls'))
         self.lut_before_grade.toggled.connect(lambda value: self.apply_color_field('lut_before_grade',value))
         lut_layout.addWidget(self.lut_before_grade)
         export_lut_btn = self._button(tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
@@ -4076,25 +4317,98 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         lut_form.addRow(self.lut_strength_slider)
         lut_layout.addLayout(lut_form)
         self.remove_lut_button = self._button(tr('Remove LUT'), lambda: self.apply_color_field('lut_path', ''))
-        lut_layout.addWidget(self.remove_lut_button); colorlayout.addWidget(self.lut_controls)
+        lut_layout.addWidget(self.remove_lut_button)
+        lut_layout.addWidget(self.color_lut_drawer_toggle)
+        lut_layout.addWidget(self.color_lut_drawer)
+        lut_layout.addStretch()
+        self.color_tabs.addTab(self.lut_controls, tr('LUT'))
+        self.color_tabs.setCurrentIndex(1)
+
+        # Collapsible Drawer keeps first-screen Color Wheels 100% pure like Screen A
+        self.color_advanced_drawer = CollapsibleDrawer(tr('Advanced Color (WB · Input · LUT · Transfer)'), expanded=False)
+        cadv = self.color_advanced_drawer.body_layout
+        cadv.addWidget(self.build_white_balance_controls())
+        cadv.addWidget(self.build_grade_transfer_controls())
+        self.frame_grade_preview_button = self._button(tr('Current-frame grade preview…'), self.open_frame_grade_preview)
+        self.frame_grade_preview_button.setToolTip(tr('Explicit selected-clip still after the full grade and LUT, before effects and compositing. Refresh after adjustments; use Build preview for the full timeline.'))
+        cadv.addWidget(self.frame_grade_preview_button)
+        cadv.addWidget(self.build_input_color_controls())
+        self.stack_label = QLabel(tr('FIXED CORRECTION ORDER\n709 decode → neutral-reference white balance → linear exposure → RGB lift/gain, gamma → 709 encode → legacy gain / contrast around pivot / saturation / balance / tones → master + RGB curves → hue / saturation curves → joint qualifier → LUT (bounded domain) → clip / quantize\nSDR Rec.709 only · no HDR / OCIO management'))
+        self.stack_label.setWordWrap(True); self.stack_label.setStyleSheet('color: #9491a8; font-size: 9pt;'); self.color_details = QWidget(); details_layout = QVBoxLayout(self.color_details); details_layout.addWidget(self.stack_label); details_layout.addWidget(self.wheel_formula)
+        legacy_form = QFormLayout(); legacy_form.addRow(tr('Legacy code gain · log2'), legacy); details_layout.addLayout(legacy_form)
+        self.color_details_toggle = QCheckBox(tr('Advanced · processing details'))
+        self.color_details_toggle.toggled.connect(lambda on: (self.color_advanced_drawer.set_expanded(True) if on else None, self.color_details.setVisible(on)))
+        cadv.addWidget(self.color_details_toggle); cadv.addWidget(self.color_details); self.color_details.hide()
         self.qualifier_button = self._button(tr("Hue / saturation / luma qualifier…"), self.open_qualifier)
-        colorlayout.addWidget(self.qualifier_button)
+        cadv.addWidget(self.qualifier_button)
         self.window_animation_button = self._button(tr("Window animation…"), self.open_window_animation)
-        colorlayout.addWidget(self.window_animation_button)
-        self.reset_color_button = self._button(tr('Reset color'), self.reset_grade); colorlayout.addWidget(self.reset_color_button)
-        colorlayout.addStretch(1)  # Keep wrapped control groups at their height for the actual inspector width.
-        self.inspector_tabs.addTab(grade, _ui_icon('icon-tab-color.svg'), tr('Color'))
+        cadv.addWidget(self.window_animation_button)
+        self.reset_color_button = self._button(tr('Reset color'), self.reset_grade); cadv.addWidget(self.reset_color_button)
+        colorlayout.addWidget(self.color_advanced_drawer)
+        colorlayout.addStretch(1)
+
+        # Studio 2.2 Dedicated Flat Mask Tab
+        mask_scroll = QScrollArea(); mask_scroll.setWidgetResizable(True); mask_scroll.setMinimumWidth(275)
+        mask_scroll.setObjectName('maskInspectorPanel')
+        mask_wrap = QWidget(); mask_v = QVBoxLayout(mask_wrap); mask_v.setContentsMargins(8, 6, 8, 6); mask_v.setSpacing(6)
+        self.mask_clip_name = QLabel(tr('Select a timeline clip'))
+        self.mask_clip_name.setObjectName('clipIdentityCard')
+        self.mask_clip_name.setWordWrap(False)
+        self.mask_clip_name.setMinimumWidth(0)
+        self.mask_clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        mask_v.addWidget(self.mask_clip_name)
         self.mask_key_panel = self.build_mask_key_panel()
-        self.inspector_tabs.addTab(self.mask_key_panel, mask_shape_icon('ellipse'), tr('Mask & Key'))
-        self.inspector_tabs.setCurrentIndex(1)
+        mask_v.addWidget(self.mask_key_panel)
+        mask_v.addStretch()
+        mask_scroll.setWidget(mask_wrap)
+        self.mask_panel = mask_scroll
+
+        self._edit_page = editing
+        self._color_page = grade
+        self.inspector_tabs = _InspectorTabProxy(self, (editing, grade, self.mask_key_panel))
+        self.inspector_tabs.currentChanged.connect(self._sync_inspector_subtab_chrome)
         self._roll_other_panels = tuple(edit_layout.itemAt(i).widget() for i in range(edit_layout.count())
             if edit_layout.itemAt(i).widget() is not None and edit_layout.itemAt(i).widget() is not roll) + (grade, self.mask_key_panel)
         layout.addStretch(); return scroll
 
+    def set_color_wide_mode(self, wide: bool) -> None:
+        """Screen D Display 1: Show Left 2x2 Color Wheels + Right Live RGB Curves simultaneously in Dual-Screen."""
+        flag = bool(wide) and getattr(self, 'workspace_mode', 'simple') == 'professional'
+        if not hasattr(self, 'color_wide_host') or flag == getattr(self, '_color_wide_active', False):
+            return
+        self._color_wide_active = flag
+        if flag:
+            # Extract Wheels & Curves from color_tabs into side-by-side 2-column grading console (Screen D Display 1)
+            for page in (self._color_wheels_page, self._color_curves_page):
+                idx = self.color_tabs.indexOf(page)
+                if idx >= 0:
+                    self.color_tabs.removeTab(idx)
+            self._color_wide_layout.addWidget(self._color_wheels_page, 11)
+            self._color_wide_layout.addWidget(self._color_curves_page, 9)
+            self._color_wheels_page.show()
+            self._color_curves_page.show()
+            self.color_look_gallery.hide()
+            self._color_actions_row.hide()
+            self.color_wide_host.show()
+            self.color_tabs.hide()
+        else:
+            for page in (self._color_wheels_page, self._color_curves_page):
+                self._color_wide_layout.removeWidget(page)
+            self.color_wide_host.hide()
+            self.color_look_gallery.show()
+            self._color_actions_row.show()
+            if self.color_tabs.indexOf(self._color_wheels_page) < 0:
+                self.color_tabs.insertTab(1, self._color_wheels_page, tr('Wheels'))
+            if self.color_tabs.indexOf(self._color_curves_page) < 0:
+                self.color_tabs.insertTab(2, self._color_curves_page, tr('Curves'))
+            self.color_tabs.show()
+            self.color_tabs.tabBar().setVisible(getattr(self, 'workspace_mode', 'simple') == 'professional')
+            self.color_tabs.setCurrentIndex(1)
+
     def _build_audio_panel(self):
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setMinimumWidth(275)
         scroll.setObjectName('audioPanel')
-        content = QWidget(); layout = QVBoxLayout(content); scroll.setWidget(content)
+        content = QWidget(); layout = QVBoxLayout(content); layout.setContentsMargins(8, 6, 8, 6); layout.setSpacing(6); scroll.setWidget(content)
         self.audio_clip_name = QLabel(tr('Select a timeline clip'))
         self.audio_clip_name.setObjectName('clipIdentityCard')
         self.audio_clip_name.setWordWrap(True)
@@ -4103,9 +4417,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         # picture has no source sound regardless of its gain or fade settings.
         self.source_audio_status = plain_label('')
         layout.addWidget(self.source_audio_status)
-        audio = QGroupBox(tr('Clip audio')); self.audio_group = audio; aform = QFormLayout(audio)
+        audio = QWidget(); self.audio_group = audio; aform = QFormLayout(audio); aform.setContentsMargins(0, 0, 0, 0); aform.setVerticalSpacing(5)
         self.gain = QDoubleSpinBox(); self.gain.setRange(-96, 24); self.gain.setSuffix(' dB'); self.gain.setKeyboardTracking(False); self.gain.valueChanged.connect(self.apply_audio)
-        self.mute = QCheckBox(tr('Mute this clip')); self.mute.toggled.connect(self.apply_audio)
+        self.mute = ToggleSwitch(tr('Mute this clip')); self.mute.toggled.connect(self.apply_audio)
         self.fade_in = QSpinBox(); self.fade_in.setRange(0, 100_000_000); self.fade_in.setKeyboardTracking(False); self.fade_in.valueChanged.connect(self.apply_audio)
         self.fade_out = QSpinBox(); self.fade_out.setRange(0, 100_000_000); self.fade_out.setKeyboardTracking(False); self.fade_out.valueChanged.connect(self.apply_audio)
         self.separate_source_audio_button = self._button(tr('Separate source audio…'), self.open_source_audio_separation)
@@ -4116,9 +4430,17 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         build_audio_polish_controls(self, aform)
         aform.addRow(self.separate_source_audio_button)
         aform.addRow(self.audio_gain_button)
-        aform.addRow(tr('Gain'), self.gain); aform.addRow(self.mute); aform.addRow(tr('Fade in · frames'), self.fade_in); aform.addRow(tr('Fade out · frames'), self.fade_out)
+        # Tuck exact numeric frame spinboxes cleanly inside a collapsed drawer so Screen B stays sleek
+        self.audio_fine_drawer = CollapsibleDrawer(tr('Clip audio'), expanded=False)
+        fine_form = QFormLayout(); fine_form.setContentsMargins(0, 0, 0, 0); fine_form.setVerticalSpacing(4)
+        fine_form.addRow(tr('Gain'), self.gain)
+        fine_form.addRow(self.mute)
+        fine_form.addRow(tr('Fade in · frames'), self.fade_in)
+        fine_form.addRow(tr('Fade out · frames'), self.fade_out)
         self.speech_info_button = self._button(tr('Inspect voice provenance…'), self.inspect_speech)
-        aform.addRow(self.speech_info_button)
+        fine_form.addRow(self.speech_info_button)
+        self.audio_fine_drawer.body_layout.addLayout(fine_form)
+        aform.addRow(self.audio_fine_drawer)
         layout.addWidget(audio)
         layout.addStretch()
         return scroll
@@ -4187,6 +4509,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'timeline.snapping': 'icon-snap.svg',
             'timeline.analyze_audio': 'icon-tab-audio.svg',
         }
+        linked_av_cmds = (
+            'edit.separate_audio', 'edit.reattach_audio', 'edit.link_av',
+            'edit.unlink_av', 'edit.joint_slip', 'edit.audio_roll',
+        )
         for command_id, command in COMMANDS.items():
             action = QAction(tr(command.label), self)
             if command_id in command_icons:
@@ -4195,12 +4521,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             if command_id == 'timeline.snapping':
                 action.setCheckable(True)
             self.shortcuts.register_action(command_id, action)
-            if command_id not in ('edit.split_all', 'edit.ripple_trim_start', 'edit.ripple_trim_end'):
+            if command_id not in ('edit.split_all', 'edit.ripple_trim_start', 'edit.ripple_trim_end', *linked_av_cmds):
                 target_menu = audio_menu if command_id in ('timeline.master_gain', 'timeline.analyze_audio') else menus[command.category]
                 target_menu.addAction(action)
         self.mixer_action = QAction(_ui_icon('icon-tab-audio.svg'), tr('Mixer…'), self)
         self.mixer_action.triggered.connect(lambda: open_mixer(self))
         audio_menu.addAction(self.mixer_action)
+        audio_menu.addSeparator()
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Remove silent pauses…'), self.remove_silence_selected_clip)
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Normalize audio (−14 LUFS)…'), self.normalize_selected_clip_loudness)
+        audio_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Auto-duck music under voice (−8 dB)'), self.auto_duck_selected_music)
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -4210,7 +4540,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.range_preview_action.triggered.connect(self.open_range_preview)
         menus['Playback'].addAction(self.range_preview_action)
         from .ui_live_playback import add_quality_menu
-        add_quality_menu(self, menus['Playback'])
+        quality_menu = add_quality_menu(self, menus['Playback'])
+        if hasattr(self, 'live_quality_button'):
+            self.live_quality_button.clicked.disconnect()
+            self.live_quality_button.setMenu(quality_menu)
         range_menu = QtWidgets.QMenu(self.range_preview_button)
         range_menu.addAction(self.range_preview_action)
         range_menu.addSeparator()
@@ -4252,6 +4585,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
+        linked_menu = menus['Edit'].addMenu(_ui_icon('icon-tab-audio.svg'), tr('Audio / Video Linking'))
+        linked_menu.setToolTipsVisible(True)
+        for cmd_id in linked_av_cmds:
+            linked_menu.addAction(self.shortcuts.actions[cmd_id])
         trim_menu = menus['Edit'].addMenu(_ui_icon('icon-split.svg'), tr('Pro Trim & Razor'))
         trim_menu.addAction(self.shortcuts.actions['edit.split_all'])
         trim_menu.addAction(self.shortcuts.actions['edit.ripple_trim_start'])
@@ -4332,7 +4669,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             view.currentItemChanged.connect(lambda *_: self.shortcuts.update_enabled())
         helpmenu = self.menuBar().addMenu(tr('Help'))
         palette_action = self.shortcuts.actions['app.command_palette']
-        helpmenu.addAction(palette_action)
         self.palette_button.setToolTip(palette_action.toolTip())
         palette_action.changed.connect(lambda: self.palette_button.setToolTip(palette_action.toolTip()))
         self.check_updates_action = QAction(tr('Check for updates…'), self)
@@ -5098,8 +5434,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             for panel in self._roll_other_panels: panel.setEnabled(False)
             self.inspector_tabs.setCurrentIndex(0)
             self.clip_name.setText(tr('Two linked A/V pairs · shared-cut roll only'))
-        if hasattr(self, 'audio_clip_name'):
-            self.audio_clip_name.setText(self.clip_name.text())
+        for lbl_name in ('audio_clip_name', 'color_clip_name', 'mask_clip_name'):
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None:
+                text = self.clip_name.text()
+                if lbl_name in ('color_clip_name', 'mask_clip_name'):
+                    text = ' · '.join(p.strip() for p in text.splitlines() if p.strip())
+                lbl.setText(text)
         self.refresh_track_lock_controls()
         self._refresh_clip_quick_tools(roll_only=roll_only)
         self._refresh_compound_group_toolbar()
@@ -6382,6 +6723,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         job._progress_cancel_requested = False
         self._progress_job = job
         self.progress_label.setText(label); self.progress_bar.setValue(0)
+        self._set_progress_active(True)
         current = is_current or (lambda: True)
         job._is_current = current
         job.progress.connect(lambda p: self._update_job_progress(job, p))
@@ -6392,6 +6734,68 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         # result can emit finished. Late connections can miss that signal.
         if before_start is not None: before_start(job)
         job.start(); self.update_playback_controls(); return job
+
+    def _set_progress_active(self, active: bool):
+        if hasattr(self, 'progress_bar'):
+            self.progress_bar.setVisible(active)
+        if hasattr(self, 'cancel_button'):
+            self.cancel_button.setVisible(active)
+
+    def _toggle_scopes_panel(self, *_):
+        if not hasattr(self, 'scopes') or not hasattr(self, 'scopes_toggle_button'):
+            return
+        show = bool(self.scopes_toggle_button.isChecked())
+        self.scopes.setVisible(show)
+        if show and hasattr(self, 'video'):
+            proxy_img = getattr(self.video, 'proxy_image', None)
+            if proxy_img is not None and not proxy_img.isNull() and self.video.frame_provenance is None:
+                self.scopes.set_live_proxy(proxy_img)
+
+    def _sync_inspector_subtab_chrome(self, index: int = 0):
+        if hasattr(self, 'clip_quick_tools'):
+            self.clip_quick_tools.setVisible(index == 0)
+
+    def _is_left_asset_panel(self, widget) -> bool:
+        panels = getattr(self, '_left_asset_panels', None)
+        if not panels or widget is None:
+            return False
+        return any(panel is widget for panel in panels.values())
+
+    def active_asset_panel(self):
+        stack = getattr(self, 'left_asset_stack', None)
+        return stack.currentWidget() if stack is not None else None
+
+    def open_asset_panel(self, target):
+        """Switch the Left Asset Library Hub strictly independently of the Right Property Inspector."""
+        panels = getattr(self, '_left_asset_panels', None)
+        stack = getattr(self, 'left_asset_stack', None)
+        if not panels or stack is None:
+            return
+        key = None
+        if isinstance(target, str):
+            if target in panels:
+                key = target
+        else:
+            for k, panel in panels.items():
+                if panel is target:
+                    key = k
+                    break
+        if key is None:
+            return
+        stack.setCurrentWidget(panels[key])
+        if hasattr(self, 'studio_rail_buttons'):
+            for k, btn in self.studio_rail_buttons.items():
+                btn.setChecked(k == key)
+
+    def _retranslate_studio_rail(self, *_):
+        if not hasattr(self, 'studio_rail_buttons'):
+            return
+        for key, label_key, _icon_name in self._studio_rail_specs:
+            btn = self.studio_rail_buttons.get(key)
+            if btn is not None:
+                text = str(tr(label_key))
+                btn.setText(text)
+                btn.setToolTip(text)
 
     def _update_job_progress(self, job, progress):
         if (job not in self.jobs or self.closing or job.cancel.is_set()
@@ -6425,10 +6829,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             if next_job is not None:
                 self.progress_label.setText(next_job._progress_label)
                 self.progress_bar.setValue(next_job._progress_percent)
+                self._set_progress_active(True)
             elif current:
                 self.progress_label.setText(tr('Canceled · sources unchanged') if job.cancel.is_set() else tr('Ready · local files only'))
                 self.progress_bar.setRange(0, 100)
                 self.progress_bar.setValue(0)
+                self._set_progress_active(False)
         job.deleteLater(); self.update_playback_controls()
         if kind == "sound": self.load_sound_catalog()
         if self.closing and not self.jobs: self._job_close_timer.start(0)
@@ -7092,11 +7498,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if hasattr(self, 'brand_label'):
             self.brand_label.setVisible(w >= 1220)
         if w >= 1340:
-            widths = (96, 114, 98, 132)
+            widths = (86, 128, 90, 118)
         elif w >= 1140:
-            widths = (88, 104, 88, 128)
+            widths = (80, 118, 84, 112)
         else:
-            widths = (72, 92, 78, 120)
+            widths = (70, 98, 76, 106)
         for attr, px in zip(('language_choice', 'canvas_preset_choice', 'layout_mode_choice', 'movie_engine_choice'), widths):
             ctrl = getattr(self, attr, None)
             if ctrl is not None:

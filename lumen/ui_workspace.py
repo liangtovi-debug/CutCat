@@ -153,20 +153,34 @@ class WorkspaceModeMixin:
         professional = mode == 'professional'
         self.workspace_buttons[mode].setChecked(True)
         # Keep widget instances and stable tab indices, including staged values.
-        for index in (1, 2):
+        for index in range(1, self.color_tabs.count()):
             self.color_tabs.setTabVisible(index, professional)
-        self.color_tabs.tabBar().setVisible(professional)
-        # Beauty and Effects stay visible in both Simple and Professional modes.
+        self.color_tabs.tabBar().setVisible(professional and not getattr(self, '_color_wide_active', False))
+        # Beauty stays visible on the Right Inspector and Effects stays visible on the Left Asset Rail in both modes.
         if hasattr(self, 'beauty_panel'):
-            self.side_tabs.setTabVisible(self.side_tabs.indexOf(self.beauty_panel), True)
-        self.side_tabs.setTabVisible(self.side_tabs.indexOf(self.clip_effects_panel), True)
-        self.scopes.setVisible(professional)
-        if professional and hasattr(self, 'video'):
+            b_idx = self.side_tabs.indexOf(self.beauty_panel)
+            if b_idx >= 0:
+                self.side_tabs.setTabVisible(b_idx, True)
+        if hasattr(self, 'studio_rail_buttons') and 'effects' in self.studio_rail_buttons:
+            self.studio_rail_buttons['effects'].setVisible(True)
+        # Studio 2.2 Pure Cinema Monitor: keep inline scopes collapsed by default in Standard mode
+        # (1-click toggle button in monitor bar; auto-opened in Color Studio layout; 4-Up Scopes on Dual-Screen Display 2).
+        show_scopes = bool(professional and getattr(self, '_layout_mode', 'standard') == 'color_studio')
+        self.scopes.setVisible(show_scopes)
+        if hasattr(self, 'scopes_toggle_button'):
+            self.scopes_toggle_button.setVisible(professional)
+            self.scopes_toggle_button.blockSignals(True)
+            self.scopes_toggle_button.setChecked(show_scopes)
+            self.scopes_toggle_button.blockSignals(False)
+        if show_scopes and hasattr(self, 'video'):
             proxy_img = getattr(self.video, 'proxy_image', None)
             if proxy_img is not None and not proxy_img.isNull() and self.video.frame_provenance is None:
                 self.scopes.set_live_proxy(proxy_img)
         self.input_color_group.setVisible(professional)
-        self.lut_controls.setVisible(professional)
+        if self.color_tabs.indexOf(self.lut_controls) < 0:
+            self.lut_controls.setVisible(professional)
+        else:
+            self.color_tabs.setTabVisible(self.color_tabs.indexOf(self.lut_controls), professional)
         self.qualifier_button.setVisible(professional)
         self.window_animation_button.setVisible(professional)
         self.color_details_toggle.setVisible(professional)

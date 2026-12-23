@@ -612,6 +612,8 @@ def test_main_range_header_preserves_scopes_and_comparison_text_at_minimum_windo
     w = window
     set_locale(locale)
     w.set_workspace_mode('professional', persist=False)
+    w.scopes_toggle_button.setChecked(True)
+    w._toggle_scopes_panel()
     activate_synthetic(w, tmp_path)
     w.resize(1000, 700)
     w.side_tabs.setFixedWidth(320)

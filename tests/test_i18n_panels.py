@@ -18,7 +18,7 @@ def test_effect_panels_switch_in_place_without_edits(window, app, tmp_path):
     revision = w.revision
     widgets = (w.effect_kind, w.overlay_start, w.effect_amount, w.stickers_panel, w.clip_effects_panel)
     set_locale('zh-CN')
-    assert w.side_tabs.tabText(w.side_tabs.indexOf(w.stickers_panel)) == '贴纸'
+    assert w.studio_rail_buttons['stickers'].text() == '贴纸'
     assert w.effect_kind.itemText(0) == '高斯模糊'
     assert w.effect_kind.currentData() == 'blur'
     assert w.overlay_keyframes.horizontalHeaderItem(0).text() == '帧'
@@ -29,7 +29,7 @@ def test_effect_panels_switch_in_place_without_edits(window, app, tmp_path):
     assert w.overlay_start.value() == 41 and w.effect_amount.value() == 4.5
     assert w.project.to_dict() == before and w.revision == revision
     set_locale('en')
-    assert w.side_tabs.tabText(w.side_tabs.indexOf(w.stickers_panel)) == 'Stickers'
+    assert w.studio_rail_buttons['stickers'].text() == 'Stickers'
     assert w.effect_kind.itemText(0) == 'Gaussian blur'
     assert 'layer' in w.overlay_list.item(0).text()
     assert widgets == (w.effect_kind, w.overlay_start, w.effect_amount, w.stickers_panel, w.clip_effects_panel)

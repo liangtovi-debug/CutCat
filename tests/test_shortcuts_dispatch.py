@@ -300,7 +300,7 @@ def test_editable_focus_guards_every_global_including_file_commands(
     populate(window, tmp_path)
     window.seek_frame(100)
     if kind == 'caption':
-        window.side_tabs.setCurrentIndex(1)
+        window.open_asset_panel(window.captions_panel)
         control = window.caption_text
     else:
         cls = {'line': QLineEdit, 'plain': QPlainTextEdit, 'rich': QTextEdit,
@@ -337,7 +337,7 @@ def test_native_text_delete_backspace_and_undo_remain_available(make_window, app
     window = make_window()
     populate(window, tmp_path)
     if kind == 'caption':
-        window.side_tabs.setCurrentIndex(1)
+        window.open_asset_panel(window.captions_panel)
         editor = window.caption_text
         get_text = editor.toPlainText
     else:
@@ -552,7 +552,7 @@ def test_caption_list_deletes_only_its_own_active_selection(make_window, app,
     caption = window.editor.add_caption(0, 60, 'Keep or delete deliberately')
     window.changed()
     window.select_clip(clip.id)
-    window.side_tabs.setCurrentIndex(1)
+    window.open_asset_panel(window.captions_panel)
     # A stale displayed row must not authorize deleting either selected clip
     # or caption when the active selection still belongs to the timeline.
     window.caption_list.blockSignals(True)
@@ -719,11 +719,11 @@ def test_voice_catalog_and_actual_popup_cannot_edit_stale_timeline_selection(
     window = make_window()
     clip = populate(window, tmp_path)
     window.seek_frame(100)
-    window.side_tabs.setCurrentIndex(1)
+    window.open_asset_panel(window.captions_panel)
     # Exercise the real populated catalog control without pretending that a
     # synthesis runtime/model has been installed or verified by this fixture.
     window.tts_voice.setEnabled(True)
-    window.side_tabs.widget(1).ensureWidgetVisible(window.tts_voice)
+    window.captions_panel.ensureWidgetVisible(window.tts_voice)
     window.tts_voice.setFocus()
     app.processEvents()
     assert window.tts_voice.hasFocus()

@@ -97,34 +97,40 @@ class SoundsPanelMixin:
         self._sound_was_playing = False
         self.sound_audition.changed.connect(self._sound_audition_changed)
         self.sound_audition.failed.connect(lambda error: self.show_sound_status(tr('Audition failed: {error}', error=error)))
-        wrapper = QWidget(); wrapper.setObjectName('soundsPanel'); outer = QVBoxLayout(wrapper); outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); self.sounds_scroll = scroll; outer.addWidget(scroll, 1)
-        panel = QWidget(); scroll.setWidget(panel); layout = QVBoxLayout(panel)
-        layout.setContentsMargins(5, 2, 5, 6)
-        layout.setSpacing(5)
-        outer.setSpacing(5)
+        wrapper = QWidget(); wrapper.setObjectName('soundsPanel'); outer = QVBoxLayout(wrapper); outer.setContentsMargins(7, 6, 7, 6)
+        outer.setSpacing(6)
+        # Studio 2.2 Screen B header: SFX Library heading + import icon
+        sfx_head = QHBoxLayout(); sfx_head.setContentsMargins(0, 0, 0, 0); sfx_head.setSpacing(6)
+        sfx_title = QLabel(tr('Sound library')); sfx_title.setProperty('sectionHeading', True)
+        self.sound_import_button = self._icon_button(tr('Import local sound…'), 'icon-folder-plus.svg', self.import_sound_dialog, width=26)
+        self.sound_import_button.setToolTip(tr('Local audio only · up to 60 seconds / 64 MiB. Import makes a safe WAV copy; originals stay untouched. Only import audio you have rights to use.'))
+        sfx_head.addWidget(sfx_title)
+        sfx_head.addStretch()
+        sfx_head.addWidget(self.sound_import_button)
+        outer.addLayout(sfx_head)
+
         self.sound_search = QLineEdit(); self.sound_search.setPlaceholderText(tr('Search sounds in Chinese or English…'))
         self.sound_search.setClearButtonEnabled(True)
+        self.sound_search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.sound_search.setAccessibleName(tr('Search sounds'))
+        self.sound_search.setToolTip(tr('Original synthesis and curated external CC0 sounds. Browse, audition, then insert a full sound on a music track.'))
+        outer.addWidget(self.sound_search)
+
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); self.sounds_scroll = scroll; outer.addWidget(scroll, 1)
+        panel = QWidget(); scroll.setWidget(panel); layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         self.sound_category = QComboBox(panel)
         for key, label in CATEGORIES:
             self.sound_category.addItem(tr(label), key)
         self.sound_category.hide()
-        self.sound_search.setToolTip(tr('Original synthesis and curated external CC0 sounds. Browse, audition, then insert a full sound on a music track.'))
-        self.sound_import_button = self._icon_button(tr('Import local sound…'), 'icon-folder-plus.svg', self.import_sound_dialog)
-        self.sound_import_button.setToolTip(tr('Local audio only · up to 60 seconds / 64 MiB. Import makes a safe WAV copy; originals stay untouched. Only import audio you have rights to use.'))
-        search_row = QHBoxLayout()
-        search_row.addWidget(self.sound_search, 1)
-        search_row.addWidget(self.sound_import_button)
-        outer.insertLayout(0, search_row)
+
         cat_grid = QGridLayout()
         cat_grid.setContentsMargins(0, 0, 0, 0)
-        cat_grid.setSpacing(3)
+        cat_grid.setSpacing(4)
         self._sound_cat_pills = {}
         for idx, (key, label) in enumerate(CATEGORIES):
             pill = _SoundCategoryButton(tr(label))
-            pill.setIcon(sound_filter_icon(key))
-            pill.setIconSize(QSize(15, 15))
             pill.setObjectName('soundCatChip')
             pill.setCheckable(True)
             pill.setChecked(idx == 0)
@@ -135,43 +141,56 @@ class SoundsPanelMixin:
             cat_grid.addWidget(pill, idx // 4, idx % 4)
             self._sound_cat_pills[key] = pill
         layout.addLayout(cat_grid)
-        self.sound_list = AssetGallery('soundGallery', sound=True)
+
+        # Studio 2.2 Screen B: 2-column wide waveform cards
+        self.sound_list = AssetGallery('soundGallery', sound=True, min_cell_w=128, max_cols=2, outer_scroll=scroll)
         self.sound_list.setAccessibleName(tr('Sound library'))
         self.sound_list.setAccessibleDescription(tr('Click to audition or stop · + to insert'))
         self.sound_list.itemClicked.connect(self._toggle_sound_card)
         self.sound_list.addRequested.connect(self.insert_sound)
         layout.addWidget(self.sound_list, 1)
+
+        # Keep sound_details updated for tests/accessibility, hidden from cluttering cards
         self.sound_details = QLabel(); self.sound_details.setTextFormat(Qt.TextFormat.PlainText)
         self.sound_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.sound_details.setWordWrap(True); layout.addWidget(self.sound_details)
-        row = QHBoxLayout()
-        self.sound_preview_button = self._icon_button(tr('Audition'), 'icon-play.svg', self.preview_sound)
-        self.sound_stop_button = self._icon_button(tr('Stop audition'), 'icon-stop-audition.svg', self.sound_audition.stop)
-        self.sound_insert_button = self._button(tr('Insert sound'), self.insert_sound, True)
-        self.sound_insert_button.setToolTip(tr('No ripple or overwrite. Overlaps on the same track are rejected. Save the project and keep its .assets folder beside it to carry inserted sounds.'))
+        self.sound_details.setWordWrap(True); self.sound_details.hide(); layout.addWidget(self.sound_details)
+
+        # Studio 2.2 Screen B clean single-row footer: [Track ▾] [Position ▾] [▶][■] [Insert sound]
+        self.sound_preview_button = self._icon_button(tr('Audition'), 'icon-play.svg', self.preview_sound, width=24)
+        self.sound_stop_button = self._icon_button(tr('Stop audition'), 'icon-stop-audition.svg', self.sound_audition.stop, width=24)
         self.sound_volume = QSlider(Qt.Orientation.Horizontal); self.sound_volume.setRange(0, 100); self.sound_volume.setValue(35)
         self.sound_volume.setToolTip(tr('Audition volume only. Timeline gain is unchanged.'))
         self.sound_volume.valueChanged.connect(lambda value: self.sound_audition.set_volume(value / 100))
         self.sound_volume.setAccessibleName(tr('Audition volume'))
-        row.addWidget(self.sound_preview_button)
-        row.addWidget(self.sound_stop_button)
-        row.addWidget(self.sound_volume, 1)
-        row.addWidget(self.sound_insert_button)
+        self.sound_volume.setFixedWidth(52)
+        self.sound_volume.hide()
+
         self.sound_track = QComboBox(); self.sound_track.addItem(tr('Music 1'), 2); self.sound_track.addItem(tr('Music 2'), 3)
+        self.sound_track.setProperty('compactMediaControl', True)
         self.sound_track.setAccessibleName(tr('Target track')); self.sound_track.setToolTip(tr('Target track'))
         self.sound_position = QComboBox()
+        self.sound_position.setProperty('compactMediaControl', True)
         self.sound_position.addItem(tr('At playhead'), 'playhead')
         self.sound_position.addItem(tr('Append to selected track'), 'append')
         self.sound_position.addItem(tr('At exact frame'), 'frame')
         self.sound_position.setAccessibleName(tr('Insert position')); self.sound_position.setToolTip(tr('Insert position'))
-        target_row = QHBoxLayout(); target_row.addWidget(self.sound_track); target_row.addWidget(self.sound_position)
-        outer.addLayout(target_row)
+        self.sound_insert_button = self._button(tr('Insert sound'), self.insert_sound, True)
+        self.sound_insert_button.setToolTip(tr('No ripple or overwrite. Overlaps on the same track are rejected. Save the project and keep its .assets folder beside it to carry inserted sounds.'))
+
         self.sound_start = QSpinBox(); self.sound_start.setRange(0, 100_000_000); self.sound_start.setEnabled(False)
         self.sound_frame_row = QWidget(); frame_layout = QHBoxLayout(self.sound_frame_row); frame_layout.setContentsMargins(0, 0, 0, 0)
         frame_layout.addWidget(QLabel(tr('Start · project frame'))); frame_layout.addWidget(self.sound_start); self.sound_frame_row.hide()
         self.sound_position.currentIndexChanged.connect(lambda _: (self.sound_start.setEnabled(self.sound_position.currentData() == 'frame'), self.sound_frame_row.setVisible(self.sound_position.currentData() == 'frame')))
         outer.addWidget(self.sound_frame_row)
-        outer.addLayout(row)
+
+        bottom_row = QHBoxLayout(); bottom_row.setContentsMargins(0, 2, 0, 0); bottom_row.setSpacing(5)
+        bottom_row.addWidget(self.sound_track, 1)
+        bottom_row.addWidget(self.sound_position, 1)
+        bottom_row.addWidget(self.sound_preview_button)
+        bottom_row.addWidget(self.sound_stop_button)
+        bottom_row.addWidget(self.sound_volume)
+        bottom_row.addWidget(self.sound_insert_button)
+        outer.addLayout(bottom_row)
         layout.addStretch()
         self.sound_status = QLabel(); self.sound_status.setWordWrap(True); self.sound_status.hide(); outer.addWidget(self.sound_status)
         self.sound_list.currentItemChanged.connect(self.select_sound)
@@ -264,7 +283,6 @@ class SoundsPanelMixin:
     def select_sound(self, *_):
         self.sound_audition.stop()
         entry = self.selected_sound()
-        self.sound_details.setVisible(entry is not None)
         if entry:
             if entry.origin == 'external-cc0':
                 rights = tr('External sound · {license}\nAuthor: {author}\nSource: {source_name}',
@@ -284,8 +302,10 @@ class SoundsPanelMixin:
         if not hasattr(self, 'sound_preview_button'):
             return
         present = self.selected_sound() is not None
+        playing = bool(self.sound_audition.sound_id)
         self.sound_preview_button.setEnabled(present)
-        self.sound_stop_button.setEnabled(bool(self.sound_audition.sound_id))
+        self.sound_stop_button.setEnabled(playing)
+        self.sound_volume.setVisible(playing)
         self.sound_insert_button.setEnabled(present)
         self.sound_import_button.setEnabled(self.sound_job is None)
 

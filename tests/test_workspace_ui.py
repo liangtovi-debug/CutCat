@@ -78,7 +78,7 @@ def test_fresh_simple_default_exposes_core_workflows(mode_window, app):
     assert not window.color_tabs.isTabVisible(1)
     assert not window.color_tabs.isTabVisible(2)
     assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.beauty_panel))
-    assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.clip_effects_panel))
+    assert not window.studio_rail_buttons['effects'].isHidden()
     assert window.scopes.isHidden() and window.lut_controls.isHidden()
     assert window.input_color_group.isHidden()
     assert not window.input_color_status.isHidden()
@@ -86,14 +86,14 @@ def test_fresh_simple_default_exposes_core_workflows(mode_window, app):
     assert window.color_details_toggle.isHidden() and window.color_details.isHidden()
     assert window.reset_color_button.text() == 'Reset basic color'
     assert [window.side_tabs.tabText(i) for i in range(window.side_tabs.count())] == [
-        'Picture', 'Captions', 'Audio', 'Beauty', 'Effects', 'Stickers', 'Sounds', 'Local AI',
+        'Picture', 'Grade', 'Beauty', 'Audio', 'Mask',
     ]
-    window.side_tabs.setCurrentIndex(1); app.processEvents()
+    window.open_asset_panel(window.captions_panel); app.processEvents()
     assert not window.caption_text.isHidden()
     assert not window.tts_voice.isHidden()
     assert not window.tts_button.isHidden()
     assert not window.tts_model.isHidden()
-    window.side_tabs.setCurrentWidget(window.ai_panel); app.processEvents()
+    window.open_asset_panel(window.ai_panel); app.processEvents()
     assert window.ai_query.isVisible()
     assert not window.advanced_settings_notice.isVisible()
 
@@ -106,11 +106,14 @@ def test_one_click_professional_exposes_only_implemented_controls(mode_window, a
     assert window.workspace_mode == 'professional'
     assert state(window) == before
     assert window.color_tabs.isTabVisible(1) and window.color_tabs.isTabVisible(2)
+    assert window.color_tabs.isTabVisible(3)
     assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.beauty_panel))
-    assert window.side_tabs.isTabVisible(window.side_tabs.indexOf(window.clip_effects_panel))
+    assert not window.studio_rail_buttons['effects'].isHidden()
+    assert window.scopes_toggle_button.isVisible()
+    window.scopes_toggle_button.click()
+    app.processEvents()
     assert window.scopes.isVisible()
     assert not window.input_color_group.isHidden()
-    assert not window.lut_controls.isHidden()
     assert not window.keyframe_toggle.isHidden()
     assert not window.color_details_toggle.isHidden()
     assert window.keyframe_panel.isHidden()  # Optional detail stays collapsed.
@@ -130,7 +133,7 @@ def test_repeated_switches_preserve_project_history_cache_and_staged_values(mode
     window.preview_paths['graded'] = (window.revision, tmp_path / 'cache.mp4')
     window.set_workspace_mode('professional')
     window.color_tabs.setCurrentIndex(2)
-    window.side_tabs.setCurrentWidget(window.clip_effects_panel)
+    window.open_asset_panel(window.clip_effects_panel)
     window.color_details_toggle.setChecked(True)
     window.keyframe_toggle.setChecked(True)
     window.overlay_transform['x'].setValue(123.4)
@@ -142,7 +145,7 @@ def test_repeated_switches_preserve_project_history_cache_and_staged_values(mode
         app.processEvents()
         assert window.color_details.isHidden() and window.keyframe_panel.isHidden()
         assert window.color_tabs.currentIndex() == 0
-        assert window.side_tabs.currentWidget() is window.clip_effects_panel
+        assert window.active_asset_panel() is window.clip_effects_panel
         assert 'Still used in After preview and export' in window.advanced_settings_notice.text()
         assert '1 enabled clip effect' in window.advanced_settings_notice.text()
         assert '1 disabled clip effect' in window.advanced_settings_notice.text()
@@ -150,7 +153,7 @@ def test_repeated_switches_preserve_project_history_cache_and_staged_values(mode
         window.set_workspace_mode('professional')
         app.processEvents()
         assert window.color_tabs.currentIndex() == 2
-        assert window.side_tabs.currentWidget() is window.clip_effects_panel
+        assert window.active_asset_panel() is window.clip_effects_panel
         assert window.color_details_toggle.isChecked() and window.keyframe_toggle.isChecked()
         assert not window.color_details.isHidden() and not window.keyframe_panel.isHidden()
         assert window.overlay_transform['x'].value() == 123.4

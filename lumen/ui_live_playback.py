@@ -121,6 +121,7 @@ def add_quality_menu(window, playback):
     decoders.triggered.connect(select)
     sizes.triggered.connect(select)
     update()
+    return menu
 
 
 @dataclass

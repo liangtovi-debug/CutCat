@@ -30,6 +30,8 @@ def _solid_rgb(w: int = 32, h: int = 18, val: int = 180) -> bytes:
 def test_live_proxy_frames_update_scopes_without_stale_banner(window, app, tmp_path):
     w = window
     w.set_workspace_mode('professional', persist=False)
+    w.scopes_toggle_button.setChecked(True)
+    w._toggle_scopes_panel()
     w.resize(1366, 860)
     w.show()
     app.processEvents()
@@ -67,7 +69,7 @@ def test_unified_top_bar_and_ai_cut_rename_fit_1000px(window, app, locale):
     assert w.menuBar().cornerWidget(Qt.Corner.TopRightCorner) is w.top_bar_right
     if locale == 'zh-CN':
         assert w.sentence_movie_button.text() == 'AI剪片'
-    for btn in (w.sentence_movie_button, w.quick_movie_button, w.export_button):
+    for btn in (w.sentence_movie_button, w.export_button):
         assert btn.isVisible()
         assert w.rect().contains(btn.mapTo(w, btn.rect().center())), (locale, btn.objectName())
 
@@ -84,16 +86,20 @@ def test_audio_promoted_and_sounds_swapped_before_local_ai(window, app, tmp_path
     w.show()
     app.processEvents()
 
-    # Picture inspector contains Edit, Color, and Mask & Key; Audio is promoted to side_tabs
+    # Picture inspector contains Edit, Color, and Mask & Key; Audio & Beauty live on Right side_tabs,
+    # while Sounds sits before Local AI on the Left Asset Hub rail.
     assert w.inspector_tabs.count() == 3
     assert [w.side_tabs.tabText(i) for i in range(w.side_tabs.count())] == [
-        'Picture', 'Captions', 'Audio', 'Beauty', 'Effects', 'Stickers', 'Sounds', 'Local AI',
+        'Picture', 'Grade', 'Beauty', 'Audio', 'Mask',
     ]
-    assert w.side_tabs.indexOf(w.sounds_panel) < w.side_tabs.indexOf(w.ai_panel)
+    assert w.left_asset_stack.indexOf(w.sounds_panel) < w.left_asset_stack.indexOf(w.ai_panel)
 
     w.set_ui_language('zh-CN', persist=False)
     assert [w.side_tabs.tabText(i) for i in range(w.side_tabs.count())] == [
-        '画面', '字幕', '音频', '美颜', '特效', '贴纸', '音效库', '本地 AI',
+        '画面', '调色', '美颜', '音频', '蒙版',
+    ]
+    assert [w.studio_rail_buttons[k].text() for k in ('media', 'sounds', 'captions', 'stickers', 'effects', 'ai')] == [
+        '媒体', '音效', '字幕', '贴纸', '特效', 'AI',
     ]
 
     populate(w, tmp_path)

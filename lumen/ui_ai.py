@@ -139,6 +139,12 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.ai_quick_tools.actionTriggered.connect(self._trigger_ai_quick_tool)
         locale_events.changed.connect(self._populate_ai_quick_tools)
         layout.addWidget(self.ai_quick_tools)
+
+        # Studio 2.2: One-Click Movie & AI Engine selector live cleanly inside the Left AI Hub
+        self._ai_quick_movie_row = QHBoxLayout()
+        self._ai_quick_movie_row.setContentsMargins(0, 0, 0, 0)
+        self._ai_quick_movie_row.setSpacing(5)
+        layout.addLayout(self._ai_quick_movie_row)
         from .ui_transcript_edit import open_transcript_edit
         draft_tools = QHBoxLayout()
         self.transcript_edit_button = self._button(tr('Transcript edit'), lambda: open_transcript_edit(self))

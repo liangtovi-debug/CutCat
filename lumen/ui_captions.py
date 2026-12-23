@@ -896,7 +896,7 @@ class CaptionPanelMixin:
         self.edit(lambda: self.editor.apply_caption_position_to_all(new_ox, new_mb))
 
     def select_caption(self, cid):
-        self.side_tabs.setCurrentIndex(1)
+        self.open_asset_panel(self.captions_panel)
         for index in range(self.caption_list.count()):
             item = self.caption_list.item(index)
             if item.data(Qt.ItemDataRole.UserRole) == cid:
@@ -1015,7 +1015,7 @@ class CaptionPanelMixin:
             self.import_srt()
 
     def quick_add_caption_at_playhead(self):
-        self.side_tabs.setCurrentIndex(1)
+        self.open_asset_panel(self.captions_panel)
         self.caption_start.setValue(max(0, int(self.timeline.playhead)))
         if not self.caption_text.toPlainText().strip():
             self.caption_text.setPlainText(tr('New subtitle'))

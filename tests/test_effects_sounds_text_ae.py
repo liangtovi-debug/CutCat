@@ -73,15 +73,14 @@ def test_effects_tab_is_visible_next_to_audio_in_both_simple_and_professional(wi
     w = window
     idx_audio = w.side_tabs.indexOf(w.audio_panel)
     idx_beauty = w.side_tabs.indexOf(w.beauty_panel)
-    idx_fx = w.side_tabs.indexOf(w.clip_effects_panel)
-    assert idx_beauty == idx_audio + 1
-    assert idx_fx == idx_beauty + 1
+    assert idx_audio == idx_beauty + 1
+    assert w.left_asset_stack.indexOf(w.clip_effects_panel) >= 0
 
     for mode in ('simple', 'professional'):
         w.set_workspace_mode(mode, persist=False)
         app.processEvents()
         assert w.side_tabs.isTabVisible(idx_beauty)
-        assert w.side_tabs.isTabVisible(idx_fx)
+        assert not w.studio_rail_buttons['effects'].isHidden()
 
 
 def test_expanded_sound_library_has_93_verified_sounds_including_foley():

@@ -573,7 +573,8 @@ def _write_caption_textfile(cache_dir, text: str) -> Path:
 
 def _drawtext_stage(font, textfile, *, font_size: int, color: str, outline_width: int,
                     outline_color: str, line_spacing: int, x_expr: str, y_expr: str,
-                    first: int, stop: int, alpha_expr: str | None = None) -> str:
+                    first: int, stop: int, alpha_expr: str | None = None,
+                    style=None, suppress_box: bool = False) -> str:
     parts = [
         f'drawtext=fontfile={_filter_path(font)}',
         f'textfile={_filter_path(textfile)}',
@@ -587,6 +588,20 @@ def _drawtext_stage(font, textfile, *, font_size: int, color: str, outline_width
         f'x={x_expr}',
         f'y={y_expr}',
     ]
+    if style is not None and not suppress_box and getattr(style, 'box_enabled', False):
+        box_hex = getattr(style, 'box_color', '#0B0D14') or '#0B0D14'
+        box_alpha = max(0.0, min(1.0, float(getattr(style, 'box_opacity', 0.65))))
+        box_pad = max(0, int(getattr(style, 'box_padding', 10)))
+        parts.append('box=1')
+        parts.append(f'boxcolor={box_hex}@{box_alpha:.2f}')
+        parts.append(f'boxborderw={box_pad}')
+    if style is not None and not suppress_box and getattr(style, 'shadow_enabled', False):
+        sh_hex = getattr(style, 'shadow_color', '#000000') or '#000000'
+        sh_off = max(0, int(getattr(style, 'shadow_offset', 3)))
+        if sh_off > 0:
+            parts.append(f'shadowcolor={sh_hex}@0.80')
+            parts.append(f'shadowx={sh_off}')
+            parts.append(f'shadowy={sh_off}')
     if alpha_expr is not None:
         parts.append(f"alpha='{alpha_expr}'")
     parts.append(f"enable='gte(n,{first})*lt(n,{stop})'")
@@ -657,7 +672,7 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
             outline_width=style.outline_width, outline_color=style.outline_color,
             line_spacing=layout.line_spacing,
             x_expr=base_x, y_expr=y_default,
-            first=first, stop=stop,
+            first=first, stop=stop, style=style,
         )]
 
     fi = max(1, min(anim_frames, span // 2))
@@ -868,13 +883,72 @@ def _animated_caption_filters(font, layout, style, cache_dir, *,
             ))
         return result
 
+    if anim == 'karaoke':
+        # Word-by-word / CJK-character karaoke highlight:
+        # 1) Resting base text (with optional bubble box & shadow) across full span
+        # 2) Progressive highlight overlay painted in karaoke_highlight_color over active slice
+        text = layout.text
+        hl_color = getattr(style, 'karaoke_highlight_color', '#FFD84D') or '#FFD84D'
+        result = [_drawtext_stage(
+            font, base_textfile,
+            font_size=style.font_size, color=style.color,
+            outline_width=style.outline_width, outline_color=style.outline_color,
+            line_spacing=layout.line_spacing,
+            x_expr=base_x, y_expr=y_default,
+            first=first, stop=stop, style=style,
+        )]
+        # Partition into word/CJK tokens preserving newlines so highlight aligns left-to-right
+        cut_positions = []
+        i = 0
+        n_txt = len(text)
+        while i < n_txt:
+            ch = text[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if unicodedata.east_asian_width(ch) in ('W', 'F'):
+                i += 1
+                cut_positions.append(i)
+            else:
+                while i < n_txt and not text[i].isspace() and unicodedata.east_asian_width(text[i]) not in ('W', 'F'):
+                    i += 1
+                cut_positions.append(i)
+        if len(cut_positions) <= 1 or span < 2:
+            return result
+        step_count = min(20, len(cut_positions), span)
+        cuts = []
+        for s in range(step_count):
+            idx_pos = min(len(cut_positions) - 1, int(round((s + 1) * len(cut_positions) / step_count)) - 1)
+            cut = cut_positions[idx_pos]
+            if not cuts or cut > cuts[-1]:
+                cuts.append(cut)
+        if cuts[-1] != n_txt:
+            cuts[-1] = n_txt
+        n_steps = len(cuts)
+        for idx, cut in enumerate(cuts):
+            seg_start = first + (idx * span) // n_steps
+            seg_end = (first + ((idx + 1) * span) // n_steps) if idx < n_steps - 1 else stop
+            if seg_end <= seg_start:
+                continue
+            partial = text[:cut]
+            tf = base_textfile if idx == n_steps - 1 else _write_caption_textfile(cache_dir, partial)
+            result.append(_drawtext_stage(
+                font, tf,
+                font_size=style.font_size, color=hl_color,
+                outline_width=style.outline_width, outline_color=style.outline_color,
+                line_spacing=layout.line_spacing,
+                x_expr=base_x, y_expr=y_default,
+                first=seg_start, stop=seg_end, style=style, suppress_box=True,
+            ))
+        return result
+
     return [_drawtext_stage(
         font, base_textfile,
         font_size=style.font_size, color=style.color,
         outline_width=style.outline_width, outline_color=style.outline_color,
         line_spacing=layout.line_spacing,
         x_expr=base_x, y_expr=y_default,
-        first=first, stop=stop,
+        first=first, stop=stop, style=style,
     )]
 
 

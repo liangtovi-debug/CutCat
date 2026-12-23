@@ -74,6 +74,7 @@ class AudioMixerDialog(QDialog):
         self.parameters = {}
         for field, title, low, high, suffix in (
             ('gain_db', 'Input trim', -96, 24, ' dB'),
+            ('denoise_db', 'Speech denoise', 0, 30, ' dB'),
             ('pan', 'Stereo pan · L / R', -100, 100, ' %'),
             ('bass_db', 'Bass · 100 Hz', -18, 18, ' dB'),
             ('mid_db', 'Mid · 1 kHz', -18, 18, ' dB'),

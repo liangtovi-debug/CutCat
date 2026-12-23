@@ -6,7 +6,7 @@
 
 **免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 4K 原画实时预览 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置多模态剪辑 Agent 与 18 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.6-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.7-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
@@ -15,7 +15,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.6 升级亮点](#-v090-beta6-studio-22-核心升级) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.7 升级亮点](#-v090-beta7-全功能补齐核心升级) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -35,7 +35,24 @@
 
 ---
 
-## 🆕 v0.9.0-beta.6 (Studio 2.2) 核心升级
+## 🆕 v0.9.0-beta.7 全功能补齐核心升级
+
+1. **音频工作台闭环：语音降噪 · 免模型人声伴奏分离 · 轨道内联混音台**
+   - 轨道混音引擎（`AudioStrip`）新增 **AI/频谱语音降噪（`highpass + afftdn`）**，并在右侧音频面板内置可折叠 **轨道混音台（人声降噪 / 3 段 EQ / 压缩器 / 完整多轨混音台直达）**，预览、分析与导出共享同一音频图。
+   - 新增免外部模型开箱可用的 **频谱人声与伴奏分离** 及 **一键智能人声降噪**，同时继续兼容可选本地进阶语音模型。
+2. **时间线可视化关键帧轨道 + 统一贝塞尔缓动曲线抽屉 & 多层逐字高亮字幕**
+   - 时间线片段直接绘制 **运动（青色）/ 蒙版（金色）/ 音量（翠绿）菱形关键帧**，时间线工具栏一键展开 **`◆ 关键帧`** 统一编辑器（支持单帧打点/删点/拖动改时 + 交互式贝塞尔 P1/P2 手柄与 6 套缓动预设）。
+   - 字幕系统升级支持 **逐字高亮（卡拉 OK）动画**、**半透明背景气泡框**、**立体阴影**与多轨道层叠标题，所见即所得直出 H.264 / HEVC / ProRes。
+3. **AI 透明人像抠像 · 通用任意物体追踪 · 10-bit ProRes 人像美颜**
+   - 右侧蒙版面板新增一键 **AI 透明人像抠像开关**（免绿幕 Alpha 通道直接叠轨）；新增 **通用物体追踪器**（框选任意非人脸物体，一键将轨迹绑定至画面蒙版、贴纸或字幕）。
+   - 人像精修新增 **三频段多尺度去油光** 与对称精细融合，并正式打通 **ProRes 422 HQ 10-bit SDR 人像美颜导出**。
+4. **专业剪辑操控与零门槛生态闭环**
+   - 完整实现 **J / K / L 多倍速穿梭播放（−4× ～ +4×）**、媒体库右键 **一键生成 720p 代理** + 监视器 **`代理 / 原片`** 一键切换胶囊（导出始终自动使用原片）、批量导出队列直达。
+   - 调色面板新增 **四节点可视化调色流（`01 基础 › 02 色轮 › 03 曲线 › 04 LUT`）**；新增 **离线品牌包（`.ccbrand.json`）**、**开源本地模型管理中心** 与 **FFmpeg 环境检测及引导安装向导**（支持自定义路径持久化与 Windows Winget 一键安装引导）。
+
+---
+
+## ✨ Studio 2.2 影院级界面与左右分离架构亮点
 
 1. **Studio 2.2 影院级界面与左右分离架构全面重构**
    - **彻底分离左侧资源库与右侧检查器**：左侧 48px 图标导航条专注于资源供给（`媒体 / 音效 / 字幕 / 贴纸 / 特效 / AI`），右侧检查器采用 **5 个平铺直达标签**（`画面 | 调色 | 美颜 | 音频 | 蒙版`），切换左侧素材或特效库时不再打断右侧调色/美颜/音频精修。
@@ -46,7 +63,7 @@
    - **双屏专业模式**：主屏启用 **宽幅双栏调色台**（左侧 2×2 全部四组专业色轮 + 右侧实时 RGB 曲线编辑器首屏同屏直调）；副屏独立监看窗口升级 **专业 4-Up 示波器**（RGB 分量 / 亮度波形带 `100/75/50/25/0 IRE` 刻度、矢量示波器含肤色参考线、平滑 RGB 直方图）。
 3. **人像精修美颜、4K 实时预览与轻量安装包**
    - 完整继承并打磨局部人像精修与保守边界美体（详见 [docs/PORTRAIT_PRECISION.zh-CN.md](docs/PORTRAIT_PRECISION.zh-CN.md)）、QtAV 4K 原画实时播放 + DirectML MODNet 实时抠像（256 / 384 / 512 预览精度可选）与 FFmpeg 6/7/8 全版本兼容。
-   - Windows 成品瘦身安装包进一步优化至 **`164.46 MB`**，完整内置 DirectML、OpenColorIO 2.6、QtAV、MODNet、YuNet 与 FriBidi。
+   - Windows 成品瘦身安装包约 **`165 MB`**，完整内置 DirectML、OpenColorIO 2.6、QtAV、MODNet、YuNet 与 FriBidi。
 
 ---
 
@@ -154,10 +171,9 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载 Windows 测试版安装包（免配 Python 环境）
 
-前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-2.2-Beta-Windows-*.zip`（v0.9.0-beta.6 瘦身版约 164 MB，内置 DirectML / OpenColorIO 2.6 / QtAV / MODNet / YuNet）：
+前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.7 瘦身版约 165 MB，内置 DirectML / OpenColorIO 2.6 / QtAV / MODNet / YuNet）：
 1. 解压压缩包到本地目录；
-2. 确保系统已安装 **FFmpeg 与 ffprobe**（兼容 FFmpeg 6 / 7 / 8，加入系统 `PATH` 即可，支持 Winget / Chocolatey / 官方预编译包）；
-3. 双击 `LumenEdit-Draft.exe` 启动剪辑猫（启动即进入工程管理）。
+2. 双击 `LumenEdit-Draft.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
 
 ### 方式二：从源码运行（Windows / macOS）
 

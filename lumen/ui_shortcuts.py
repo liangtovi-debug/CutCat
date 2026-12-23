@@ -27,7 +27,7 @@ _PROFILE_LABELS = {
     'windows': 'Windows · Standard NLE reference',
     'macos': 'macOS · Standard NLE reference',
 }
-_SCOPE = ('Reference subset only. C/V tools, J/K/L shuttle and general ripple trim '
+_SCOPE = ('Reference subset with J/K/L multi-speed shuttle. C/V tools and general ripple trim '
           'are not implemented. Source I/O marks and ripple delete exist, but have no shortcut mapping.')
 _SAFETY = ('Editor shortcuts pause while typing text or numbers, using an IME, '
            'or editing a dialog. Some known OS-reserved combinations are rejected; '

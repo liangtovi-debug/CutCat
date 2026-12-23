@@ -22,6 +22,7 @@ class AudioStrip:
     bass_db: float = 0.
     mid_db: float = 0.
     treble_db: float = 0.
+    denoise_db: float = 0.
     threshold_db: float = -18.
     ratio: float = 1.
     limiter: bool = False
@@ -32,7 +33,7 @@ class AudioStrip:
             raise ValueError('Invalid audio routing or limiter state.')
         for value, lo, hi in (
             (self.gain_db, -96, 24), (self.pan, -1, 1), (self.bass_db, -18, 18),
-            (self.mid_db, -18, 18), (self.treble_db, -18, 18),
+            (self.mid_db, -18, 18), (self.treble_db, -18, 18), (self.denoise_db, 0, 30),
             (self.threshold_db, -48, 0), (self.ratio, 1, 20), (self.ceiling_db, -24, 0),
         ):
             if type(value) not in (int, float) or not lo <= value <= hi or not math.isfinite(value):
@@ -40,6 +41,9 @@ class AudioStrip:
 
     def filters(self) -> list[str]:
         filters = []
+        if self.denoise_db > 0:
+            filters.append('highpass=f=80')
+            filters.append(f'afftdn=nr={self.denoise_db:.12g}:nf=-32')
         if self.gain_db:
             filters.append(f'volume={self.gain_db:.12g}dB:precision=float')
         for freq, amount in ((100, self.bass_db), (1000, self.mid_db), (8000, self.treble_db)):

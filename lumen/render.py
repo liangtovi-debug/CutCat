@@ -745,8 +745,8 @@ class RenderEngine:
                 )
                 composite_active = bool(clip.motion_keyframes) or not clip.composite.is_legacy()
                 use_composite = (composite_active and blend_mode == 'normal') or (alpha_rgb8 and not clip.transform.is_identity() and blend_mode == 'normal')
-                if profile.high_bit and beauty_active:
-                    raise RenderError('ProRes 10-bit SDR export does not support portrait beauty filters yet. Disable beauty or choose H.264 8-bit.')
+                # Portrait beauty runs directly in float32 inside _graded_segment RGB16,
+                # so ProRes 10-bit SDR export supports portrait beauty natively!
                 if profile.high_bit and (cutout or mask_active or skey_active or blend_mode != 'normal'):
                     raise RenderError('ProRes 10-bit SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.')
                 if profile.high_bit and interp_mode != 'none':

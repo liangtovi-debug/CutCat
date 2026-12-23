@@ -20,6 +20,15 @@ from .face_detect import DetectedFace
 _ANALYSIS_LIMIT = 512
 
 
+def combine_bilateral_strength(overall: float, side: float, *, deadzone: float = 0.001) -> float:
+    """Clean-room balanced blending of global + left/right facial feature controls."""
+    g = 0.0 if abs(float(overall)) < deadzone else float(overall)
+    s = 0.0 if abs(float(side)) < deadzone else float(side)
+    if g != 0.0 and s != 0.0:
+        return 0.5 * g + 0.5 * s
+    return g + s
+
+
 def _ramp(value, low, high):
     if np.ndim(value) == 0:
         t = min(1., max(0., (float(value) - low) / (high - low)))
@@ -260,9 +269,23 @@ def _local_detail(rgb, gate, pose, x0, y0, values, *, analysis_limit=_ANALYSIS_L
         base /= mass
         diff = base - luma
         if oil:
-            # Specular peaks above the surrounding diffuse tone only.
-            glare = np.minimum(np.float32(.20), np.maximum(np.float32(0.), -diff - np.float32(.012)))
-            delta -= np.float32(oil * .78) * glare * _ramp(luma, .44, .83)
+            # Clean-room 3-band multi-scale specular shine attenuation:
+            # combines fine hotspot peak, medium oil patch, and broad diffuse reference
+            # so oily glare softens cleanly without flattening natural facial shading.
+            fine_r = max(1, radius // 2)
+            broad_r = min(max(radius * 2, radius + 2), max(w, h))
+            k_fine = (fine_r * 2 + 1,) * 2
+            k_broad = (broad_r * 2 + 1,) * 2
+            base_fine = cv2.blur(luma_w, k_fine) / np.maximum(cv2.blur(weight, k_fine), np.float32(1e-5))
+            base_broad = cv2.blur(luma_w, k_broad) / np.maximum(cv2.blur(weight, k_broad), np.float32(1e-5))
+            peak_fine = np.maximum(np.float32(0.), luma - base_fine - np.float32(.010))
+            peak_med = np.maximum(np.float32(0.), -diff - np.float32(.012))
+            peak_broad = np.maximum(np.float32(0.), luma - base_broad - np.float32(.018))
+            glare = np.minimum(
+                np.float32(.22),
+                np.float32(.45) * peak_med + np.float32(.35) * peak_fine + np.float32(.20) * peak_broad,
+            )
+            delta -= np.float32(oil * .82) * glare * _ramp(luma, .42, .84)
         if repair:
             # A compact red or dark outlier against low-variance skin.
             # A broad color boundary instead gives high local variance.

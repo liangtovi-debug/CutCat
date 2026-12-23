@@ -231,6 +231,8 @@ class MediaBinsMixin:
         self.bin.setAccessibleName(tr('Media results'))
         self.bin.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.bin.itemDoubleClicked.connect(lambda _: self.add_selected_media())
+        self.bin.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.bin.customContextMenuRequested.connect(self._open_media_bin_context_menu)
         self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)
         box.addWidget(self.bin, 1)
 
@@ -658,6 +660,65 @@ class MediaBinsMixin:
             media = by_id.get(item.data(ROLE))
             if media is not None:
                 self._apply_media_icon(item, media)
+
+    def _open_media_bin_context_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        from .ui_proxy_media import open_proxy_media
+        menu = QMenu(self)
+        sel = [m for m in self.project.media if m.id in set(self.selected_media_ids())]
+        has_vid = any(m.has_video and not m.compound_id and m.input_encoding == 'rec709' for m in sel)
+        act_add = menu.addAction(tr('Add to timeline'), self.add_selected_media)
+        act_add.setEnabled(bool(sel))
+        menu.addSeparator()
+        act_gen = menu.addAction(tr('Generate 720p proxy'), lambda: self.quick_generate_proxies_for_selection())
+        act_gen.setEnabled(has_vid and not self.jobs)
+        act_det = menu.addAction(tr('Detach proxy'), lambda: self.quick_detach_proxies_for_selection())
+        act_det.setEnabled(has_vid and not self.jobs)
+        menu.addAction(tr('Proxy media manager…'), lambda: open_proxy_media(self))
+        menu.exec(self.bin.viewport().mapToGlobal(pos))
+
+    def quick_generate_proxies_for_selection(self):
+        from .media import probe
+        from .proxy_media import ProxyMediaStore, proxy_root
+        sel = [m for m in self.project.media if m.id in set(self.selected_media_ids())
+               and m.has_video and not m.compound_id and m.input_encoding == 'rec709']
+        if not sel or self.jobs or self.closing:
+            return
+        store = ProxyMediaStore(proxy_root(self.workspace_settings))
+        paths = [m.path for m in sel]
+        editor, session = self.editor, self.editor.session_id
+        def operation(cancel, progress):
+            for i, path in enumerate(paths):
+                if cancel.is_set():
+                    return
+                origin = probe(path)
+                w_p, h_p = (720, 1280) if origin.height > origin.width else (1280, 720)
+                store.generate(path, width=w_p, height=h_p, cancel=cancel)
+                progress((i + 1) / len(paths))
+        def done(_):
+            if self.editor is editor and editor.session_id == session and not self.closing:
+                self.workspace_settings.setValue('proxy/enabled', True)
+                if hasattr(self, 'proxy_mode_pill'):
+                    self.proxy_mode_pill.setChecked(True)
+                    self.proxy_mode_pill.setText(tr('Proxy'))
+                if hasattr(self, 'quick_monitor'):
+                    self.quick_monitor.stop()
+                    self.quick_monitor.seek(self.timeline.playhead, moved=True)
+                self.statusBar().showMessage(tr('Generated 720p proxy media for {count} clip(s) (export uses originals).', count=len(paths)), 6000)
+        self.start_job(tr('Preparing proxy media…'), operation, done, 'proxy')
+
+    def quick_detach_proxies_for_selection(self):
+        from .proxy_media import ProxyMediaStore, proxy_root
+        sel = [m for m in self.project.media if m.id in set(self.selected_media_ids()) and m.has_video]
+        if not sel:
+            return
+        store = ProxyMediaStore(proxy_root(self.workspace_settings))
+        for m in sel:
+            store.forget(m.path)
+        if hasattr(self, 'quick_monitor'):
+            self.quick_monitor.stop()
+            self.quick_monitor.seek(self.timeline.playhead, moved=True)
+        self.statusBar().showMessage(tr('Detached proxy media for selected clip(s).'), 4000)
 
     def _media_scope_changed(self, current, previous=None):
         self.media_scope = current.data(0, ROLE) if current else ALL_MEDIA

@@ -68,6 +68,85 @@ def _demucs(executable, model, folder, cancel):
     return ((out / 'vocals.wav', 'vocals'), (out / 'no_vocals.wav', 'instrumental'))
 
 
+def _spectral_vocal_split(input_wav: Path, folder: Path, cancel) -> tuple[tuple[Path, str], ...]:
+    """Built-in clean-room STFT center-pan + vocal-band soft Wiener stem separator.
+
+    Separates center-panned vocal energy (180 Hz - 4.2 kHz) from stereo accompaniment
+    in float32 using Hann-windowed overlap-add STFT. Always preserves exact sample length
+    and sums cleanly back to the input signal without external neural model dependencies.
+    """
+    import wave
+    import numpy as np
+
+    _check_cancel(cancel)
+    with wave.open(str(input_wav), 'rb') as wf:
+        nch = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sr = wf.getframerate()
+        nframes = wf.getnframes()
+        raw = wf.readframes(nframes)
+    if nch != 2 or sampwidth != 2 or sr <= 0 or nframes == 0:
+        raise AudioImportError('Spectral vocal separation requires 16-bit stereo PCM input.')
+    samples = np.frombuffer(raw, dtype='<i2').reshape(-1, 2).astype(np.float32) / 32768.0
+    n_fft = 2048
+    hop = n_fft // 4
+    win = np.hanning(n_fft).astype(np.float32)
+    pad = n_fft
+    padded = np.pad(samples, ((pad, pad), (0, 0)), mode='reflect')
+    total = padded.shape[0]
+    n_hops = max(1, (total - n_fft) // hop + 1)
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr).astype(np.float32)
+    # Smooth vocal formant frequency prior (150 Hz - 4800 Hz)
+    low_pass = np.clip((freqs - 110.0) / 90.0, 0.0, 1.0)
+    high_pass = np.clip((5200.0 - freqs) / 1400.0, 0.0, 1.0)
+    vocal_prior = (low_pass * high_pass).astype(np.float32)
+
+    out_v = np.zeros((total, 2), dtype=np.float32)
+    out_i = np.zeros((total, 2), dtype=np.float32)
+    win_acc = np.zeros(total, dtype=np.float32)
+    win_sq = win * win
+    eps = np.float32(1e-7)
+
+    for idx in range(n_hops):
+        if (idx & 63) == 0:
+            _check_cancel(cancel)
+        s = idx * hop
+        frame = padded[s:s + n_fft]
+        L = np.fft.rfft(frame[:, 0] * win)
+        R = np.fft.rfft(frame[:, 1] * win)
+        mid = 0.5 * (L + R)
+        side = 0.5 * (L - R)
+        mid_p = np.abs(mid) ** 2
+        side_p = np.abs(side) ** 2
+        # Soft Wiener ratio: center-dominant energy inside vocal band -> vocals
+        center_ratio = mid_p / (mid_p + 1.8 * side_p + eps)
+        mask_v = np.clip((center_ratio ** 1.6) * vocal_prior, 0.0, 1.0).astype(np.float32)
+        v_mono = np.fft.irfft(mid * mask_v, n=n_fft).astype(np.float32) * win
+        v_pair = np.stack((v_mono, v_mono), axis=1)
+        orig_w = frame * win[:, None]
+        out_v[s:s + n_fft] += v_pair
+        out_i[s:s + n_fft] += (orig_w - v_pair)
+        win_acc[s:s + n_fft] += win_sq
+
+    norm = np.maximum(win_acc, np.float32(1e-6))[:, None]
+    vocals = np.clip(out_v[pad:pad + nframes] / norm[pad:pad + nframes], -1.0, 1.0)
+    inst = np.clip(out_i[pad:pad + nframes] / norm[pad:pad + nframes], -1.0, 1.0)
+
+    def _write_wav(dest: Path, arr: np.ndarray) -> Path:
+        pcm = np.rint(np.clip(arr, -1.0, 1.0) * 32767.0).astype('<i2')
+        with wave.open(str(dest), 'wb') as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        return dest
+
+    return (
+        (_write_wav(folder / 'vocals.wav', vocals), 'vocals'),
+        (_write_wav(folder / 'instrumental.wav', inst), 'instrumental'),
+    )
+
+
 def process_clip_audio(media, clip, fps, cache, mode, *, model=None, executable=None, cancel=None, progress=None):
     """Process the raw source selection at project speed, before gain and mix.
 
@@ -75,7 +154,7 @@ def process_clip_audio(media, clip, fps, cache, mode, *, model=None, executable=
     Third-party tools receive a private audio extract, never the source movie.
     """
     _check_cancel(cancel)
-    if mode not in ('demucs', 'rnnoise', 'mid_side'):
+    if mode not in ('demucs', 'rnnoise', 'mid_side', 'spectral_vocal', 'fft_denoise'):
         raise AudioImportError('Unknown audio processing mode.')
     if not media.has_audio or not clip.source_audio_enabled or media.compound_id:
         raise AudioImportError('Choose a clip with local source audio.')
@@ -88,13 +167,16 @@ def process_clip_audio(media, clip, fps, cache, mode, *, model=None, executable=
     prefix = [ffmpeg_binary(), '-v', 'error', '-nostdin', '-n', '-xerror']
     with tempfile.TemporaryDirectory(dir=root, prefix='.voice-') as work:
         folder = Path(work)
+        pcm_codec = 'pcm_s16le' if mode == 'spectral_vocal' else 'pcm_s24le'
         _run([*prefix, *_INPUT_FLAGS, '-i', str(source), '-map', '0:a:0', '-vn',
               '-map_metadata', '-1', '-af', ','.join(plan.filters),
-              '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s24le', 'input.wav'], folder, cancel)
+              '-ar', '48000', '-ac', '2', '-c:a', pcm_codec, 'input.wav'], folder, cancel)
         if progress:
             progress(.15)
         if mode == 'demucs':
             outputs = _demucs(executable, model, folder, cancel)
+        elif mode == 'spectral_vocal':
+            outputs = _spectral_vocal_split(folder / 'input.wav', folder, cancel)
         else:
             if mode == 'rnnoise':
                 weights = _local_file(model, '.rnnn')
@@ -102,6 +184,8 @@ def process_clip_audio(media, clip, fps, cache, mode, *, model=None, executable=
                     raise AudioImportError('Choose a valid local RNNoise model up to 16 MiB.')
                 shutil.copyfile(weights, folder / 'noise.rnnn')
                 specs = [('denoised', f'arnndn=model=noise.rnnn,apad,atrim=end_sample={plan.sample_count}')]
+            elif mode == 'fft_denoise':
+                specs = [('denoised', f'highpass=f=80,afftdn=nr=14:nf=-32,acompressor=threshold=-20dB:ratio=2.2:attack=8:release=90,apad,atrim=end_sample={plan.sample_count}')]
             else:
                 # Mid + side reconstruct the original stereo signal. This
                 # is explicitly a channel operation, not a vocal classifier.

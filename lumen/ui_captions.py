@@ -469,6 +469,7 @@ class CaptionPanelMixin:
             ('Slide Right', 'slide_right'),
             ('Zoom In', 'zoom_in'),
             ('Glitch Flicker', 'glitch_in'),
+            ('Karaoke Highlight', 'karaoke'),
         ):
             self.caption_animation.addItem(tr(anim_label), anim_key)
         self.caption_animation.setToolTip(tr('Entrance and exit animation applied to subtitles in preview and export (including 10-bit ProRes).'))
@@ -489,9 +490,24 @@ class CaptionPanelMixin:
         self.caption_animation_frames.valueChanged.connect(self._update_caption_style_preview)
         self.caption_font_directory = QLineEdit(); self.caption_font_directory.setPlaceholderText(tr('Optional local font folder'))
         font_row = QHBoxLayout(); font_row.addWidget(self.caption_font_directory); font_row.addWidget(self._button(tr('Choose…'), self.choose_caption_font_directory))
+        from .ui_studio_widgets import ToggleSwitch
+        self.caption_box_enabled = ToggleSwitch(tr('Background bubble box'), switch_on_right=True)
+        self.caption_box_enabled.setMinimumWidth(0)
+        self.caption_box_enabled.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.caption_box_enabled.setToolTip(tr('Draw a translucent dark bubble box behind subtitles for readability.'))
+        self.caption_shadow_enabled = ToggleSwitch(tr('Drop shadow'), switch_on_right=True)
+        self.caption_shadow_enabled.setMinimumWidth(0)
+        self.caption_shadow_enabled.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.caption_shadow_enabled.setToolTip(tr('Add crisp drop shadow behind subtitle glyphs.'))
+        self._caption_karaoke_color_value = '#FFD84D'
+        self.caption_karaoke_color_btn = self._button('#FFD84D', self.choose_caption_karaoke_color)
+        self._style_caption_color_button(self.caption_karaoke_color_btn, self._caption_karaoke_color_value)
         sf.addRow(tr('Text color'), self.caption_color_button)
         sf.addRow(tr('Outline color'), self.caption_outline_color_button)
         sf.addRow(tr('Outline width'), self.caption_outline_width)
+        sf.addRow(self.caption_box_enabled)
+        sf.addRow(self.caption_shadow_enabled)
+        sf.addRow(tr('Karaoke highlight'), self.caption_karaoke_color_btn)
         sf.addRow(self.caption_animation)
         sf.addRow(QLabel(tr('Subtitle animation')))
         sf.addRow(self.caption_anim_gallery)
@@ -664,6 +680,15 @@ class CaptionPanelMixin:
         self.caption_animation_frames.setValue(getattr(style, 'animation_frames', 8))
         self.caption_animation_frames.blockSignals(False)
         self.caption_animation_frames.setEnabled((self.caption_animation.currentData() or 'none') != 'none')
+        if hasattr(self, 'caption_box_enabled'):
+            self.caption_box_enabled.blockSignals(True)
+            self.caption_box_enabled.setChecked(bool(getattr(style, 'box_enabled', False)))
+            self.caption_box_enabled.blockSignals(False)
+            self.caption_shadow_enabled.blockSignals(True)
+            self.caption_shadow_enabled.setChecked(bool(getattr(style, 'shadow_enabled', False)))
+            self.caption_shadow_enabled.blockSignals(False)
+            self._caption_karaoke_color_value = str(getattr(style, 'karaoke_highlight_color', '#FFD84D')).upper()
+            self._style_caption_color_button(self.caption_karaoke_color_btn, self._caption_karaoke_color_value)
         self.load_caption()
         self._update_caption_style_preview()
 
@@ -963,7 +988,20 @@ class CaptionPanelMixin:
             animation_label=anim_badge,
         )
 
+    def choose_caption_karaoke_color(self):
+        chosen = QColorDialog.getColor(QColor(self._caption_karaoke_color_value), self, tr('Karaoke highlight'))
+        if chosen.isValid():
+            self._caption_karaoke_color_value = chosen.name().upper()
+            self._style_caption_color_button(self.caption_karaoke_color_btn, self._caption_karaoke_color_value)
+
     def apply_caption_style(self):
+        extra = {}
+        if hasattr(self, 'caption_box_enabled'):
+            extra.update(
+                box_enabled=self.caption_box_enabled.isChecked(),
+                shadow_enabled=self.caption_shadow_enabled.isChecked(),
+                karaoke_highlight_color=self._caption_karaoke_color_value,
+            )
         self.edit(lambda: self.editor.update_caption_style(
             font_family=self.caption_font.text().strip(), font_size=self.caption_size.value(),
             color=self._caption_color_value, outline_color=self._caption_outline_color_value,
@@ -973,7 +1011,7 @@ class CaptionPanelMixin:
             font_directory=self.caption_font_directory.text().strip(),
             safe_margin_percent=self.caption_safe_margin.value(), max_lines=self.caption_max_lines.value(),
             animation=self.caption_animation.currentData() or 'none',
-            animation_frames=self.caption_animation_frames.value()))
+            animation_frames=self.caption_animation_frames.value(), **extra))
 
     def _populate_caption_quick_tools(self, *_):
         if not hasattr(self, 'caption_quick_tools'):
@@ -1086,6 +1124,7 @@ class CaptionPanelMixin:
             ('slide_right', tr('Slide Right'), tr('Slide Right')),
             ('zoom_in', tr('Zoom In'), tr('Zoom In')),
             ('glitch_in', tr('Glitch'), tr('Glitch Flicker')),
+            ('karaoke', tr('Karaoke'), tr('Karaoke Highlight')),
         )
         self.caption_anim_gallery.blockSignals(True)
         self.caption_anim_gallery.clear()

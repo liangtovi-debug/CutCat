@@ -273,6 +273,29 @@ class MaskKeyPanelMixin:
         key_v.addLayout(k_act)
         layout.addWidget(key_box)
 
+        # ── 3b. AI Transparent Portrait Cutout Card (Multi-Track Alpha Overlay) ──
+        from .ui_studio_widgets import ToggleSwitch
+        cut_box = QGroupBox(tr('AI Portrait Cutout'))
+        cut_box.setToolTip(tr('One-click no-green-screen AI portrait cutout with transparent alpha compositing over lower video tracks.'))
+        cut_v = QVBoxLayout(cut_box); cut_v.setSpacing(5)
+        self.mk_cutout_toggle = ToggleSwitch(tr('Enable transparent cutout'), switch_on_right=True)
+        self.mk_cutout_toggle.setMinimumWidth(0)
+        self.mk_cutout_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.mk_cutout_toggle.toggled.connect(self._toggle_mask_portrait_cutout)
+        cut_v.addWidget(self.mk_cutout_toggle)
+        cut_row = QHBoxLayout(); cut_row.setSpacing(4); cut_row.setContentsMargins(0, 0, 0, 0)
+        self.mk_cutout_strength = ResolveSliderBar(0.0, 1.0, 1.0, step=0.05, accent='#2DD4BF')
+        self.mk_cutout_strength.setAccessibleName(tr('Cutout strength'))
+        self.mk_cutout_strength.committed.connect(self._commit_mask_portrait_cutout_strength)
+        self.mk_cutout_refine_btn = self._button(tr('Refine cutout…'), self._refine_cutout)
+        self.mk_cutout_refine_btn.setObjectName('soundCatChip')
+        self.mk_cutout_refine_btn.setMinimumWidth(0)
+        self.mk_cutout_refine_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        cut_row.addWidget(self.mk_cutout_strength, 2)
+        cut_row.addWidget(self.mk_cutout_refine_btn, 1)
+        cut_v.addLayout(cut_row)
+        layout.addWidget(cut_box)
+
         # ── 4. HSL Spatial Qualifier & Animated Power Window Card ────────────
         dav_box = QGroupBox(tr('HSL Qualifier & Window'))
         dav_box.setToolTip(tr('Precision 3D/HSL color-space isolation + keyframed Ellipse/Rectangle Power Window inside the float32 color engine.'))
@@ -283,12 +306,15 @@ class MaskKeyPanelMixin:
         dav_row = QHBoxLayout(); dav_row.setSpacing(4); dav_row.setContentsMargins(0, 0, 0, 0)
         self.mk_open_qualifier_btn = self._button(tr('HSL Qualifier…'), self.open_qualifier)
         self.mk_open_window_btn = self._button(tr('Power Window…'), self.open_window_animation)
-        for btn in (self.mk_open_qualifier_btn, self.mk_open_window_btn):
+        from .ui_object_tracking import open_object_tracker
+        self.mk_object_tracker_btn = self._button(tr('Object Tracker…'), lambda: open_object_tracker(self))
+        for btn in (self.mk_open_qualifier_btn, self.mk_open_window_btn, self.mk_object_tracker_btn):
             btn.setObjectName('soundCatChip')
             btn.setMinimumWidth(0)
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         dav_row.addWidget(self.mk_open_qualifier_btn, 1); dav_row.addWidget(self.mk_open_window_btn, 1)
         dav_v.addLayout(dav_row)
+        dav_v.addWidget(self.mk_object_tracker_btn)
         layout.addWidget(dav_box)
 
         layout.addStretch()
@@ -364,6 +390,18 @@ class MaskKeyPanelMixin:
             self.mask_invert_check.setEnabled(editable and mask_on)
             self.mask_reset_button.setEnabled(editable and mask_on)
             self.refresh_mask_position()
+
+            # AI Portrait Cutout sync
+            if hasattr(self, 'mk_cutout_toggle'):
+                cut_fx = next((e for e in (c.effects if c else ()) if e.kind == 'portrait_cutout'), None)
+                cut_on = bool(cut_fx and cut_fx.enabled and cut_fx.amount > 0)
+                self.mk_cutout_toggle.blockSignals(True)
+                self.mk_cutout_toggle.setChecked(cut_on)
+                self.mk_cutout_toggle.setEnabled(editable)
+                self.mk_cutout_toggle.blockSignals(False)
+                self.mk_cutout_strength.set_value(float(cut_fx.amount) if cut_fx else 1.0)
+                self.mk_cutout_strength.setEnabled(editable and cut_on)
+                self.mk_cutout_refine_btn.setEnabled(editable and cut_on)
 
             # Spatial Keying
             for mkey, btn in self.skey_mode_buttons.items():
@@ -558,6 +596,46 @@ class MaskKeyPanelMixin:
             return
         setattr(updated, field_name, value)
         self.edit(lambda: self.editor.update_clip(c.id, spatial_key=updated))
+
+    def _toggle_mask_portrait_cutout(self, enabled: bool) -> None:
+        if self._mk_syncing:
+            return
+        c = self._selected_mask_clip()
+        if not c or self.project.is_track_edit_locked(c.track):
+            return
+        from uuid import uuid4
+        from .model import ClipEffect
+        effects = copy.deepcopy(c.effects)
+        existing = next((e for e in effects if e.kind == 'portrait_cutout'), None)
+        if enabled:
+            if existing is not None:
+                existing.enabled = True
+                if existing.amount <= 0:
+                    existing.amount = 1.0
+            else:
+                effects.append(ClipEffect(id=uuid4().hex, kind='portrait_cutout', amount=1.0, enabled=True))
+        else:
+            if existing is not None:
+                existing.enabled = False
+        if effects != c.effects:
+            self.edit(lambda: self.editor.update_clip(c.id, effects=effects))
+
+    def _commit_mask_portrait_cutout_strength(self, value: float) -> None:
+        if self._mk_syncing:
+            return
+        c = self._selected_mask_clip()
+        if not c or self.project.is_track_edit_locked(c.track):
+            return
+        effects = copy.deepcopy(c.effects)
+        existing = next((e for e in effects if e.kind == 'portrait_cutout'), None)
+        if existing is None:
+            return
+        val = max(0.0, min(1.0, float(value)))
+        if abs(existing.amount - val) < 1e-4:
+            return
+        existing.amount = val
+        existing.enabled = val > 0.0
+        self.edit(lambda: self.editor.update_clip(c.id, effects=effects))
 
     def reset_clip_spatial_key(self) -> None:
         c = self._selected_mask_clip()

@@ -859,6 +859,7 @@ CAPTION_ANIMATIONS = (
     "none", "fade", "slide_up", "slide_down",
     "pop_in", "typewriter",
     "slide_left", "slide_right", "zoom_in", "glitch_in",
+    "karaoke",
 )
 
 
@@ -880,6 +881,15 @@ class CaptionStyle:
     animation_frames: int = 8
     # Horizontal offset in project pixels from horizontal center (0 = centered).
     offset_x: int = 0
+    # Optional background bubble box, drop shadow & word-by-word karaoke highlight
+    box_enabled: bool = False
+    box_color: str = "#0B0D14"
+    box_opacity: float = 0.65
+    box_padding: int = 10
+    shadow_enabled: bool = False
+    shadow_color: str = "#000000"
+    shadow_offset: int = 3
+    karaoke_highlight_color: str = "#FFD84D"
 
 
 def validate_captions(captions: list[Caption]) -> None:
@@ -943,9 +953,14 @@ def validate_caption_style(style: CaptionStyle) -> None:
     if not isinstance(style.animation, str) or style.animation not in CAPTION_ANIMATIONS:
         raise ValueError("Unsupported caption animation")
     _integer(style.animation_frames, "caption animation duration", 2, 60)
-    for value in (style.color, style.outline_color):
+    for value in (style.color, style.outline_color, style.box_color, style.shadow_color, style.karaoke_highlight_color):
         if not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
             raise ValueError("Caption colors must be #RRGGBB")
+    if type(style.box_enabled) is not bool or type(style.shadow_enabled) is not bool:
+        raise ValueError("Caption box/shadow flags must be booleans")
+    _number(style.box_opacity, "caption box opacity", 0.0, 1.0)
+    _integer(style.box_padding, "caption box padding", 0, 48)
+    _integer(style.shadow_offset, "caption shadow offset", 0, 20)
     _text(style.font_directory, "caption font directory")
 
 
@@ -1317,6 +1332,11 @@ class Project:
             data.pop("auto_match_first_clip", None)
         if self.caption_style.offset_x == 0:
             data["caption_style"].pop("offset_x", None)
+        _default_cs = CaptionStyle()
+        for key in ('box_enabled', 'box_color', 'box_opacity', 'box_padding',
+                    'shadow_enabled', 'shadow_color', 'shadow_offset', 'karaoke_highlight_color'):
+            if getattr(self.caption_style, key) == getattr(_default_cs, key):
+                data["caption_style"].pop(key, None)
         for key in getattr(self, '_legacy_caption_style_omissions', ()):
             # Preserve a legacy omission only while its value is still implicit.
             # Otherwise a newly applied animation disappears on the next load.

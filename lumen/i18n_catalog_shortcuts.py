@@ -41,6 +41,9 @@ ZH_CN = {
     'Delete selected clip / caption / sticker / effect': '删除所选片段 / 字幕 / 贴纸 / 特效',
     'Delete selected clip / caption / sticker / effect / transition': '删除选中的片段／字幕／贴纸／效果／转场',
     'Play / pause': '播放 / 暂停',
+    'Shuttle reverse (J)': '倒放变速穿梭 (J)',
+    'Shuttle pause (K)': '穿梭暂停 (K)',
+    'Shuttle forward (L)': '正放变速穿梭 (L)',
     'Previous frame': '上一帧',
     'Previous clip edit': '上一个剪辑点',
     'Next clip edit': '下一个剪辑点',
@@ -65,8 +68,8 @@ ZH_CN = {
     'Preset': '预设',
     'Windows · Standard NLE reference': 'Windows · 标准剪辑参考',
     'macOS · Standard NLE reference': 'macOS · 标准剪辑参考',
-    'Reference subset only. C/V tools, J/K/L shuttle and general ripple trim are not implemented. Source I/O marks and ripple delete exist, but have no shortcut mapping.':
-        '仅提供参考快捷键子集。尚未实现 C/V 工具切换、J/K/L 往返播放或通用波纹修剪。已有源 I/O 标记和波纹删除，但尚未映射快捷键。',
+    'Reference subset with J/K/L multi-speed shuttle. C/V tools and general ripple trim are not implemented. Source I/O marks and ripple delete exist, but have no shortcut mapping.':
+        '提供参考快捷键子集（已内置 J/K/L 多倍速往返播放）。尚未实现 C/V 工具切换或通用波纹修剪。已有源 I/O 标记和波纹删除，但尚未映射快捷键。',
     'Editor shortcuts pause while typing text or numbers, using an IME, or editing a dialog. Some known OS-reserved combinations are rejected; system shortcuts may still take priority.':
         '输入文字或数字、使用输入法或编辑对话框时，编辑器快捷键暂停响应。部分已知的系统保留组合键不可分配；系统快捷键仍可能优先响应。',
     'Search commands or keys (English / 中文)': '搜索命令或按键（English / 中文）',

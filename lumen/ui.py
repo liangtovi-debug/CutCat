@@ -1317,6 +1317,30 @@ class Timeline(QWidget):
             self.paint_group_badge(p, c, r)
             if is_vid:
                 self.paint_clip_feature_badges(p, c, r)
+            # Visual diamond keyframe markers painted directly on timeline clips (Motion / Mask / Audio Gain)
+            if r.width() >= 18:
+                kf_sets = []
+                if is_vid and getattr(c, 'motion_keyframes', ()):
+                    kf_sets.append(([k.frame for k in c.motion_keyframes], '#38BDF8', r.bottom() - 7))
+                if is_vid and getattr(c.mask, 'center_keys', ()):
+                    kf_sets.append(([k.frame for k in c.mask.center_keys], '#FBBF24', r.bottom() - 14))
+                if getattr(c, 'audio_gain_keyframes', ()):
+                    fps_k = max(1.0, float(self.project.fps))
+                    kf_sets.append(([int(round(k.sample * fps_k / 48000.0)) for k in c.audio_gain_keyframes], '#2DD4BF', r.bottom() - 7))
+                for kframes, kcol, ky in kf_sets:
+                    xs = [r.left() + kf * self.scale for kf in sorted(kframes) if 0 <= kf < c.duration]
+                    if len(xs) >= 2:
+                        p.setPen(QPen(QColor(kcol), 1.0, Qt.PenStyle.DotLine))
+                        p.drawLine(self._point(xs[0], ky), self._point(xs[-1], ky))
+                    for kx in xs:
+                        if r.left() + 3 <= kx <= r.right() - 3:
+                            p.save()
+                            p.translate(kx, ky)
+                            p.rotate(45)
+                            p.setPen(QPen(QColor('#0B0D14'), 0.8))
+                            p.setBrush(QColor(kcol))
+                            p.drawRect(QRectF(-3.0, -3.0, 6.0, 6.0))
+                            p.restore()
             pair = av_link(self.project, c.id)
             pair_selected = pair is not None and pair == linked_pair(self.project, self.selected_clip_ids)
             if ((c.id == self.selection and pair is None or pair_selected)
@@ -2173,7 +2197,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         pill_l.addWidget(pill_div, 0, Qt.AlignmentFlag.AlignVCenter)
 
         pill_l.addWidget(self.build_layout_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
-        self.layout_mode_choice.setFixedWidth(94)
+        self.layout_mode_choice.setFixedWidth(108)
         head.addWidget(self.project_spec_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         head.addWidget(self.build_workspace_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2380,6 +2404,17 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.live_quality_button.setObjectName('liveQualityButton')
         self.live_quality_button.setToolTip(tr('Live preview quality, decoder & DirectML mask size'))
         monitor_extras.addWidget(self.live_quality_button)
+        self.proxy_mode_pill = QPushButton(tr('Proxy'))
+        self.proxy_mode_pill.setObjectName('soundCatChip')
+        self.proxy_mode_pill.setCheckable(True)
+        _proxy_on = str(self.workspace_settings.value('proxy/enabled', True)).lower() not in ('false', '0', 'off')
+        self.proxy_mode_pill.setChecked(_proxy_on)
+        self.proxy_mode_pill.setText(tr('Proxy') if _proxy_on else tr('Original'))
+        self.proxy_mode_pill.setFixedHeight(22)
+        self.proxy_mode_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.proxy_mode_pill.setToolTip(tr('Toggle Proxy vs Original preview playback (final export always uses original high-res media).'))
+        self.proxy_mode_pill.clicked.connect(self._toggle_proxy_preview_mode)
+        monitor_extras.addWidget(self.proxy_mode_pill)
         zoom_panel = QWidget()
         zoom_row = QHBoxLayout(zoom_panel); zoom_row.setSpacing(2); zoom_row.setContentsMargins(0, 0, 0, 0)
         self.monitor_zoom_out_btn = self._icon_button(tr('Zoom out monitor'), 'icon-zoom-out.svg', lambda: self.video.step_view_zoom(-1), width=26)
@@ -2531,11 +2566,20 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.palette_button.setObjectName('timelineChip')
         self.palette_button.setToolTip(tr('Command Palette'))
         timeline_head.addWidget(self.palette_button)
+        self.keyframe_dock_button = self._button(tr('◆ Keyframes'), self._toggle_keyframe_dock)
+        self.keyframe_dock_button.setObjectName('timelineChip')
+        self.keyframe_dock_button.setCheckable(True)
+        self.keyframe_dock_button.setToolTip(tr('Show or hide the unified Keyframe & Bezier Curve Editor dock'))
+        timeline_head.addWidget(self.keyframe_dock_button)
         timeline_head.addStretch()
         timeline_head.addWidget(_make_icon_label('icon-zoom-out.svg', tooltip=tr('Zoom')))
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal); self.zoom_slider.setRange(_TIMELINE_MIN_ZOOM_STEP, 20); self.zoom_slider.setValue(4); self.zoom_slider.setMaximumWidth(140); self.zoom_slider.valueChanged.connect(self.zoom_timeline); timeline_head.addWidget(self.zoom_slider)
         timeline_head.addWidget(_make_icon_label('icon-zoom-in.svg', tooltip=tr('Zoom')))
         timeline_layout.addLayout(timeline_head)
+        from .ui_keyframe_dock import UnifiedKeyframeDock
+        self.keyframe_dock = UnifiedKeyframeDock(self, timeline_panel)
+        self.keyframe_dock.hide()
+        timeline_layout.addWidget(self.keyframe_dock)
         self.timeline = Timeline(); self.timeline.sticker_names = {self.sticker_choice.itemData(i): self.sticker_choice.itemText(i) for i in range(self.sticker_choice.count())}; self.timeline.overlay_selected.connect(self.select_overlay); self.timeline.caption_selected.connect(self.select_caption); self.timeline.selected.connect(self.select_clip); self.timeline.seeked.connect(self.seek_frame); self.timeline.moved.connect(self.move_clip)
         self.build_video_transition_controls(timeline_head)
         self.timeline.transition_selected.connect(self.select_video_transition)
@@ -3707,6 +3751,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.quick_movie_button.setText(tr(ONE_CLICK))
             self.quick_movie_button.setToolTip(tr('Use selected videos (or all imported videos) to build an editable movie draft; AI models decide optimal duration automatically.'))
         self.refresh_workspace_notice()
+        self._retranslate_clip_identity_headers()
         self.refresh_timeline_markers()
         if getattr(self, 'range_preview_dialog', None) is not None:
             self.range_preview_dialog.check_current()
@@ -3714,6 +3759,35 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.update()
         self.scopes.update()
         self.curve_editor.update()
+
+    def _retranslate_clip_identity_headers(self):
+        if not hasattr(self, 'clip_name'):
+            return
+        c = self.selected_clip()
+        if len(self.selected_clip_ids) > 1:
+            if self.can_reattach_source_audio():
+                text = tr('Selected pair · Edit → Reattach source audio…\nPreview explicitly before deleting the selected audio clip.')
+            else:
+                grouped = any(clip_group(self.project, cid) for cid in self.selected_clip_ids)
+                text = tr(
+                    'Selected {count} clips · Grouped\nUngroup to edit separately' if grouped
+                    else 'Selected {count} clips · Move and delete only',
+                    count=len(self.selected_clip_ids),
+                )
+        elif c is not None:
+            m = next((item for item in self.project.media if item.id == c.media_id), None)
+            text = (
+                tr('{name}\nInput: {space}', name=m.name, space=m.color_space or tr('unknown; assumed Rec.709'))
+                if m is not None else tr('Select a clip')
+            )
+        else:
+            text = tr('Select a clip')
+        self.clip_name.setText(text)
+        for lbl_name in ('audio_clip_name', 'color_clip_name', 'mask_clip_name'):
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None:
+                lbl_text = ' · '.join(p.strip() for p in text.splitlines() if p.strip()) if lbl_name in ('color_clip_name', 'mask_clip_name') else text
+                lbl.setText(lbl_text)
 
     def _build_inspector(self):
         from PySide6.QtCore import QObject
@@ -4049,8 +4123,20 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.color_wide_host.hide()
         colorlayout.addWidget(self.color_wide_host)
 
+        from .ui_color_nodes import ColorNodeStrip
+        self.color_node_strip = ColorNodeStrip()
+        colorlayout.addWidget(self.color_node_strip)
+
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
+        self.color_node_strip.nodeActivated.connect(
+            lambda idx: self.color_tabs.setCurrentIndex(min(idx, self.color_tabs.count() - 1))
+        )
+        self.color_tabs.currentChanged.connect(
+            lambda idx: self.color_node_strip.sync_grade(
+                (self.selected_parameter_clip().grade if self.selected_parameter_clip() else None), idx
+            )
+        )
         colorlayout.addWidget(self.color_tabs)
         basic = QWidget(); self._color_basic_page = basic; colorform = QFormLayout(basic); colorform.setVerticalSpacing(3); self.color_tabs.addTab(basic, tr('Basic'))
         self.grade_spins = {}
@@ -4474,6 +4560,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'edit.delete': self.delete_active_selection,
             'edit.group': self.group_selected_clips, 'edit.ungroup': self.ungroup_selected_clips,
             'playback.toggle': self.toggle_play,
+            'playback.shuttle_reverse': self.shuttle_reverse,
+            'playback.shuttle_stop': self.shuttle_stop,
+            'playback.shuttle_forward': self.shuttle_forward,
             'playback.previous_frame': lambda: self.seek_frame(self.timeline.playhead - 1),
             'playback.next_frame': lambda: self.seek_frame(self.timeline.playhead + 1),
             'playback.previous_five_frames': lambda: self.seek_frame(self.timeline.playhead - 5),
@@ -4654,6 +4743,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.component_setup_action.triggered.connect(lambda: open_component_setup(self))
         menus["Settings"].addAction(self.component_setup_action)
         menus['Settings'].addAction(self.proxy_media_action)
+        from .ui_brand_kit import open_brand_kit_dialog
+        self.brand_kit_action = menus['Settings'].addAction(tr('Offline Brand Kit & Templates…'), lambda: open_brand_kit_dialog(self))
+        from .ui_model_hub import open_model_hub
+        self.model_hub_action = menus['Settings'].addAction(tr('Open-Source Model Manager…'), lambda: open_model_hub(self))
         from .ui_local_ai_models import TITLE, open_local_ai_models
         self.local_ai_models_action = menus["Settings"].addAction(
             tr(TITLE), lambda: open_local_ai_models(self))
@@ -4668,6 +4761,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         for view in (self.caption_list, self.overlay_list, self.effect_list):
             view.currentItemChanged.connect(lambda *_: self.shortcuts.update_enabled())
         helpmenu = self.menuBar().addMenu(tr('Help'))
+        from .ui_ffmpeg_setup import open_ffmpeg_setup
+        self.ffmpeg_setup_action = QAction(tr('FFmpeg Environment & Guided Setup…'), self)
+        self.ffmpeg_setup_action.triggered.connect(lambda: open_ffmpeg_setup(self))
+        helpmenu.addAction(self.ffmpeg_setup_action)
+        helpmenu.addSeparator()
         palette_action = self.shortcuts.actions['app.command_palette']
         self.palette_button.setToolTip(palette_action.toolTip())
         palette_action.changed.connect(lambda: self.palette_button.setToolTip(palette_action.toolTip()))
@@ -5344,7 +5442,92 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.setWindowTitle(f'{"● " if self.dirty else ""}{title} — {display_name()}')
         if getattr(self, 'range_preview_dialog', None) is not None:
             self.range_preview_dialog.check_current()
+        if hasattr(self, 'keyframe_dock') and self.keyframe_dock.isVisible():
+            self.keyframe_dock.refresh()
         self.update_playback_controls()
+
+    def _toggle_keyframe_dock(self, checked=None):
+        if not hasattr(self, 'keyframe_dock'):
+            return
+        show = self.keyframe_dock.isHidden() if checked is None else bool(checked)
+        self.keyframe_dock.setVisible(show)
+        if hasattr(self, 'keyframe_dock_button'):
+            self.keyframe_dock_button.blockSignals(True)
+            self.keyframe_dock_button.setChecked(show)
+            self.keyframe_dock_button.blockSignals(False)
+        if show:
+            self.keyframe_dock.refresh()
+
+    def _toggle_proxy_preview_mode(self, checked=None):
+        enabled = self.proxy_mode_pill.isChecked() if checked is None else bool(checked)
+        self.workspace_settings.setValue('proxy/enabled', enabled)
+        self.proxy_mode_pill.setText(tr('Proxy') if enabled else tr('Original'))
+        if hasattr(self, 'quick_monitor'):
+            self.quick_monitor.stop()
+            self.quick_monitor.seek(self.timeline.playhead, moved=True)
+        self.statusBar().showMessage(
+            tr('Preview switched to Proxy media (export always renders from originals).') if enabled
+            else tr('Preview switched to Original media.'),
+            4000,
+        )
+
+    def _ensure_shuttle_timer(self):
+        if not hasattr(self, '_shuttle_speed'):
+            self._shuttle_speed = 0
+        if not hasattr(self, '_shuttle_timer'):
+            self._shuttle_timer = QTimer(self)
+            self._shuttle_timer.timeout.connect(self._on_shuttle_tick)
+
+    def _apply_shuttle_speed(self, speed: int):
+        self._ensure_shuttle_timer()
+        self._shuttle_speed = max(-4, min(4, int(speed)))
+        if self._shuttle_speed == 0:
+            self._shuttle_timer.stop()
+            if hasattr(self, 'statusBar'):
+                self.statusBar().showMessage(tr('Shuttle paused (K)'), 2000)
+            return
+        # Pause normal playback while J/K/L shuttle drives frame stepping cleanly
+        if hasattr(self, 'quick_monitor'):
+            self.quick_monitor.stop()
+        if hasattr(self, 'player'):
+            self.player.pause()
+        fps = max(1.0, float(self.project.fps))
+        interval_ms = max(16, int(round(1000.0 / min(60.0, fps * abs(self._shuttle_speed)))))
+        self._shuttle_timer.start(interval_ms)
+        arrow = '▶▶' if self._shuttle_speed > 0 else '◀◀'
+        if hasattr(self, 'statusBar'):
+            self.statusBar().showMessage(f'{arrow} {self._shuttle_speed:+d}×', 3000)
+
+    def _on_shuttle_tick(self):
+        spd = getattr(self, '_shuttle_speed', 0)
+        if spd == 0 or self.closing:
+            self._shuttle_timer.stop()
+            return
+        step = 1 if abs(spd) == 1 else (2 if abs(spd) == 2 else 4)
+        delta = step if spd > 0 else -step
+        max_f = max(0, self.project.duration_frames - 1)
+        nxt = max(0, min(max_f, int(self.timeline.playhead) + delta))
+        if nxt == self.timeline.playhead:
+            self._apply_shuttle_speed(0)
+            return
+        self.seek_frame(nxt)
+
+    def shuttle_reverse(self):
+        self._ensure_shuttle_timer()
+        ladder = {4: 2, 2: 1, 1: 0, 0: -1, -1: -2, -2: -4, -4: -4}
+        self._apply_shuttle_speed(ladder.get(self._shuttle_speed, -1))
+
+    def shuttle_stop(self):
+        self._apply_shuttle_speed(0)
+        if hasattr(self, 'quick_monitor'):
+            self.quick_monitor.stop()
+        if hasattr(self, 'player'):
+            self.player.pause()
+
+    def shuttle_forward(self):
+        self._ensure_shuttle_timer()
+        ladder = {-4: -2, -2: -1, -1: 0, 0: 1, 1: 2, 2: 4, 4: 4}
+        self._apply_shuttle_speed(ladder.get(self._shuttle_speed, 1))
 
     def refresh_inspector(self):
         self.restore_track_lock_inspector_controls()
@@ -5385,6 +5568,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.source_range_note.setText(tr('Selected source: [{source_in}, {source_out}) project frames', source_in=str(c.source_in), source_out=str(c.source_out)))
             self.refresh_speed_duration()
             self.grade_enabled.setChecked(c.grade.enabled)
+            if hasattr(self, 'color_node_strip'):
+                self.color_node_strip.sync_grade(c.grade, self.color_tabs.currentIndex())
             for key, spin in self.grade_spins.items():
                 val = getattr(c.grade, key)
                 spin.setValue(val)
@@ -7498,11 +7683,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if hasattr(self, 'brand_label'):
             self.brand_label.setVisible(w >= 1220)
         if w >= 1340:
-            widths = (86, 128, 90, 118)
+            widths = (86, 128, 108, 118)
         elif w >= 1140:
-            widths = (80, 118, 84, 112)
+            widths = (80, 118, 98, 112)
         else:
-            widths = (70, 98, 76, 106)
+            widths = (70, 98, 86, 106)
         for attr, px in zip(('language_choice', 'canvas_preset_choice', 'layout_mode_choice', 'movie_engine_choice'), widths):
             ctrl = getattr(self, attr, None)
             if ctrl is not None:

@@ -319,6 +319,46 @@ def build_audio_polish_controls(window, aform):
     ab.addWidget(curve_chip, 1)
     aform.addRow(adv_btn_row)
 
+    # ── 5. Inline Track Mixer Drawer (AI Denoise / 3-Band EQ / Compressor + Full Mixer) ──
+    window.audio_mixer_drawer = CollapsibleDrawer(tr('Track Mixer · Denoise / EQ / Comp'), expanded=False)
+    mix_v = window.audio_mixer_drawer.body_layout
+    window.audio_strip_sliders = {}
+    window.audio_strip_readouts = {}
+    for field_key, lbl_key, lo, hi, neut, step, suffix, accent in (
+        ('denoise_db', 'Speech denoise', 0.0, 24.0, 0.0, 1.0, ' dB', '#2DD4BF'),
+        ('bass_db', 'Bass · 100 Hz', -12.0, 12.0, 0.0, 0.5, ' dB', '#7C5CFF'),
+        ('mid_db', 'Mid · 1 kHz', -12.0, 12.0, 0.0, 0.5, ' dB', '#7C5CFF'),
+        ('treble_db', 'Treble · 8 kHz', -12.0, 12.0, 0.0, 0.5, ' dB', '#7C5CFF'),
+        ('ratio', 'Compressor', 1.0, 8.0, 1.0, 0.5, ':1', '#F59E0B'),
+    ):
+        r_w = QWidget()
+        rh = QHBoxLayout(r_w); rh.setContentsMargins(0, 0, 0, 0); rh.setSpacing(5)
+        l_n = QLabel(tr(lbl_key)); l_n.setFixedWidth(74); l_n.setStyleSheet('color: #A4ACC4; font-size: 8pt;')
+        sl = ResolveSliderBar(lo, hi, neut, step=step, accent=accent)
+        sl.setAccessibleName(tr(lbl_key))
+        val = QLabel(f'{neut:.1f}{suffix}')
+        val.setFixedWidth(48)
+        val.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        val.setStyleSheet('background: #161922; border: 1px solid #232836; border-radius: 5px; color: #D8DDF0; font-size: 7.5pt; padding: 1px 2px;')
+        sl.previewed.connect(lambda v, vl=val, suf=suffix: vl.setText(f'{v:+.1f}{suf}' if (v > 0 and suf == ' dB' and lo < 0) else f'{v:.1f}{suf}'))
+        sl.committed.connect(lambda v, fk=field_key: _commit_inline_strip_field(window, fk, float(v)))
+        rh.addWidget(l_n); rh.addWidget(sl, 1); rh.addWidget(val)
+        mix_v.addWidget(r_w)
+        window.audio_strip_sliders[field_key] = sl
+        window.audio_strip_readouts[field_key] = (val, suffix, lo)
+    mix_btns = QHBoxLayout(); mix_btns.setContentsMargins(0, 2, 0, 0); mix_btns.setSpacing(4)
+    from .ui_mixer import open_mixer
+    window.audio_open_mixer_btn = window._button(tr('Full Mixer…'), lambda: open_mixer(window))
+    window.audio_reset_strip_btn = window._button(tr('Reset Strip'), lambda: _reset_inline_strip(window))
+    for b in (window.audio_open_mixer_btn, window.audio_reset_strip_btn):
+        b.setObjectName('soundCatChip')
+        b.setMinimumWidth(0)
+        b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    mix_btns.addWidget(window.audio_open_mixer_btn, 1)
+    mix_btns.addWidget(window.audio_reset_strip_btn, 1)
+    mix_v.addLayout(mix_btns)
+    aform.addRow(window.audio_mixer_drawer)
+
     # Hidden legacy widgets retained & synced for programmatic/test callers
     window.audio_tools_gallery = AssetGallery('audioQuickTools', action=True, min_cell_w=66, max_rows=2, max_cols=4)
     window.audio_tools_gallery.setAccessibleName(tr('Audio quick tools'))
@@ -372,6 +412,38 @@ def build_audio_polish_controls(window, aform):
     aform.addRow(smart_box)
 
 
+def _commit_inline_strip_field(window, field_name: str, value: float):
+    from dataclasses import replace
+    from .audio_bus import DEFAULT_STRIP, track_key
+    clip = window.selected_parameter_clip()
+    if clip is None or window.project.is_track_edit_locked(clip.track):
+        return
+    key = track_key(clip.track)
+    strips = dict(window.project.audio_strips)
+    cur = strips.get(key, DEFAULT_STRIP)
+    updated = replace(cur, **{field_name: float(value)})
+    if updated == cur:
+        return
+    if updated == DEFAULT_STRIP:
+        strips.pop(key, None)
+    else:
+        strips[key] = updated
+    window.edit(lambda: window.editor.set_mixer_gains(window.project.master_gain_db, {}, strips=strips))
+
+
+def _reset_inline_strip(window):
+    from .audio_bus import track_key
+    clip = window.selected_parameter_clip()
+    if clip is None or window.project.is_track_edit_locked(clip.track):
+        return
+    key = track_key(clip.track)
+    if key not in window.project.audio_strips:
+        return
+    strips = dict(window.project.audio_strips)
+    strips.pop(key, None)
+    window.edit(lambda: window.editor.set_mixer_gains(window.project.master_gain_db, {}, strips=strips))
+
+
 def _apply_gain_value(window, val: float):
     clip = window.selected_parameter_clip()
     if clip is None:
@@ -407,14 +479,19 @@ def _voice_stems(window):
     fps = window.project.fps
     clip, media = deepcopy(clip), deepcopy(media)
     title = tr('Local voice processing…')
-    choices = [tr('Mid / side stereo split · no model'), tr('Demucs · vocals and accompaniment'),
-               tr('RNNoise · speech denoise')]
+    choices = [
+        tr('Built-in · Vocal & Accompaniment split (no model)'),
+        tr('Built-in · Speech denoise (no model)'),
+        tr('Mid / side stereo split · no model'),
+        tr('Demucs · vocals and accompaniment'),
+        tr('RNNoise · speech denoise'),
+    ]
     label, ok = QInputDialog.getItem(window, title,
         tr('Process up to ten minutes of source audio into new WAV files. The timeline stays unchanged.'),
         choices, 0, False)
     if not ok:
         return
-    mode = ('mid_side', 'demucs', 'rnnoise')[choices.index(label)]
+    mode = ('spectral_vocal', 'fft_denoise', 'mid_side', 'demucs', 'rnnoise')[choices.index(label)]
     model = executable = None
     if mode == 'demucs':
         executable, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted local Demucs executable'))
@@ -517,6 +594,18 @@ def refresh_audio_polish_controls(window, clip, media):
         cards['duck'].setChecked(bool(clip is not None and is_audio_track and getattr(clip, 'gain_keyframes', ())))
         cards['duck'].blockSignals(False)
         cards['beat'].setEnabled(has_audio)
+    if hasattr(window, 'audio_strip_sliders'):
+        from .audio_bus import DEFAULT_STRIP, track_key
+        strip_editable = bool(has_audio and clip is not None and not window.project.is_track_edit_locked(clip.track))
+        strip = window.project.audio_strips.get(track_key(clip.track), DEFAULT_STRIP) if clip is not None else DEFAULT_STRIP
+        for fk, sl in window.audio_strip_sliders.items():
+            v = float(getattr(strip, fk, 0.0))
+            sl.setEnabled(strip_editable)
+            sl.set_value(v)
+            lbl_w, suf, lo = window.audio_strip_readouts[fk]
+            lbl_w.setText(f'{v:+.1f}{suf}' if (v > 0 and suf == ' dB' and lo < 0) else f'{v:.1f}{suf}')
+        if hasattr(window, 'audio_reset_strip_btn'):
+            window.audio_reset_strip_btn.setEnabled(strip_editable and clip is not None and track_key(clip.track) in window.project.audio_strips)
     gallery = getattr(window, 'audio_tools_gallery', None)
     if gallery is not None:
         can_curve = bool(hasattr(window, 'audio_gain_button') and window.audio_gain_button.isEnabled())

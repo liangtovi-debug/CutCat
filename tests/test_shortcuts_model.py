@@ -46,8 +46,11 @@ def test_premiere_subset_defaults_and_aliases():
         assert defaults['timeline.preview_in'] == ('I',)
         assert defaults['timeline.preview_out'] == ('O',)
         assert defaults['timeline.preview_selection'] == ('Shift+Space',)
+        assert defaults['playback.shuttle_reverse'] == ('J',)
+        assert defaults['playback.shuttle_stop'] == ('K',)
+        assert defaults['playback.shuttle_forward'] == ('L',)
         assigned = {binding for values in defaults.values() for binding in values}
-        assert assigned.isdisjoint({'C', 'V', 'J', 'K', 'L', 'Shift+Delete', 'Ctrl+B', 'Ctrl+E'})
+        assert assigned.isdisjoint({'C', 'V', 'Shift+Delete', 'Ctrl+B', 'Ctrl+E'})
 
 
 @pytest.mark.parametrize('source,expected', [

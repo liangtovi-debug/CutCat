@@ -64,6 +64,7 @@ class AudioMixBuilder:
     def __init__(self, project: Project):
         self.master_gain_db = project.master_gain_db
         self.strips = getattr(project, 'audio_strips', {})
+        self.crossfades = tuple(getattr(project, 'audio_crossfades', ()))
         self.preroll = 0
         self.clips = ordered_clips(project)
         self.fps = Fraction(project.fps_num, project.fps_den)
@@ -92,6 +93,17 @@ class AudioMixBuilder:
         if clip.fade_out:
             fade_start = sample_boundary(clip.end - clip.fade_out, self.fps, SAMPLE_RATE) - plan.start_sample
             filters += [f'afade=t=out:ss={fade_start}:ns={plan.sample_count - fade_start}']
+        for xf in self.crossfades:
+            half_f = max(1, (xf.duration_frames + 1) // 2)
+            if xf.left_clip_id == clip.id:
+                xf_f = min(half_f, clip.duration)
+                xf_start = sample_boundary(clip.end - xf_f, self.fps, SAMPLE_RATE) - plan.start_sample
+                xf_ns = max(1, plan.sample_count - xf_start)
+                filters += [f'afade=t=out:ss={xf_start}:ns={xf_ns}:curve={xf.curve}']
+            elif xf.right_clip_id == clip.id:
+                xf_f = min(half_f, clip.duration)
+                xf_ns = max(1, sample_boundary(clip.start + xf_f, self.fps, SAMPLE_RATE) - plan.start_sample)
+                filters += [f'afade=t=in:ss=0:ns={xf_ns}:curve={xf.curve}']
         filters += [f'adelay={plan.start_sample}S:all=1']
         source_index = index if input_index is None else input_index
         label = f'a{index}'

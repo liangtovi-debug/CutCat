@@ -382,6 +382,9 @@ class Timeline(QWidget):
     linked_trim_blocked = Signal()
     track_edit_lock_changed = Signal(int, bool)
     track_mute_toggled = Signal(int, bool)
+    track_solo_toggled = Signal(int)
+    razor_split_requested = Signal(str, int)
+    effect_razor_split_requested = Signal(str, int)
     marquee_selected = Signal(object)
     track_edit_blocked = Signal()
     context_menu_requested = Signal(object, str)
@@ -389,6 +392,7 @@ class Timeline(QWidget):
     effect_clip_selected = Signal(str)
     effect_clip_moved = Signal(str, int, int)
     effect_clip_trimmed = Signal(str, str, int)
+    adjustment_layer_edit_requested = Signal(str)
     compound_open_requested = Signal(str)
 
     def __init__(self, parent=None):
@@ -428,6 +432,11 @@ class Timeline(QWidget):
         self.waveform_refresh.timeout.connect(self.refresh_waveforms)
         self.snapping_enabled = True
         self.magnetic_enabled = False
+        self.tool_mode = 'select'
+        self.ripple_trim_enabled = False
+        self._razor_hover_frame = None
+        self._razor_hover_rect = None
+        self.track_stride = 53
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumHeight(self.timeline_content_bottom() + 10)
         self.setMouseTracking(True)
@@ -478,22 +487,67 @@ class Timeline(QWidget):
             return f'A{self.project.audio_tracks.index(track) + 1}'
         return f'T{track}'
 
+    def _make_track_solo_button(self, track):
+        button = QPushButton('S', self)
+        button.setObjectName(f'trackSolo{track}')
+        button.setProperty('compactTimelineControl', True)
+        button.setCheckable(True)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; font-size: 7.5pt; font-weight: 700; color: #7C849C; background: transparent; border: 1px solid transparent; border-radius: 4px; } QPushButton:hover { color: #ECEEF5; background: #1D212F; border-color: #363E56; } QPushButton:checked { color: #16120A; background: #F5C451; border: 1px solid #FFE08A; }')
+        button.clicked.connect(lambda _checked, track=track: self.track_solo_toggled.emit(track))
+        button.show()
+        return button
+
     def _make_track_mute_button(self, track):
         button = QPushButton('M', self)
         button.setObjectName(f'trackMute{track}')
         button.setProperty('compactTimelineControl', True)
         button.setCheckable(True)
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; font-size: 8pt; font-weight: 700; color: #7C849C; background: transparent; border: 1px solid transparent; border-radius: 5px; } QPushButton:hover { color: #ECEEF5; background: #1D212F; border-color: #363E56; } QPushButton:checked { color: #FFD4D4; background: #4A232B; border: 1px solid #E06C75; }')
+        button.setStyleSheet('QPushButton { padding: 0px; min-height: 0px; font-size: 7.5pt; font-weight: 700; color: #7C849C; background: transparent; border: 1px solid transparent; border-radius: 4px; } QPushButton:hover { color: #ECEEF5; background: #1D212F; border-color: #363E56; } QPushButton:checked { color: #FFD4D4; background: #4A232B; border: 1px solid #E06C75; }')
         button.clicked.connect(lambda checked, track=track: self.track_mute_toggled.emit(track, checked))
         button.show()
         return button
+
+    def set_tool_mode(self, mode: str):
+        mode = 'razor' if mode == 'razor' else 'select'
+        if self.tool_mode != mode:
+            self.cancel_gestures()
+            self.tool_mode = mode
+        if mode != 'razor':
+            self._razor_hover_frame = None
+            self._razor_hover_rect = None
+            self.unsetCursor()
+        else:
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.update()
+
+    def set_ripple_trim_enabled(self, enabled: bool):
+        self.ripple_trim_enabled = bool(enabled)
+        self.update()
+
+    def set_track_stride(self, stride: int):
+        stride = max(40, min(80, int(stride)))
+        if stride != self.track_stride:
+            self.track_stride = stride
+            self.refresh_track_lock_buttons()
+            self.setMinimumHeight(self.timeline_content_bottom() + 10)
+            self.updateGeometry()
+            self.update()
+
+    def cycle_track_height(self) -> int:
+        cycle = (53, 72, 40)
+        nxt = cycle[(cycle.index(self.track_stride) + 1) % len(cycle)] if self.track_stride in cycle else 53
+        self.set_track_stride(nxt)
+        return nxt
 
     def refresh_track_lock_buttons(self):
         if not hasattr(self, '_track_lock_map'):
             self._track_lock_map = {idx: btn for idx, btn in enumerate(self.track_lock_buttons)}
         if not hasattr(self, '_track_mute_map'):
             self._track_mute_map = {}
+        if not hasattr(self, '_track_solo_map'):
+            self._track_solo_map = {}
         ordered = self.project.timeline_rows
         for tid, btn in list(self._track_lock_map.items()):
             if tid not in ordered:
@@ -501,14 +555,19 @@ class Timeline(QWidget):
         for tid, btn in list(self._track_mute_map.items()):
             if tid not in ordered:
                 btn.hide()
+        for tid, btn in list(self._track_solo_map.items()):
+            if tid not in ordered:
+                btn.hide()
         vtop = self.video_tracks_top()
+        stride = self.track_stride
+        btn_y_off = max(6, (stride - 7 - 20) // 2)
         for row, track in enumerate(ordered):
             button = self._track_lock_map.get(track)
             if button is None:
                 button = self._make_track_lock_button(track)
                 self._track_lock_map[track] = button
                 self.track_lock_buttons.append(button)
-            button.setGeometry(58, vtop + row * 53 + 13, 22, 20)
+            button.setGeometry(67, vtop + row * stride + btn_y_off, 18, 20)
             button.show()
             locked = self.project.is_track_edit_locked(track)
             button.blockSignals(True)
@@ -524,7 +583,7 @@ class Timeline(QWidget):
             if mbtn is None:
                 mbtn = self._make_track_mute_button(track)
                 self._track_mute_map[track] = mbtn
-            mbtn.setGeometry(34, vtop + row * 53 + 13, 22, 20)
+            mbtn.setGeometry(47, vtop + row * stride + btn_y_off, 18, 20)
             mbtn.show()
             all_muted = track in self.project.muted_tracks
             mbtn.blockSignals(True)
@@ -534,6 +593,21 @@ class Timeline(QWidget):
             action = tr('Unmute all on this track') if all_muted else tr('Mute all on this track')
             mbtn.setAccessibleDescription(action)
             mbtn.setToolTip(action)
+
+            sbtn = self._track_solo_map.get(track)
+            if sbtn is None:
+                sbtn = self._make_track_solo_button(track)
+                self._track_solo_map[track] = sbtn
+            sbtn.setGeometry(27, vtop + row * stride + btn_y_off, 18, 20)
+            sbtn.show()
+            is_solo = getattr(self.project, 'solo_track_id', None) == track
+            sbtn.blockSignals(True)
+            sbtn.setChecked(is_solo)
+            sbtn.blockSignals(False)
+            sbtn.setAccessibleName(tr('Solo track {track}', track=self._track_display_label(track)))
+            s_tip = tr('Clear track solo') if is_solo else tr('Solo this track (mute other tracks)')
+            sbtn.setAccessibleDescription(s_tip)
+            sbtn.setToolTip(s_tip)
 
         # Keyboard and accessibility callers address buttons by track ID.
         self.track_lock_buttons[:] = [self._track_lock_map[t] for t in self.project.all_tracks]
@@ -608,7 +682,7 @@ class Timeline(QWidget):
         return 'left' if left <= right else 'right'
 
     def rect_for(self, clip):
-        return QRectF(88 + clip.start * self.scale, self.video_tracks_top() + self.project.track_row_index(clip.track) * 53, max(2, clip.duration * self.scale), 43)
+        return QRectF(88 + clip.start * self.scale, self.video_tracks_top() + self.project.track_row_index(clip.track) * self.track_stride, max(2, clip.duration * self.scale), self.track_stride - 10)
 
     def set_project(self, project, selection='', selected_clip_ids=None):
         self._set_media_drop_preview(None)
@@ -766,8 +840,8 @@ class Timeline(QWidget):
             # A drag outside the track stack keeps its original lane. Clamping
             # to the first/last row made clips jump unexpectedly when users
             # moved through the ruler or below the timeline.
-            if 0 <= relative_y < 53 * self.project.track_count:
-                row = int(relative_y / 53)
+            if 0 <= relative_y < self.track_stride * self.project.track_count:
+                row = int(relative_y / self.track_stride)
                 track = self.project.track_at_row(row)
                 if self.project.is_video_track(anchor.track) == self.project.is_video_track(track):
                     target_track = track
@@ -897,6 +971,9 @@ class Timeline(QWidget):
             if linked:
                 clips = gesture.editor.preview_trim_linked_av(gesture.clip_id, gesture.edge, amount)
                 return next(c for c in clips if c.id == gesture.clip_id), clips
+            if self.ripple_trim_enabled:
+                clip, _shift = gesture.editor.preview_ripple_trim_edge(gesture.clip_id, gesture.edge, amount)
+                return clip, (clip,)
             clip = gesture.editor.preview_trim_edge(gesture.clip_id, gesture.edge, amount)
             return clip, (clip,)
 
@@ -1174,12 +1251,13 @@ class Timeline(QWidget):
             fx_bg = QColor('#12101D') if fx_row % 2 == 0 else QColor('#0F0D18')
             p.fillRect(88, fy, max(0, self.width() - 88), 40, fx_bg)
             p.setPen(QColor('#1E1B2E')); p.drawLine(88, fy + 40, self.width(), fy + 40)
-        # Subtle alternating permanent clip track lanes (Video & Audio only — CapCut style)
+        # Subtle alternating permanent clip track lanes
+        lane_h = self.track_stride - 7
         for row_idx in range(self.project.track_count):
-            ry = vtop + row_idx * 53
+            ry = vtop + row_idx * self.track_stride
             lane_bg = QColor('#101218') if row_idx % 2 == 0 else QColor('#0D0F15')
-            p.fillRect(88, ry, max(0, self.width() - 88), 46, lane_bg)
-            p.setPen(QColor('#191D28')); p.drawLine(88, ry + 46, self.width(), ry + 46)
+            p.fillRect(88, ry, max(0, self.width() - 88), lane_h, lane_bg)
+            p.setPen(QColor('#191D28')); p.drawLine(88, ry + lane_h, self.width(), ry + lane_h)
         for sec in ticks:
             x = 88 + sec * fps * self.scale
             p.setPen(QColor('#171B25')); p.drawLine(int(x), 34, int(x), track_bottom)
@@ -1212,17 +1290,18 @@ class Timeline(QWidget):
             p.setPen(QColor('#DFD3FF'))
             p.drawText(QRectF(11, fy, 74, 40), Qt.AlignmentFlag.AlignVCenter,
                        f'✦ {tr("FX")} {fx_row + 1}')
-        # Permanent left track headers: ONLY Video & Audio tracks (no empty Subtitle/Sticker/Effects tracks)
+        # Permanent left track headers: ONLY Video & Audio tracks
+        lane_h = self.track_stride - 7
         for row_idx, tid in enumerate(self.project.timeline_rows):
-            y = vtop + row_idx * 53
-            p.fillRect(0, y, 87, 46, QColor('#11141C'))
+            y = vtop + row_idx * self.track_stride
+            p.fillRect(0, y, 87, lane_h, QColor('#11141C'))
             accent = QColor('#7C5CFF') if self.project.is_video_track(tid) else QColor('#1F9D8B')
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(accent)
-            p.drawRoundedRect(QRectF(2, y + 6, 3.0, 34), 1.5, 1.5)
-            p.setPen(QColor('#1D212D')); p.drawLine(0, y + 46, 87, y + 46)
+            p.drawRoundedRect(QRectF(2, y + 6, 3.0, max(16, lane_h - 12)), 1.5, 1.5)
+            p.setPen(QColor('#1D212D')); p.drawLine(0, y + lane_h, 87, y + lane_h)
             p.setPen(QColor('#C8CEDF'))
-            p.drawText(QRectF(11, y, 24, 46), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._track_short_badge(tid))
+            p.drawText(QRectF(7, y, 22, lane_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._track_short_badge(tid))
         # Draw stretchable FX adjustment layer clips on their dedicated FX tracks
         for ec in sorted(getattr(self.project, 'effect_clips', ()), key=lambda item: (item.track, item.start)):
             er = self.effect_clip_rect(ec)
@@ -1350,6 +1429,25 @@ class Timeline(QWidget):
                 inset = min(3, r.width() / 4)
                 for handle_x in (r.left() + inset, r.right() - inset):
                     p.drawLine(self._point(handle_x, r.top() + 14), self._point(handle_x, r.bottom() - 14))
+        # Paint emerald bowtie badges for Audio Crossfades bridging adjacent clips
+        if getattr(self.project, 'audio_crossfades', ()):
+            clips_by_id = {c.id: c for c in self.project.clips}
+            for xf in self.project.audio_crossfades:
+                lc = clips_by_id.get(xf.left_clip_id)
+                if lc is None:
+                    continue
+                cut_x = 88 + lc.end * self.scale
+                half_w = max(8.0, min(28.0, xf.duration_frames * self.scale * 0.5))
+                ry = self.video_tracks_top() + self.project.track_row_index(xf.track) * self.track_stride
+                lh = self.track_stride - 10
+                xr = QRectF(cut_x - half_w, ry + 3, half_w * 2, max(12, lh - 6))
+                p.save()
+                p.setBrush(QColor(20, 184, 166, 95))
+                p.setPen(QPen(QColor('#2DD4BF'), 1.2))
+                p.drawRoundedRect(xr, 4, 4)
+                p.drawLine(xr.topLeft() + self._point(2, 2), xr.bottomRight() - self._point(2, 2))
+                p.drawLine(xr.bottomLeft() + self._point(2, -2), xr.topRight() + self._point(-2, 2))
+                p.restore()
         paint_transitions(self, p)
         if self.project.captions:
             cy = self._floating_band_top('captions')
@@ -1463,6 +1561,17 @@ class Timeline(QWidget):
             for rect in rects:
                 p.drawRoundedRect(rect, 4, 4)
 
+        if self.tool_mode == 'razor' and self._razor_hover_frame is not None and self._razor_hover_rect is not None:
+            rx = round(88 + self._razor_hover_frame * self.scale)
+            rr = self._razor_hover_rect
+            p.save()
+            p.setPen(QPen(QColor('#FF5C8A'), 2))
+            p.drawLine(int(rx), int(rr.top()) - 3, int(rx), int(rr.bottom()) + 3)
+            p.setBrush(QColor('#FF5C8A'))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QRectF(rx - 3.5, rr.top() - 5.5, 7, 7))
+            p.restore()
+
     def _paint_snap_guide(self, painter, frame, track_bottom, color):
         x = round(88 + frame * self.scale)
         painter.save()
@@ -1475,13 +1584,13 @@ class Timeline(QWidget):
         return max((c.layer for c in self.project.captions), default=-1) + 1
 
     def _floating_band_top(self, kind: str) -> int:
-        base = self.video_tracks_top() + self.project.track_count * 53 + 4
+        base = self.video_tracks_top() + self.project.track_count * self.track_stride + 4
         if kind == 'captions':
             return base
         return base + self._caption_rows()*28
 
     def timeline_content_bottom(self) -> int:
-        bottom = self.video_tracks_top() + self.project.track_count * 53
+        bottom = self.video_tracks_top() + self.project.track_count * self.track_stride
         bottom += self._caption_rows()*28
         if self.project.overlays:
             bottom += 28
@@ -1586,6 +1695,21 @@ class Timeline(QWidget):
             if pos.x() >= 88:
                 self.ruler_drag = True
                 self._seek_at(pos.x(), ruler=True)
+            return
+        if self.tool_mode == 'razor' and pos.x() >= 88:
+            raw_frame = max(0, round((pos.x() - 88) / self.scale))
+            if self.snapping_enabled and abs((88 + self.playhead * self.scale) - pos.x()) <= 7:
+                raw_frame = self.playhead
+            for ec in reversed(getattr(self.project, 'effect_clips', ())):
+                if self.effect_clip_rect(ec).contains(pos):
+                    if ec.start < raw_frame < ec.end:
+                        self.effect_razor_split_requested.emit(ec.id, raw_frame)
+                    return
+            for c in reversed(self.project.clips):
+                if self.rect_for(c).contains(pos):
+                    if c.start < raw_frame < c.end:
+                        self.razor_split_requested.emit(c.id, raw_frame)
+                    return
             return
         for ec in reversed(getattr(self.project, 'effect_clips', ())):
             if self.effect_clip_rect(ec).contains(pos):
@@ -1737,19 +1861,19 @@ class Timeline(QWidget):
         if self._media_drop_preview is None:
             return ()
         track, spans = self._media_drop_preview
-        y = self.video_tracks_top() + self.project.track_row_index(track) * 53
-        return tuple(QRectF(88 + start * self.scale, y, max(2, duration * self.scale), 43)
+        y = self.video_tracks_top() + self.project.track_row_index(track) * self.track_stride
+        return tuple(QRectF(88 + start * self.scale, y, max(2, duration * self.scale), self.track_stride - 10)
                      for start, duration in spans)
 
     def _media_drop_target(self, event):
         pos = event.position()
         vtop = self.video_tracks_top()
-        if not (pos.x() >= 88 and vtop <= pos.y() < vtop + 53 * self.project.track_count):
+        if not (pos.x() >= 88 and vtop <= pos.y() < vtop + self.track_stride * self.project.track_count):
             return None
         ids = media_drag_ids(event.mimeData())
         if not ids:
             return None
-        track = self.project.track_at_row(int((pos.y() - vtop) / 53))
+        track = self.project.track_at_row(int((pos.y() - vtop) / self.track_stride))
         start = round((pos.x() - 88) / self.scale)
         return ids, track, start
 
@@ -1827,6 +1951,13 @@ class Timeline(QWidget):
                 event.accept()
                 return
         if event.button() == Qt.MouseButton.LeftButton:
+            for ec in reversed(getattr(self.project, 'effect_clips', ())):
+                if self.effect_clip_rect(ec).contains(event.position()):
+                    self.cancel_gestures()
+                    self.effect_clip_selection = ec.id
+                    self.adjustment_layer_edit_requested.emit(ec.id)
+                    event.accept()
+                    return
             media = {m.id: m for m in self.project.media}
             for c in reversed(self.project.clips):
                 if self.rect_for(c).contains(event.position()):
@@ -1927,6 +2058,30 @@ class Timeline(QWidget):
                 self.cancel_move()
                 return
             self._preview_move(event.position())
+            return
+        if self.tool_mode == 'razor':
+            pos = event.position()
+            hover_frame, hover_rect = None, None
+            if pos.x() >= 88 and pos.y() >= 34:
+                f = max(0, round((pos.x() - 88) / self.scale))
+                if self.snapping_enabled and abs((88 + self.playhead * self.scale) - pos.x()) <= 7:
+                    f = self.playhead
+                for ec in reversed(getattr(self.project, 'effect_clips', ())):
+                    er = self.effect_clip_rect(ec)
+                    if er.contains(pos) and ec.start < f < ec.end:
+                        hover_frame, hover_rect = f, er
+                        break
+                if hover_frame is None:
+                    for clip in reversed(self.project.clips):
+                        cr = self.rect_for(clip)
+                        if cr.contains(pos) and clip.start < f < clip.end:
+                            hover_frame, hover_rect = f, cr
+                            break
+            if (hover_frame, hover_rect) != (self._razor_hover_frame, self._razor_hover_rect):
+                self._razor_hover_frame = hover_frame
+                self._razor_hover_rect = hover_rect
+                self.update()
+            self.setCursor(Qt.CursorShape.SplitHCursor)
             return
         for ec in reversed(getattr(self.project, 'effect_clips', ())):
             if self.effect_clip_edge_at(ec, event.position()) is not None:
@@ -2530,6 +2685,22 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         timeline_head = QHBoxLayout(); timeline_head.setSpacing(5)
         timeline_head.addWidget(self._icon_button(tr('Undo'), 'icon-undo.svg', self.undo, width=26))
         timeline_head.addWidget(self._icon_button(tr('Redo'), 'icon-redo.svg', self.redo, width=26))
+        self.select_tool_button = self._button('V', lambda: self.set_timeline_tool_mode('select'))
+        self.select_tool_button.setObjectName('timelineChip')
+        self.select_tool_button.setCheckable(True)
+        self.select_tool_button.setChecked(True)
+        self.select_tool_button.setToolTip(tr('Select tool (V): click, drag, or marquee-select clips'))
+        self.razor_tool_button = self._button('C', lambda: self.set_timeline_tool_mode('razor'))
+        self.razor_tool_button.setObjectName('timelineChip')
+        self.razor_tool_button.setCheckable(True)
+        self.razor_tool_button.setToolTip(tr('Razor tool (C): click directly on any clip to slice at the cursor'))
+        self.ripple_trim_button = self._button(tr('Ripple'), self.toggle_ripple_trim_mode)
+        self.ripple_trim_button.setObjectName('timelineChip')
+        self.ripple_trim_button.setCheckable(True)
+        self.ripple_trim_button.setToolTip(tr('Ripple edge trim mode (R): trimming a clip edge automatically shifts later clips on the track'))
+        timeline_head.addWidget(self.select_tool_button)
+        timeline_head.addWidget(self.razor_tool_button)
+        timeline_head.addWidget(self.ripple_trim_button)
         self.split_clip_button = self._icon_button(tr('Split at playhead'), 'icon-split.svg', self.split_selected, width=26)
         self.delete_clips_button = self._icon_button(tr('Delete selected clips'), 'icon-delete.svg', self.delete_selected, width=26)
         timeline_head.addWidget(self.split_clip_button)
@@ -2548,6 +2719,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.add_fx_track_button = self._button('+FX', self.add_fx_track_ui)
         self.add_fx_track_button.setObjectName('timelineChip')
         self.add_fx_track_button.setToolTip(tr('Add dedicated FX adjustment track above video tracks'))
+        self.add_adj_layer_button = self._button(tr('+ Adj'), self.add_adjustment_layer_ui)
+        self.add_adj_layer_button.setObjectName('timelineChip')
+        self.add_adj_layer_button.setToolTip(tr('Add cross-track Color & 3D LUT Adjustment Layer at playhead (double-click to edit grade)'))
+        self.voiceover_button = self._button(tr('🎙 Mic'), self.open_voiceover_ui)
+        self.voiceover_button.setObjectName('timelineChip')
+        self.voiceover_button.setToolTip(tr('Record microphone voiceover directly onto an audio track at the playhead'))
         self.group_clips_button = self._button(tr('Group'), self.toggle_group_selected_clips)
         self.group_clips_button.setObjectName('timelineChip')
         self.group_clips_button.setToolTip(tr('Group or ungroup selected timeline clips (Ctrl+G)'))
@@ -2557,6 +2734,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         timeline_head.addWidget(self.add_video_track_button)
         timeline_head.addWidget(self.add_audio_track_button)
         timeline_head.addWidget(self.add_fx_track_button)
+        timeline_head.addWidget(self.add_adj_layer_button)
+        timeline_head.addWidget(self.voiceover_button)
         timeline_head.addWidget(self.group_clips_button)
         timeline_head.addWidget(self.compound_clip_button)
         self.timecode_label = QLabel('00:00:00:00 / 00:00:00:00')
@@ -2572,6 +2751,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.keyframe_dock_button.setToolTip(tr('Show or hide the unified Keyframe & Bezier Curve Editor dock'))
         timeline_head.addWidget(self.keyframe_dock_button)
         timeline_head.addStretch()
+        self.track_height_button = self._button('↕', self.cycle_timeline_track_height)
+        self.track_height_button.setObjectName('timelineChip')
+        self.track_height_button.setToolTip(tr('Cycle timeline track height (Compact / Normal / Tall)'))
+        timeline_head.addWidget(self.track_height_button)
         timeline_head.addWidget(_make_icon_label('icon-zoom-out.svg', tooltip=tr('Zoom')))
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal); self.zoom_slider.setRange(_TIMELINE_MIN_ZOOM_STEP, 20); self.zoom_slider.setValue(4); self.zoom_slider.setMaximumWidth(140); self.zoom_slider.valueChanged.connect(self.zoom_timeline); timeline_head.addWidget(self.zoom_slider)
         timeline_head.addWidget(_make_icon_label('icon-zoom-in.svg', tooltip=tr('Zoom')))
@@ -2594,6 +2777,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.linked_trim_blocked.connect(self.explain_linked_trim)
         self.timeline.track_edit_lock_changed.connect(self.toggle_track_edit_lock)
         self.timeline.track_mute_toggled.connect(self.set_track_muted_ui)
+        self.timeline.track_solo_toggled.connect(self.solo_track_ui)
+        self.timeline.razor_split_requested.connect(self.razor_split_clip_at)
+        self.timeline.effect_razor_split_requested.connect(self.razor_split_effect_clip_at)
         self.timeline.marquee_selected.connect(self._apply_marquee_selection)
         self.timeline.track_edit_blocked.connect(self.explain_track_edit_lock)
         self.timeline.marker_selected.connect(self.navigate_timeline_marker)
@@ -2603,6 +2789,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.effect_clip_selected.connect(self.select_effect_track_clip)
         self.timeline.effect_clip_moved.connect(self.move_effect_clip_ui)
         self.timeline.effect_clip_trimmed.connect(self.trim_effect_clip_ui)
+        self.timeline.adjustment_layer_edit_requested.connect(self.edit_adjustment_layer_ui)
         self.timeline.compound_open_requested.connect(self.open_compound_clip_tab)
         self.timeline.media_drop_handler = self._drop_media_on_timeline
         self.timeline.media_drop_plan = self._preview_media_on_timeline
@@ -2946,6 +3133,81 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.update()
         self.open_asset_panel(self.clip_effects_panel)
         self.statusBar().showMessage(tr('Added FX track {idx} above video tracks — add any effect and drag edges to stretch.', idx=current + 1), 5000)
+
+    def add_adjustment_layer_ui(self):
+        fps = max(1, int(round(float(self.project.fps))))
+        start = max(0, int(self.timeline.playhead))
+        dur = max(fps * 3, min(self.project.duration_frames - start, fps * 5)) if self.project.duration_frames > start else fps * 5
+        ec = self.edit(lambda: self.editor.add_adjustment_layer(
+            start=start, duration=max(1, dur), name=tr('Adjustment Layer')
+        ))
+        if ec is not None:
+            self.timeline.effect_clip_selection = ec.id
+            self.timeline.refresh_track_lock_buttons()
+            self.timeline.setMinimumHeight(self.timeline.timeline_content_bottom() + 10)
+            self.timeline.update()
+            self.edit_adjustment_layer_ui(ec.id)
+
+    def edit_adjustment_layer_ui(self, ec_id: str):
+        ec = next((item for item in getattr(self.project, 'effect_clips', ()) if item.id == ec_id), None)
+        if ec is None:
+            return
+        from .ui_adjustment_layer import open_adjustment_layer_dialog
+        open_adjustment_layer_dialog(self, ec_id)
+
+    def add_audio_crossfade_ui(self):
+        from .audio_crossfade import find_adjacent_audio_cut
+        sel = self.selected_clip()
+        track_hint = sel.track if sel is not None else None
+        pair = find_adjacent_audio_cut(self.project, self.timeline.playhead, track=track_hint, tolerance=24)
+        if pair is None:
+            pair = find_adjacent_audio_cut(self.project, self.timeline.playhead, track=None, tolerance=60)
+        if pair is None:
+            QMessageBox.information(
+                self, tr('Audio Crossfade'),
+                tr('Place two clips directly adjacent on the same track and move the playhead near their cut point.'),
+            )
+            return
+        left, right = pair
+        dur = min(12, left.duration, right.duration)
+        xf = self.edit(lambda: self.editor.add_audio_crossfade(left.id, right.id, duration_frames=dur, curve='qsin'))
+        if xf is not None:
+            self.statusBar().showMessage(
+                tr('Added equal-power audio crossfade ({frames} frames) across the cut.', frames=xf.duration_frames),
+                4000,
+            )
+
+    def open_voiceover_ui(self):
+        from .ui_voiceover import open_voiceover_dialog
+        open_voiceover_dialog(self)
+
+    def open_auto_reframe_ui(self):
+        from .ui_auto_reframe import open_auto_reframe_dialog
+        open_auto_reframe_dialog(self)
+
+    def open_chapters_ui(self):
+        from .ui_chapters import open_chapters_dialog
+        open_chapters_dialog(self)
+
+    def open_extra_export_ui(self):
+        from .ui_export_extra import open_extra_export_dialog
+        open_extra_export_dialog(self)
+
+    def open_project_archive_ui(self):
+        from .ui_project_archive import open_project_archive_dialog
+        open_project_archive_dialog(self)
+
+    def open_batch_relink_ui(self):
+        from .ui_project_archive import run_batch_relink_offline_media
+        run_batch_relink_offline_media(self)
+
+    def open_multicam_ui(self):
+        from .ui_multicam import open_multicam
+        open_multicam(self)
+
+    def open_transcript_edit_ui(self):
+        from .ui_transcript_edit import open_transcript_edit
+        open_transcript_edit(self)
 
     def move_effect_clip_ui(self, ec_id: str, start: int, track: int):
         ec = next((item for item in getattr(self.project, 'effect_clips', ()) if item.id == ec_id), None)
@@ -4557,6 +4819,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'edit.split': self.split_selected, 'edit.split_all': self.split_all_unlocked_at_playhead,
             'edit.ripple_trim_start': self.ripple_trim_start_selected,
             'edit.ripple_trim_end': self.ripple_trim_end_selected,
+            'edit.ripple_delete': self.open_ripple_delete_dialog,
             'edit.delete': self.delete_active_selection,
             'edit.group': self.group_selected_clips, 'edit.ungroup': self.ungroup_selected_clips,
             'playback.toggle': self.toggle_play,
@@ -4579,6 +4842,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'timeline.previous_marker': self.previous_timeline_marker,
             'timeline.next_marker': self.next_timeline_marker,
             'timeline.snapping': self.toggle_snapping,
+            'timeline.tool_select': lambda: self.set_timeline_tool_mode('select'),
+            'timeline.tool_razor': lambda: self.set_timeline_tool_mode('razor'),
+            'timeline.ripple_mode': self.toggle_ripple_trim_mode,
             'timeline.master_gain': lambda: open_master_gain(self),
             'timeline.analyze_audio': lambda: open_audio_analysis(self),
             'app.command_palette': self.open_command_palette,
@@ -4620,6 +4886,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Remove silent pauses…'), self.remove_silence_selected_clip)
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Normalize audio (−14 LUFS)…'), self.normalize_selected_clip_loudness)
         audio_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Auto-duck music under voice (−8 dB)'), self.auto_duck_selected_music)
+        audio_menu.addSeparator()
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Add audio crossfade at cut'), self.add_audio_crossfade_ui)
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Record timeline voiceover…'), self.open_voiceover_ui)
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -4661,6 +4930,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         export_menu = menus['File'].addMenu(_ui_icon('icon-export.svg'), tr('Export & Interchange'))
         export_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
         export_menu.addAction(_ui_icon('icon-still.svg'), tr('Export current frame (PNG)…'), self.export_current_frame_png)
+        export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export Animated GIF / PNG Sequence…'), self.open_extra_export_ui)
+        export_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Export Video Chapters (Timestamps & MP4)…'), self.open_chapters_ui)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export selected portrait (transparent WebM)…'), lambda: self.export_portrait_webm_ui())
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export HDR cuts (HLG / PQ Main 10)…'), lambda: self.export_hdr_cut_ui())
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export timeline (FCPXML / EDL)…'), self.export_timeline_interchange_ui)
@@ -4671,6 +4942,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         register_web_actions(self, export_menu)
         from .ui_delivery_queue import register_delivery_actions
         register_delivery_actions(self, export_menu)
+        menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Collect & Archive Project…'), self.open_project_archive_ui)
+        menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Batch Relink Offline Media…'), self.open_batch_relink_ui)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -4691,6 +4964,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(_ui_icon('icon-transform.svg'), tr('Toggle on-canvas transform box'), self.toggle_canvas_gizmo)
         fx_menu.addAction(tr('Speed Ramp Curve…'), self.open_speed_ramp_dialog)
         fx_menu.addAction(tr('PiP & Split-Screen…'), self.open_pip_layout)
+        fx_menu.addAction(tr('Smart Auto-Reframe (16:9 ↔ 9:16)…'), self.open_auto_reframe_ui)
         fx_menu.addAction(tr('Picture animation…'), self.open_clip_motion)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
@@ -4700,7 +4974,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
         menus['Timeline'].addSeparator()
         menus['Timeline'].addAction(_ui_icon('icon-transition.svg'), tr('Add video transition…'), self.add_video_transition_dialog)
+        menus['Timeline'].addAction(_ui_icon('icon-tab-color.svg'), tr('Add Adjustment Layer (Color & LUT)'), self.add_adjustment_layer_ui)
+        menus['Timeline'].addAction(_ui_icon('icon-tab-audio.svg'), tr('Add audio crossfade at cut'), self.add_audio_crossfade_ui)
         menus['Timeline'].addAction(_ui_icon('icon-tab-caption.svg'), tr('Add caption at playhead'), self.quick_add_caption_at_playhead)
+        menus['Timeline'].addAction(_ui_icon('icon-tab-clip.svg'), tr('Multicam Sync Studio…'), self.open_multicam_ui)
+        menus['Timeline'].addAction(_ui_icon('icon-tab-caption.svg'), tr('Export Video Chapters (Timestamps & MP4)…'), self.open_chapters_ui)
         menus['Timeline'].addSeparator()
         tracks_menu = menus['Timeline'].addMenu(_ui_icon('icon-add-track.svg'), tr('Tracks (Unlimited)'))
         tracks_menu.addAction(_ui_icon('icon-add-track.svg'), tr('Add video track'), self.add_video_track_ui)
@@ -4737,6 +5015,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ai_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Normalize audio (−14 LUFS)…'), self.normalize_selected_clip_loudness)
         ai_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Auto-duck music under voice (−8 dB)'), self.auto_duck_selected_music)
         ai_menu.addSeparator()
+        ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Transcript Text-Based Editing…'), self.open_transcript_edit_ui)
+        ai_menu.addAction(_ui_icon('icon-transform.svg'), tr('Smart Auto-Reframe (16:9 ↔ 9:16)…'), self.open_auto_reframe_ui)
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Auto-split long captions'), self.auto_split_long_captions_ui)
 
         self.component_setup_action = QAction(tr("Local AI component setup"), self)
@@ -5873,6 +6153,68 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if delta and tuple(ids) == self.selected_clip_ids and self.active_selection_type == 'clip':
             self.edit(lambda: self.editor.move_clips(ids, delta))
 
+    def set_timeline_tool_mode(self, mode: str):
+        mode = 'razor' if mode == 'razor' else 'select'
+        self.timeline.set_tool_mode(mode)
+        if hasattr(self, 'select_tool_button'):
+            self.select_tool_button.blockSignals(True)
+            self.select_tool_button.setChecked(mode == 'select')
+            self.select_tool_button.blockSignals(False)
+        if hasattr(self, 'razor_tool_button'):
+            self.razor_tool_button.blockSignals(True)
+            self.razor_tool_button.setChecked(mode == 'razor')
+            self.razor_tool_button.blockSignals(False)
+        self.statusBar().showMessage(
+            tr('Razor tool active (C) — click any clip to slice.') if mode == 'razor' else tr('Select tool active (V).'),
+            3000,
+        )
+
+    def toggle_ripple_trim_mode(self, *_):
+        enabled = not bool(getattr(self.timeline, 'ripple_trim_enabled', False))
+        self.timeline.set_ripple_trim_enabled(enabled)
+        if hasattr(self, 'ripple_trim_button'):
+            self.ripple_trim_button.blockSignals(True)
+            self.ripple_trim_button.setChecked(enabled)
+            self.ripple_trim_button.blockSignals(False)
+        self.statusBar().showMessage(
+            tr('Ripple edge-trim mode enabled (R).') if enabled else tr('Ripple edge-trim mode disabled.'),
+            3000,
+        )
+
+    def cycle_timeline_track_height(self):
+        stride = self.timeline.cycle_track_height()
+        label = (
+            tr('Track height: Compact') if stride <= 44
+            else tr('Track height: Tall') if stride >= 66
+            else tr('Track height: Normal')
+        )
+        self.statusBar().showMessage(label, 2500)
+
+    def open_ripple_delete_dialog(self):
+        from .ui_ripple_delete import open_ripple_delete
+        open_ripple_delete(self)
+
+    def razor_split_clip_at(self, cid: str, frame: int):
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None or not (clip.start < frame < clip.end):
+            return
+        pair = av_link(self.project, cid)
+        if pair is not None:
+            from .linked_av_split import plan_linked_av_split, verify_linked_av_split
+            def _do_linked():
+                plan = plan_linked_av_split(self.editor, cid, frame)
+                ver = verify_linked_av_split(plan)
+                return self.editor.split_linked_av(plan, ver)
+            self.edit(_do_linked)
+        else:
+            self.edit(lambda: self.editor.split_clip(cid, frame))
+
+    def razor_split_effect_clip_at(self, fx_id: str, frame: int):
+        ec = next((item for item in getattr(self.project, 'effect_clips', ()) if item.id == fx_id), None)
+        if ec is None or not (ec.start < frame < ec.end):
+            return
+        self.edit(lambda: self.editor.split_effect_clip(fx_id, frame))
+
     def trim_clip_edge(self, cid, edge, delta):
         # No-motion clicks must not dirty the project or invalidate playback.
         if delta:
@@ -5882,6 +6224,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                         or linked_pair(self.project, self.selected_clip_ids) != pair):
                     return
                 self.edit(lambda: self.editor.trim_linked_av(cid, edge, delta))
+            elif getattr(self.timeline, 'ripple_trim_enabled', False):
+                self.edit(lambda: self.editor.ripple_trim_edge(cid, edge, delta))
             else:
                 self.edit(lambda: self.editor.trim_edge(cid, edge, delta))
 
@@ -7247,7 +7591,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return False
 
         # Both modal dialogs can return after a background edit has committed.
-        settings = choose_export_settings(project, self)
+        sel_io = getattr(getattr(self, 'timeline', None), 'preview_selection', (None, None))
+        marked = (sel_io[0], sel_io[1]) if (sel_io and sel_io[0] is not None and sel_io[1] is not None and sel_io[0] < sel_io[1]) else None
+        settings = choose_export_settings(project, self, marked_range=marked)
         if settings is None or not review_is_current(): return
         profile = settings.profile
         high_bit = profile == 'prores_422_hq_10bit'
@@ -7265,7 +7611,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             try: return engine.render(snapshot, path, progress=progress, cancel=cancel,
                                       export_profile=profile, output_size=settings.output_size,
                                       output_rate=settings.output_rate, optical_flow=settings.optical_flow,
-                                      video_bitrate_kbps=settings.video_bitrate_kbps)
+                                      video_bitrate_kbps=settings.video_bitrate_kbps,
+                                      frame_window=settings.frame_window)
             finally: engine.close()
         def success(result):
             self._show_completed_progress(self.export_job)

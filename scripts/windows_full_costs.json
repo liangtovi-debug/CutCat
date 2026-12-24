@@ -674,6 +674,7 @@
     "tests/test_wave2_keyframes_karaoke_captions.py": 8.0,
     "tests/test_wave3_tracker_jkl_proxy.py": 6.0,
     "tests/test_wave4_nodes_brandkit_models_ffmpeg.py": 5.0,
+    "tests/test_wave5_pro_nle_complete.py": 18.0,
     "tests/test_waveform_edit_mapping.py": 12.0,
     "tests/test_web_delivery.py": 12.0,
     "tests/test_white_balance_independent.py": 76.0,

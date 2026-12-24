@@ -33,6 +33,7 @@ from .effect_track import (
     CompoundClipSpec, EffectTrackClip, MAX_COMPOUND_DEPTH, MAX_FX_TRACKS,
     validate_compounds, validate_effect_track_clips,
 )
+from .audio_crossfade import AudioCrossfade, validate_audio_crossfades
 from .sound_sources import SOURCE_FIELDS, validate_source_metadata
 from .clip_transform import ClipTransform, validate_transform, is_identity
 from .clip_composite import ClipComposite, validate_composite
@@ -991,6 +992,7 @@ class Project:
     solo_original_mutes: dict[str, bool] = field(default_factory=dict, kw_only=True)
     effect_clips: list[EffectTrackClip] = field(default_factory=list, kw_only=True)
     compounds: list[CompoundClipSpec] = field(default_factory=list, kw_only=True)
+    audio_crossfades: list[AudioCrossfade] = field(default_factory=list, kw_only=True)
     auto_match_first_clip: bool = field(default=False, kw_only=True)
     muted_tracks: list[int] = field(default_factory=list, kw_only=True)
     track_clip_mutes: dict[str, bool] = field(default_factory=dict, kw_only=True)
@@ -1296,6 +1298,7 @@ class Project:
         validate_av_links(self)
         validate_effect_track_clips(self.effect_clips, validate_clip_effects, MAX_CAPTION_FRAME)
         validate_compounds(self.compounds, Project)
+        validate_audio_crossfades(self)
         compound_ids = {c.id for c in self.compounds}
         for media_item in self.media:
             if media_item.compound_id and media_item.compound_id not in compound_ids:
@@ -1318,10 +1321,16 @@ class Project:
         for entry in data["effect_clips"]:
             if not entry["mix_keys"]:
                 entry.pop("mix_keys")
+            if not entry.get("is_adjustment_layer"):
+                entry.pop("is_adjustment_layer", None)
+            if entry.get("grade") is None:
+                entry.pop("grade", None)
         if not self.effect_clips:
             data.pop("effect_clips", None)
         if not self.compounds:
             data.pop("compounds", None)
+        if not self.audio_crossfades:
+            data.pop("audio_crossfades", None)
         if not self.muted_tracks:
             data.pop('muted_tracks')
             data.pop('track_clip_mutes')
@@ -1714,12 +1723,20 @@ class Project:
                     if not isinstance(ec['mix_keys'],list):
                         raise ValueError("Invalid effect track clip")
                     ec['mix_keys'] = [ClipMotionKeyframe.from_dict(k) for k in ec['mix_keys']]
+                if 'grade' in ec and ec['grade'] is not None:
+                    if not isinstance(ec['grade'], dict):
+                        raise ValueError("Invalid adjustment layer grade")
+                    ec['grade'] = Grade(**ec['grade'])
                 parsed_fx.append(EffectTrackClip(**ec))
             data["effect_clips"] = parsed_fx
             raw_compounds = data.pop("compounds", [])
             if not isinstance(raw_compounds, list):
                 raise ValueError("Compounds must be a list")
             data["compounds"] = [CompoundClipSpec.from_dict(item) for item in raw_compounds]
+            raw_xf = data.pop("audio_crossfades", [])
+            if not isinstance(raw_xf, list):
+                raise ValueError("Audio crossfades must be a list")
+            data["audio_crossfades"] = [AudioCrossfade.from_dict(item) for item in raw_xf]
             if "auto_match_first_clip" in data:
                 _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
             if "audio_strips" in data:
@@ -2134,6 +2151,16 @@ class Editor:
                 if (before.muted_tracks or self.project.muted_tracks
                         or (before.solo_track_id is not None and before.solo_track_id == self.project.solo_track_id)):
                     self._sync_solo_edits(before, soundtrack_splits)
+                if self.project.audio_crossfades and self.project.audio_crossfades == before.audio_crossfades:
+                    live = {c.id: c for c in self.project.clips}
+                    self.project.audio_crossfades = [
+                        xf for xf in self.project.audio_crossfades
+                        if (xf.left_clip_id in live and xf.right_clip_id in live
+                            and live[xf.left_clip_id].track == xf.track
+                            and live[xf.right_clip_id].track == xf.track
+                            and live[xf.left_clip_id].end == live[xf.right_clip_id].start
+                            and xf.duration_frames <= min(live[xf.left_clip_id].duration, live[xf.right_clip_id].duration))
+                    ]
                 self.project.validate()
             except Exception:
                 self._project = before
@@ -3877,6 +3904,88 @@ class Editor:
             return current
         return self._commit(change)
 
+    def preview_ripple_trim_edge(self, clip_id: str, edge: str, delta: int) -> tuple[Clip, int]:
+        """Validate a general same-track ripple edge trim without mutating live objects.
+
+        - ``edge == 'right'``: extends/shortens ``source_out`` by ``delta`` frames and shifts
+          all later clips on the same track by ``+delta``.
+        - ``edge == 'left'``: keeps ``clip.start`` fixed, shifts ``source_in`` by ``delta``
+          frames (shortening duration by ``delta`` when ``delta > 0``), rebases clip-local
+          motion/mask/grade/gain keyframes, and shifts all later clips on the same track by
+          ``-delta``.
+        """
+        if edge not in ("left", "right"):
+            raise ValueError("Trim edge must be left or right.")
+        _integer(delta, "trim delta", -MAX_CAPTION_FRAME, MAX_CAPTION_FRAME)
+        self.project.validate()
+        current = self._clip(clip_id)
+        if delta == 0:
+            return deepcopy(current), 0
+        self.guard_track_editable(current.track)
+        self._guard_grouped_clip(clip_id)
+        self._guard_transition_endpoint(clip_id)
+        length = current.duration - delta if edge == "left" else current.duration + delta
+        if length < 1:
+            raise ValueError("Trim must leave at least one timeline frame.")
+        ripple_shift = -delta if edge == "left" else delta
+        start = current.start
+        _integer(start + length, "trim end", 1, MAX_CAPTION_FRAME)
+        if max(current.fade_in, current.fade_out) > length:
+            raise ValueError("Trim would shorten an existing fade. Reduce the fade first.")
+        mapping = current.timing
+        trimmed = ClipTimeMap(
+            mapping.source_in + delta * mapping.speed if edge == "left" else mapping.source_in,
+            mapping.source_out + delta * mapping.speed if edge == "right" else mapping.source_out,
+            mapping.speed,
+        )
+        if duration_frames(trimmed) != length:
+            raise ValueError("Trim did not preserve the exact timeline boundary.")
+        source = next(m for m in self.project.media if m.id == current.media_id)
+        if trimmed.source_out > self.project.media_frames(source):
+            raise ValueError("Trim exceeds the available source media range.")
+        candidate = deepcopy(current)
+        self._set_clip_timing(candidate, trimmed)
+        candidate.start = start
+        if edge == "left":
+            candidate.audio_gain_keyframes = shift_audio_gain_keyframes(
+                current.audio_gain_keyframes,
+                sample_boundary(current.start + delta, self.project.fps)
+                - sample_boundary(current.start, self.project.fps),
+            )
+            candidate = shift_clip_motion(candidate, delta)
+            candidate.grade = shift_window_animation(candidate.grade, delta)
+        project = deepcopy(self.project)
+        old_end = current.end
+        idx = self.project.clips.index(current)
+        project.clips[idx] = candidate
+        for later in project.clips:
+            if later.track == current.track and later.id != current.id and later.start >= old_end:
+                later.start += ripple_shift
+        project.validate()
+        return candidate, ripple_shift
+
+    def ripple_trim_edge(self, clip_id: str, edge: str, delta: int) -> Clip:
+        """Commit one general same-track ripple edge trim in a single Undo step."""
+        self._assert_owner()
+        candidate, ripple_shift = self.preview_ripple_trim_edge(clip_id, edge, delta)
+        current = self._clip(clip_id)
+        if delta == 0:
+            return current
+        old_end = current.end
+        def change():
+            self._set_clip_timing(current, candidate.timing)
+            current.start = candidate.start
+            if edge == "left":
+                current.grade = candidate.grade
+                current.motion_keyframes = candidate.motion_keyframes
+                current.mask = candidate.mask
+                current.audio_gain_keyframes = candidate.audio_gain_keyframes
+            for later in self.project.clips:
+                if later.track == current.track and later.id != current.id and later.start >= old_end:
+                    later.start += ripple_shift
+            return current
+        return self._commit(change)
+
     def preview_trim_linked_av(self, clip_id: str, edge: str, delta: int) -> tuple[Clip, Clip]:
         """Detached V/A candidates for one exact, non-ripple pair edge trim."""
         self._assert_owner()
@@ -4801,14 +4910,86 @@ class Editor:
                 enabled=ec.enabled,
                 color=ec.color,
                 mix_keys=[replace(k, frame=k.frame-left_dur) for k in ec.mix_keys],
+                is_adjustment_layer=ec.is_adjustment_layer,
+                grade=deepcopy(ec.grade),
             )
             ec.duration = left_dur
             self.project.effect_clips.append(right)
             return ec, right
         return self._commit(change)
 
+    def add_adjustment_layer(self, *, start: int, duration: int, track: int = 0,
+                             name: str = "Adjustment Layer", grade: Grade | None = None,
+                             color: str = "#f59e0b") -> EffectTrackClip:
+        """Place a cross-track Color & LUT Adjustment Layer on an FX track."""
+        def change():
+            _integer(start, "effect start", 0, MAX_CAPTION_FRAME)
+            _integer(duration, "effect duration", 1, MAX_CAPTION_FRAME)
+            chosen_track = int(track)
+            if not 0 <= chosen_track < MAX_FX_TRACKS:
+                raise ValueError("Effect track index must be an integer in 0..7")
+            end = start + duration
+            while chosen_track < MAX_FX_TRACKS and any(
+                ec.track == chosen_track and ec.start < end and start < ec.end
+                for ec in self.project.effect_clips
+            ):
+                chosen_track += 1
+            if chosen_track >= MAX_FX_TRACKS:
+                raise ValueError("All FX tracks are occupied at this time range")
+            layer_grade = deepcopy(grade) if grade is not None else Grade(enabled=True)
+            ec = EffectTrackClip(
+                id=f"adj-{uuid4().hex[:8]}",
+                name=(name or "Adjustment Layer").strip(),
+                track=chosen_track,
+                start=int(start),
+                duration=int(duration),
+                effects=[],
+                enabled=True,
+                color=color,
+                is_adjustment_layer=True,
+                grade=layer_grade,
+            )
+            self.project.effect_clips.append(ec)
+            return ec
+        return self._commit(change)
+
+    def add_audio_crossfade(self, left_clip_id: str, right_clip_id: str,
+                            duration_frames: int = 12, curve: str = "qsin") -> AudioCrossfade:
+        """Add or update an equal-power/linear audio crossfade across an adjacent cut."""
+        def change():
+            left = self._clip(left_clip_id)
+            right = self._clip(right_clip_id)
+            if left.track != right.track or left.end != right.start:
+                raise ValueError("Audio crossfade requires directly adjacent clips on the same track")
+            self.guard_track_editable(left.track)
+            self.project.audio_crossfades = [
+                xf for xf in self.project.audio_crossfades
+                if not (xf.left_clip_id == left.id and xf.right_clip_id == right.id)
+            ]
+            xf = AudioCrossfade(
+                id=f"axf-{uuid4().hex[:8]}",
+                track=left.track,
+                left_clip_id=left.id,
+                right_clip_id=right.id,
+                duration_frames=int(duration_frames),
+                curve=str(curve),
+            )
+            self.project.audio_crossfades.append(xf)
+            return xf
+        return self._commit(change)
+
+    def remove_audio_crossfade(self, crossfade_id: str) -> None:
+        """Remove an audio crossfade in one Undo step."""
+        def change():
+            target = next((xf for xf in self.project.audio_crossfades if xf.id == crossfade_id), None)
+            if target is None:
+                raise ValueError("Unknown audio crossfade")
+            self.guard_track_editable(target.track)
+            self.project.audio_crossfades.remove(target)
+        self._commit(change)
+
     def update_effect_clip(self, effect_clip_id: str, **kwargs) -> EffectTrackClip:
-        allowed = {"name", "track", "start", "duration", "effects", "enabled", "color", "mix_keys"}
+        allowed = {"name", "track", "start", "duration", "effects", "enabled", "color", "mix_keys", "is_adjustment_layer", "grade"}
         if not set(kwargs) <= allowed:
             raise ValueError("Unsupported effect clip property")
         def change():

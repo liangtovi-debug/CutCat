@@ -516,6 +516,28 @@ class RenderEngine:
             _remove_render_temporary(tmp_out, 'compound')
         return target
 
+    def _bake_adjustment_grade_cube(self, grade, *, size: int = 33) -> Path:
+        """Bake an Adjustment Layer's Grade (including wheels, curves & 3D LUT) into a cached .cube LUT."""
+        import numpy as np
+        from dataclasses import asdict as _asdict
+        from .color import apply_grade
+        payload = json.dumps(_asdict(grade), sort_keys=True, default=str).encode('utf-8')
+        digest = hashlib.sha256(payload).hexdigest()[:20]
+        target = Path(self._cache_dir.name) / f'adj-grade-{digest}.cube'
+        with self._cache_lock:
+            if target.is_file():
+                return target
+            axis = np.linspace(0.0, 1.0, size, dtype=np.float32)
+            # Standard .cube layout: R varies fastest, then G, then B.
+            b_grid, g_grid, r_grid = np.meshgrid(axis, axis, axis, indexing='ij')
+            cube_in = np.stack([r_grid, g_grid, b_grid], axis=-1).reshape(size, size * size, 3)
+            graded = apply_grade(cube_in, grade, bypass=False)
+            flat = np.clip(graded, 0.0, 1.0).reshape(-1, 3)
+            lines = [f'TITLE "CutCat Adjustment Layer {digest}"', f'LUT_3D_SIZE {size}']
+            lines.extend(f'{r:.6f} {g:.6f} {b:.6f}' for r, g, b in flat.tolist())
+            target.write_text('\n'.join(lines) + '\n', encoding='ascii')
+        return target
+
     def _compile(self, project, cancel=None, progress=None, export_profile='h264_8bit', *,
                  filter_complex_threads=1, frame_window=None, delivery_filters="", overlay_flow_timing=None,
                  _compound_depth: int = 0, _monitor_still=False):
@@ -898,9 +920,10 @@ class RenderEngine:
                         graph += transition_overlay_graph(prepared, transition_inputs[prepared.plan.transition.id],
                                                           video, name, project, profile.high_bit)
                         video = name
-        # Dedicated FX Track Adjustment Layers: apply ordered effects over all lower video tracks
+        # Dedicated FX Track & Color/LUT Adjustment Layers: apply ordered grade + effects over all lower video tracks
         fx_clips = sorted(
-            (ec for ec in getattr(project, 'effect_clips', []) if ec.enabled and ec.effects),
+            (ec for ec in getattr(project, 'effect_clips', [])
+             if ec.enabled and (ec.effects or (getattr(ec, 'grade', None) is not None and ec.grade.enabled))),
             key=lambda c: (c.track, c.start),
         )
         if fx_clips:
@@ -910,20 +933,27 @@ class RenderEngine:
                 s_local = max(0, ec.start - range_start)
                 e_local = min(total_span_frames, ec.end - range_start)
                 remaining_fx = [effect for effect in ec.effects if effect.kind != 'portrait_cutout']
-                if e_local <= s_local or not remaining_fx:
+                adj_grade = getattr(ec, 'grade', None)
+                has_adj_grade = adj_grade is not None and bool(getattr(adj_grade, 'enabled', False))
+                if e_local <= s_local or (not remaining_fx and not has_adj_grade):
                     continue
-                try:
-                    if profile.high_bit:
-                        from .highbit_effects import highbit_effect_filters
-                        fx_chain = highbit_effect_filters(remaining_fx)
-                    else:
-                        raw_fx = effect_filters(remaining_fx, pad_prefix=f'fxt{fx_idx}_')
-                        fx_chain = []
-                        for item in raw_fx:
-                            fx_chain.extend(['format=rgb24', item, 'format=gbrp']
-                                            if item.startswith('vignette=') else [item])
-                except OverlayRenderError as exc:
-                    raise RenderError(str(exc)) from exc
+                fx_chain = []
+                if has_adj_grade:
+                    cube_path = self._bake_adjustment_grade_cube(adj_grade)
+                    escaped_cube = str(cube_path).replace('\\', '/').replace(':', r'\:').replace("'", r"\'")
+                    fx_chain.append(f"lut3d=file='{escaped_cube}':interp=trilinear")
+                if remaining_fx:
+                    try:
+                        if profile.high_bit:
+                            from .highbit_effects import highbit_effect_filters
+                            fx_chain.extend(highbit_effect_filters(remaining_fx))
+                        else:
+                            raw_fx = effect_filters(remaining_fx, pad_prefix=f'fxt{fx_idx}_')
+                            for item in raw_fx:
+                                fx_chain.extend(['format=rgb24', item, 'format=gbrp']
+                                                if item.startswith('vignette=') else [item])
+                    except OverlayRenderError as exc:
+                        raise RenderError(str(exc)) from exc
                 if not fx_chain:
                     continue
                 fx_gate = f'gte(n,{s_local})*lt(n,{e_local})'
@@ -1016,7 +1046,7 @@ class RenderEngine:
 
     def render(self, project, output_path, progress=None, cancel=None, preview=False,
                export_profile='h264_8bit', *, output_size=None, output_rate=None,
-               optical_flow=False, video_bitrate_kbps=None) -> Path:
+               optical_flow=False, video_bitrate_kbps=None, frame_window=None) -> Path:
         from .color_output import (UHD8_LANDSCAPE, delivery_fit_filters, validate_8k_timing,
                                    validate_export_profile, validate_video_bitrate)
         from .export_timing import ExportTiming, check_optical_flow
@@ -1073,6 +1103,8 @@ class RenderEngine:
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
         delivery_args = {'delivery_filters': delivery} if delivery else {}
+        if frame_window is not None:
+            delivery_args['frame_window'] = frame_window
         flow_before_overlays = timing.optical_flow and (
             bool(getattr(project, 'captions', [])) or any(o.enabled for o in getattr(project, 'overlays', [])))
         if flow_before_overlays:
@@ -1135,11 +1167,17 @@ class RenderEngine:
                         video_codec = ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0',
                                        '-pix_fmt', 'yuv422p10le']
                     elif profile.hardware:
-                        from .color_output import detect_hardware_h264_encoder
-                        hw_enc = detect_hardware_h264_encoder(ffmpeg_binary())
-                        if hw_enc is None:
-                            raise RenderError('No working GPU H.264 encoder was detected on this machine. Choose H.264 8-bit (CPU).')
-                        video_codec = ['-c:v', hw_enc, '-b:v', '12M', '-pix_fmt', 'yuv420p']
+                        from .color_output import detect_hardware_h264_encoder, detect_hardware_hevc_encoder
+                        if profile.key == 'hevc_hw_8bit':
+                            hw_enc = detect_hardware_hevc_encoder(ffmpeg_binary())
+                            if hw_enc is None:
+                                raise RenderError('No working GPU H.265 encoder was detected on this machine. Choose H.265 (CPU).')
+                            video_codec = ['-c:v', hw_enc, '-b:v', '14M', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p']
+                        else:
+                            hw_enc = detect_hardware_h264_encoder(ffmpeg_binary())
+                            if hw_enc is None:
+                                raise RenderError('No working GPU H.264 encoder was detected on this machine. Choose H.264 8-bit (CPU).')
+                            video_codec = ['-c:v', hw_enc, '-b:v', '12M', '-pix_fmt', 'yuv420p']
                     elif is_8k:
                         # Limit frame buffering and worker concurrency at 8K.
                         video_codec = ['-c:v', 'libx265', '-preset', 'ultrafast', '-tune', 'zerolatency',

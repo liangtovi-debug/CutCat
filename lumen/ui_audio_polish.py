@@ -359,6 +359,20 @@ def build_audio_polish_controls(window, aform):
     mix_v.addLayout(mix_btns)
     aform.addRow(window.audio_mixer_drawer)
 
+    extra_audio_row = QWidget()
+    eal = QHBoxLayout(extra_audio_row); eal.setContentsMargins(0, 1, 0, 1); eal.setSpacing(4)
+    window.audio_crossfade_btn = window._button(tr('Crossfade'), window.add_audio_crossfade_ui)
+    window.audio_crossfade_btn.setToolTip(tr('Add smooth equal-power audio crossfade across an adjacent cut'))
+    window.audio_voiceover_btn = window._button(tr('Voiceover…'), window.open_voiceover_ui)
+    window.audio_voiceover_btn.setToolTip(tr('Record microphone voiceover directly onto an audio track'))
+    for b in (window.audio_crossfade_btn, window.audio_voiceover_btn):
+        b.setObjectName('soundCatChip')
+        b.setMinimumWidth(0)
+        b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    eal.addWidget(window.audio_crossfade_btn, 1)
+    eal.addWidget(window.audio_voiceover_btn, 1)
+    aform.addRow(extra_audio_row)
+
     # Hidden legacy widgets retained & synced for programmatic/test callers
     window.audio_tools_gallery = AssetGallery('audioQuickTools', action=True, min_cell_w=66, max_rows=2, max_cols=4)
     window.audio_tools_gallery.setAccessibleName(tr('Audio quick tools'))

@@ -6,7 +6,7 @@
 
 **免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 4K 原画实时预览 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置多模态剪辑 Agent 与 18 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.7-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.8-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
@@ -15,7 +15,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.7 升级亮点](#-v090-beta7-全功能补齐核心升级) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.8 升级亮点](#-v090-beta8-专业非编全能力补齐升级) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -32,6 +32,27 @@
 - **无水印、无会员墙、无强制云端上传**：所有工程、素材、美颜抠像、预览与导出 100% 在本机完成，保护创作者隐私。
 - **一体化专业剪辑工作流**：集可视化工程管理、左右分离高效素材与检查器架构、多布局（横屏 / 9:16 竖屏 / 双屏专业四联示波器）、电影级多组色轮/曲线/3D LUT 调色、蒙版与空间抠像、全维度人像精修美颜与保守边界美体、独立特效轨道与复合片段，以及面向 AI 时代的 **内置剪辑 Agent + 标准 18 工具 MCP 服务端** 于一身。
 - **广色域与 HDR 通用兼容**：开箱兼容主流相机与手机实拍的 **HLG HDR (`arib-std-b67`)、PQ HDR10 (`smpte2084`)、Apple Log 1、BT.2020、Display P3、BT.601 及 90°/270° 竖拍旋转素材**，预览与导出全自动执行色调映射与正确方向还原。
+
+---
+
+## 🆕 v0.9.0-beta.8 专业非编全能力补齐升级
+
+1. **专业时间线操控：`V` 选择 / `C` 剃刀直切 · 通用波纹修剪 (`R`) · 轨道独奏 `S` & 高度切换**
+   - 时间线新增 **`V`（选择）/ `C`（剃刀直切）** 双工具模式（剃刀模式下悬停片段实时显示切刀引导线，单击即精准切断片段或音画关联对）；新增 **`R` 波纹修剪模式**（拖边裁剪自动平移同轨后续片段，零空隙），补齐 `Shift+Delete` 波纹删除与 `Alt+X` 清除选区快捷键。
+   - 每条轨道头新增可点击 **`S`（独奏）** 按钮，工具栏支持 `↕` 三档轨道高度切换（紧凑 / 标准 / 加高）。
+2. **GPU 硬件加速 H.265 导出 · `I→O` 区间导出 · 动态 GIF 与 PNG 无损序列帧**
+   - 导出面板新增 **H.265 (HEVC) GPU 硬件加速（NVENC / AMF / QSV / VideoToolbox）** 与 **仅导出入出点选区（`I → O`）** 选项。
+   - 新增 **两遍自适应调色板动态 GIF** 与 **无损编号 PNG 序列帧** 导出向导。
+3. **跨轨调色调整图层（Adjustment Layer）& 音频等功率交叉淡化（Audio Crossfade）**
+   - 时间线新增 **`+ 调色层`** 按钮，可在专用上层轨道放置全局调色与 3D `.cube` LUT 调整图层（双击即可编辑参数并实时烘焙 33³ 3D LUT 统一作用于下方全部视频轨道，支持 8-bit SDR 与 10-bit ProRes 导出）。
+   - 新增 **音频等功率 / 线性 / 对数交叉淡化**，在相邻音频接缝处自动绘制 `✕` 过渡标记，彻底消除剪辑爆音。
+4. **智能自动重构图（Auto-Reframe）· 12 套片头/字幕条模板 · 视频章节时间戳导出**
+   - 新增 **16:9 ↔ 9:16 / 1:1 / 4:5 智能自动重构图**，结合人脸与视觉运动焦点追踪生成平滑满屏缩放/运镜关键帧，支持单步撤销。
+   - 左侧字幕面板内置 **12 套开箱即用片头大字 / 下三分之一字幕条 / 霓虹卡拉OK / 金句卡片模板**；新增 **视频章节时间戳导出**（一键复制 `00:00` 章节目录、导出 `.txt`/`.srt`，并支持 FFmpeg 无损内嵌 MP4 章节元数据）。
+5. **多机位同步剪辑 · 文本删词剪辑 · 时间线麦克风配音 · 工程打包归档与批量重连**
+   - 正式打通菜单与命令面板直达 **多机位音频同步剪辑（Multicam）** 与 **文本删词口播粗剪（Transcript Editing）**。
+   - 新增 **时间线麦克风配音录制（`🎙 配音`）**（3 秒倒计时 + 实时 dB 电平表 + 停止即自动插入当前播放头音轨）。
+   - 新增 **工程与素材打包归档**（一键整理全部引用素材/LUT/贴纸 + SHA-256 校验清单导出便携 `.zip` 或文件夹）及 **批量重连离线素材**。
 
 ---
 
@@ -171,7 +192,7 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载 Windows 测试版安装包（免配 Python 环境）
 
-前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.7 瘦身版约 165 MB，内置 DirectML / OpenColorIO 2.6 / QtAV / MODNet / YuNet）：
+前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.8 瘦身版约 165 MB，内置 OpenCV / PySide6 / FriBidi / MODNet / YuNet）：
 1. 解压压缩包到本地目录；
 2. 双击 `LumenEdit-Draft.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
 

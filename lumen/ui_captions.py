@@ -325,6 +325,27 @@ class CaptionPanelMixin:
         self.caption_quick_tools.actionTriggered.connect(self._trigger_caption_quick_tool)
         locale_events.changed.connect(self._populate_caption_quick_tools)
         layout.addWidget(self.caption_quick_tools)
+
+        from .ui_studio_widgets import CollapsibleDrawer
+        from .title_templates import TITLE_TEMPLATES
+        from PySide6.QtWidgets import QGridLayout
+        self.title_templates_drawer = CollapsibleDrawer(tr('Title & Lower-Third Templates (12)'), expanded=False)
+        tpl_grid = QGridLayout()
+        tpl_grid.setContentsMargins(0, 2, 0, 2)
+        tpl_grid.setSpacing(4)
+        for idx, tpl in enumerate(TITLE_TEMPLATES):
+            btn = QPushButton(tr(tpl.name))
+            btn.setObjectName('soundCatChip')
+            btn.setMinimumWidth(0)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setStyleSheet(
+                f'QPushButton {{ border-left: 3px solid {tpl.badge_color}; text-align: left; padding: 4px 6px; font-size: 8pt; }}'
+            )
+            btn.setToolTip(tr('Insert "{name}" title template at playhead', name=tr(tpl.name)))
+            btn.clicked.connect(lambda _c=False, t=tpl: self.insert_title_template(t))
+            tpl_grid.addWidget(btn, idx // 2, idx % 2)
+        self.title_templates_drawer.body_layout.addLayout(tpl_grid)
+        layout.addWidget(self.title_templates_drawer)
         find_row = QHBoxLayout()
         self.caption_find = _CaptionFindLineEdit()
         self.caption_find.setPlaceholderText(tr('Find in captions'))
@@ -1717,6 +1738,30 @@ class CaptionPanelMixin:
             else:
                 self.tts_status.setText(tr('Inserted full voice ({duration:.6f}s): {path}', duration=media.duration, path=media.path))
         self.update_playback_controls()
+
+    def insert_title_template(self, tpl):
+        """Insert a styled Title Card / Lower-Third template at the current playhead in 1 Undo."""
+        from .i18n import get_locale
+        fps = max(1, int(round(float(self.project.fps))))
+        start = max(0, int(self.timeline.playhead))
+        dur = max(1, int(round(tpl.duration_sec * fps)))
+        is_zh = str(get_locale()).lower().startswith('zh')
+        text = tpl.sample_zh if is_zh else tpl.sample_en
+        lang = 'zh' if is_zh else 'en'
+        style_kwargs = dict(tpl.style_overrides)
+
+        def _commit():
+            cap = self.editor.add_caption(start, dur, text, language=lang)
+            self.editor.set_caption_style(**style_kwargs)
+            return cap
+
+        cap = self.edit(_commit)
+        if cap is not None:
+            self.select_caption(cap.id)
+            self.statusBar().showMessage(
+                tr('Inserted title template "{name}" at f{frame} (single Undo).', name=tr(tpl.name), frame=start),
+                4000,
+            )
 
     def inspect_speech(self):
         clip = self.selected_clip()

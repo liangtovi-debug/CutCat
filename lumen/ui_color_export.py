@@ -11,7 +11,7 @@ import re
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QVBoxLayout
 
-from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, PRORES_10BIT,
+from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, HEVC_HW_8BIT, PRORES_10BIT,
                            AV1_TARGET_BITRATE_DISABLED, BITRATE_ERROR, BITRATE_PROFILES, CUSTOM_SIZE_ERROR,
                            av1_target_bitrate_blocked,
                            UHD_LANDSCAPE, UHD_PORTRAIT, UHD8_LANDSCAPE, ExportSettings,
@@ -43,9 +43,15 @@ def _note(text='', *, secondary=False):
 class ExportProfileDialog(QDialog):
     """Choose an SDR export; ``selected_profile`` is None until accepted."""
 
-    def __init__(self, project, parent=None, *, include_resolution=False):
+    def __init__(self, project, parent=None, *, include_resolution=False, marked_range=None):
         super().__init__(parent)
         self.project = project
+        self._marked_range = marked_range if (
+            isinstance(marked_range, tuple) and len(marked_range) == 2
+            and marked_range[0] is not None and marked_range[1] is not None
+            and marked_range[0] < marked_range[1]
+        ) else None
+        self.range_only_choice = None
         self.selected_profile: str | None = None
         self.selected_settings: ExportSettings | None = None
         self._finished = False
@@ -123,10 +129,20 @@ class ExportProfileDialog(QDialog):
         self.profile_choice.addItem(tr('H.264 · 8-bit SDR · MP4 (default)'), H264_8BIT.key)
         self.profile_choice.addItem(tr('ProRes 422 HQ · 10-bit SDR · MOV'), PRORES_10BIT.key)
         self.profile_choice.addItem(tr('H.264 · GPU Hardware Accelerated · MP4'), H264_HW_8BIT.key)
+        self.profile_choice.addItem(tr('H.265 (HEVC) · GPU Hardware Accelerated · MP4'), HEVC_HW_8BIT.key)
         self.profile_choice.addItem(tr('H.265 (HEVC) · 8-bit SDR · MP4'), HEVC_8BIT.key)
         self.profile_choice.addItem(tr('AV1 · 8-bit SDR · MP4'), AV1_8BIT.key)
         self.profile_choice.setCurrentIndex(0)
         group_layout.addWidget(self.profile_choice)
+        if self._marked_range is not None:
+            r_start, r_end = self._marked_range
+            self.range_only_choice = QCheckBox(
+                tr('Export marked range only (I → O: f{start}–f{end}, {count} frames)',
+                   start=r_start, end=r_end, count=r_end - r_start)
+            )
+            self.range_only_choice.setObjectName('exportMarkedRangeOnly')
+            self.range_only_choice.setChecked(True)
+            group_layout.addWidget(self.range_only_choice)
         if include_resolution:
             self.video_bitrate = self._dimension_field(group_layout, tr('Target video bitrate (Mbps)'),
                                                         'exportVideoBitrate', '')
@@ -263,6 +279,11 @@ class ExportProfileDialog(QDialog):
             self.av1_bitrate_note.setVisible(supported and self.profile_choice.currentData() == AV1_8BIT.key)
             if av1_target_bitrate_blocked(self.profile_choice.currentData()):
                 self.av1_bitrate_note.setText(tr(AV1_TARGET_BITRATE_DISABLED))
+        if self.range_only_choice is not None:
+            can_range = self.profile_choice.currentData() != PRORES_10BIT.key
+            self.range_only_choice.setEnabled(can_range)
+            if not can_range:
+                self.range_only_choice.setChecked(False)
         self._clear_validation()
         if self.profile_choice.currentData() == PRORES_10BIT.key:
             self.profile_detail.setText(tr('SDR Rec.709 only. The graded RGB16 cache clamps values to 0–1, then the export converts to 10-bit YUV 4:2:2. This is not HDR or an unbounded floating-point master.'))
@@ -276,6 +297,14 @@ class ExportProfileDialog(QDialog):
             self.effect_note.hide()
             self.graphics_note.clear()
             self.graphics_note.hide()
+            if self.profile_choice.currentData() == HEVC_HW_8BIT.key:
+                self.profile_detail.setText(tr('H.265 (HEVC) GPU Accelerated: hardware encoding via NVENC / AMF / QSV / VideoToolbox.'))
+                self.profile_limits.setText(tr('Requires a supported GPU driver. Choose CPU H.265 if no compatible GPU encoder is present.'))
+                return
+            if self.profile_choice.currentData() == H264_HW_8BIT.key:
+                self.profile_detail.setText(tr('H.264 GPU Accelerated: hardware encoding via NVENC / AMF / QSV / VideoToolbox.'))
+                self.profile_limits.setText(tr('Requires a supported GPU driver. Choose CPU H.264 if no compatible GPU encoder is present.'))
+                return
             if self.profile_choice.currentData() == HEVC_8BIT.key:
                 self.profile_detail.setText(tr('H.265 (HEVC): 8-bit Rec.709 SDR in MP4. Uses CPU encoding; playback requires HEVC support.'))
                 self.profile_limits.setText(tr('Supports up to 4K UHD or 8K landscape at up to 30 fps with automatic quality. No HDR, 10-bit or GPU encoding for this format.'))
@@ -322,7 +351,13 @@ class ExportProfileDialog(QDialog):
             self._refresh_error()
             return
         self.selected_profile = profile
-        self.selected_settings = ExportSettings(profile, size, rate, flow, bitrate)
+        fw = (
+            self._marked_range
+            if (self.range_only_choice is not None and self.range_only_choice.isEnabled()
+                and self.range_only_choice.isChecked() and self._marked_range is not None)
+            else None
+        )
+        self.selected_settings = ExportSettings(profile, size, rate, flow, bitrate, frame_window=fw)
         self._finished = True
         super().accept()
 
@@ -361,9 +396,9 @@ def choose_export_profile(project, parent=None) -> str | None:
         dialog.deleteLater()
 
 
-def choose_export_settings(project, parent=None) -> ExportSettings | None:
-    """The desktop export entry: validated profile plus optional output size."""
-    dialog = ExportProfileDialog(project, parent, include_resolution=True)
+def choose_export_settings(project, parent=None, *, marked_range=None) -> ExportSettings | None:
+    """The desktop export entry: validated profile plus optional output size and I/O range."""
+    dialog = ExportProfileDialog(project, parent, include_resolution=True, marked_range=marked_range)
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted:
             return dialog.selected_settings

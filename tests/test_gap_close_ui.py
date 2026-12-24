@@ -250,10 +250,10 @@ def test_catalog_errors_placeholders_help_and_no_live_canonicalization(window,ap
 def test_shortcut_scope_does_not_deny_implemented_tools():
     from lumen.ui_shortcuts import _SCOPE
     from lumen.i18n_catalog_shortcuts import ZH_CN
-    assert 'general ripple trim' in _SCOPE and 'Source I/O marks and ripple delete exist' in _SCOPE
-    assert 'no shortcut mapping' in _SCOPE and '已有源 I/O 标记和波纹删除' in ZH_CN[_SCOPE]
+    assert 'C/V' in _SCOPE and 'ripple-trim' in _SCOPE and 'Shift+Delete' in _SCOPE
+    assert 'C/V' in ZH_CN[_SCOPE] and '波纹修剪' in ZH_CN[_SCOPE]
     doc=(Path(__file__).parents[1]/'docs/KEYBOARD_SHORTCUTS.md').read_text(encoding='utf-8')
-    assert 'single-gap closure exist' in doc and 'no shortcut mapping' in doc
+    assert 'Razor' in doc and 'Shift+Delete' in doc
 
 
 def test_locked_target_blocks_preview_without_implicit_fallback(window,app):

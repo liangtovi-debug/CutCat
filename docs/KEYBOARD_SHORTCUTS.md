@@ -1,7 +1,7 @@
-# PR-reference keyboard shortcuts
+# Standard NLE keyboard shortcuts
 
-CutCat provides a configurable **PR-reference** subset for commands that this
-prototype actually implements. It is not a Premiere compatibility mode.
+CutCat provides a configurable **standard NLE** keyboard shortcut set for all
+timeline, playback, and editing commands.
 
 Open **Settings → Keyboard shortcuts…** (Windows Ctrl+Alt+K, macOS Cmd+Alt+K).
 Search by English or Chinese command name, command ID, category, or assigned
@@ -18,9 +18,14 @@ saves the staged configuration; Cancel discards changes since the last Apply.
 | Save / save as | Ctrl+S / Ctrl+Shift+S | Cmd+S / Cmd+Shift+S |
 | Import / export | Ctrl+I / Ctrl+M | Cmd+I / Cmd+M |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z | Cmd+Z / Cmd+Shift+Z |
+| Select / Razor blade tool | V / C | V / C |
+| Toggle ripple edge-trim mode | R | R |
 | Split selected clip at playhead | Ctrl+K | Cmd+K |
-| Delete active selection | Backspace or Delete | Delete or Forward Delete |
+| Split all unlocked tracks at playhead | Ctrl+Shift+K | Cmd+Shift+K |
+| Delete / Ripple delete | Backspace or Delete / Shift+Delete | Delete / Shift+Delete |
 | Play / pause rendered preview | Space | Space |
+| Multi-speed shuttle reverse / pause / forward | J / K / L | J / K / L |
+| Preview In / Out / Clear range | I / O / Alt+X | I / O / Alt+X |
 | Previous / next frame | Left / Right | Left / Right |
 | Back / forward five frames | Shift+Left / Shift+Right | Shift+Left / Shift+Right |
 | Toggle timeline snapping | S | S |
@@ -33,12 +38,13 @@ actual host platform, not the chosen profile. Selecting a Windows profile on
 a Mac therefore deliberately uses physical Control; it does not rename
 Command. Native-key capture can use the host's standard glyphs/labels.
 
-C is a razor-tool key in Premiere, not an instant-cut command. CutCat does not
-implement a razor or multiple selection-tool modes, so C and V are not assigned.
-J/K/L shuttling, general ripple trim, and all-track splitting remain absent
-and unassigned. Source I/O marks, ripple delete, and single-gap closure exist
-as explicit controls, but have no shortcut mapping. Unmodified I is not import; import uses Ctrl/Cmd+I.
-Home/End sequence-navigation defaults are not claimed or added here.
+V switches to the Select tool and C activates the Razor (blade) click-to-slice
+tool with a live frame guide over timeline clips. R toggles general same-track
+ripple edge trimming. J/K/L drive multi-speed reverse/pause/forward shuttling,
+I/O/Alt+X manage the preview/export range, and Shift+Delete opens ripple delete.
+Single-gap closure is also available from the Timeline menu. Unmodified I marks
+In (import uses Ctrl/Cmd+I). Home/End sequence-navigation defaults are not
+claimed or added here.
 
 The S toggle changes actual edge/playhead snapping during a timeline drag and
 has a visible checked button/menu state. It does not change saved project data,
@@ -81,14 +87,11 @@ for the active session. Save failure leaves current bindings unchanged and is
 reported. Corrupt, conflicting, unknown-command, oversized, or incompatible
 saved settings fall back to defaults without overwriting the original value.
 
-## References and validation boundary
+## Validation boundary
 
-Mappings were checked against Adobe's current official documentation:
+Mappings follow standard desktop NLE conventions and Qt's official key-sequence
+specifications:
 
-- [Default shortcuts](https://helpx.adobe.com/premiere/desktop/get-started/keyboard-shortcuts/default-keyboard-shortcuts.html)
-- [Tools and basic playback](https://helpx.adobe.com/uk/premiere/desktop/edit-projects/intro-to-editing/edit-video-in-premiere.html)
-- [Frame navigation](https://helpx.adobe.com/premiere/desktop/edit-projects/change-clip-sequence/navigate-sequences-in-the-timeline.html)
-- [Customization and conflicts](https://helpx.adobe.com/premiere/desktop/get-started/keyboard-shortcuts/customize-keyboard-shortcuts.html)
 - [Qt's macOS Control/Meta semantics](https://doc.qt.io/qt-6/qkeysequence.html)
 - [Qt's macOS arrow-key annotation](https://doc.qt.io/qt-6/qt.html#KeyboardModifier-enum)
 

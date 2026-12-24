@@ -35,6 +35,7 @@ class ExportProfile:
 
 H264_8BIT = ExportProfile('h264_8bit', ('.mp4', '.mov'), 'yuv420p', False)
 H264_HW_8BIT = ExportProfile('h264_hw_8bit', ('.mp4', '.mov'), 'yuv420p', False, hardware=True)
+HEVC_HW_8BIT = ExportProfile('hevc_hw_8bit', ('.mp4', '.mov'), 'yuv420p', False, hardware=True)
 PRORES_10BIT = ExportProfile('prores_422_hq_10bit', ('.mov',), 'yuv422p10le', True)
 HEVC_8BIT = ExportProfile('hevc_8bit', ('.mp4',), 'yuv420p', False, software_mp4=SoftwareMP4(
     'H.265', 'libx265', 'hevc', 'hvc1',
@@ -51,7 +52,7 @@ AV1_8BIT = ExportProfile('av1_8bit', ('.mp4',), 'yuv420p', False, software_mp4=S
     # on moving footage. Use the rate-controlled realtime mode for explicit targets.
     ('-usage', 'realtime', '-lag-in-frames', '0'),
 ))
-EXPORT_PROFILES = {p.key: p for p in (H264_8BIT, H264_HW_8BIT, PRORES_10BIT, HEVC_8BIT, AV1_8BIT)}
+EXPORT_PROFILES = {p.key: p for p in (H264_8BIT, H264_HW_8BIT, HEVC_HW_8BIT, PRORES_10BIT, HEVC_8BIT, AV1_8BIT)}
 
 
 # These are delivery sizes, not project canvas presets. Keep the output bound
@@ -74,6 +75,7 @@ class ExportSettings:
     output_rate: Fraction | None = None
     optical_flow: bool = False
     video_bitrate_kbps: int | None = None
+    frame_window: tuple[int, int] | None = None
 
 
 AV1_TARGET_BITRATE_DISABLED = (
@@ -145,6 +147,26 @@ def detect_hardware_h264_encoder(ffmpeg_bin: str) -> str | None:
     """Probe real GPU H.264 encoders once per FFmpeg binary."""
     creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     for encoder in ('h264_nvenc', 'h264_amf', 'h264_qsv', 'h264_videotoolbox', 'h264_mf'):
+        try:
+            proc = subprocess.run(
+                [ffmpeg_bin, '-v', 'error', '-nostdin', '-f', 'lavfi',
+                 '-i', 'color=c=black:s=256x256:d=0.1:r=30', '-frames:v', '2',
+                 '-c:v', encoder, '-f', 'null', '-'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=8, creationflags=creationflags,
+            )
+            if proc.returncode == 0:
+                return encoder
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+@lru_cache(maxsize=8)
+def detect_hardware_hevc_encoder(ffmpeg_bin: str) -> str | None:
+    """Probe real GPU H.265 (HEVC) encoders once per FFmpeg binary."""
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    for encoder in ('hevc_nvenc', 'hevc_amf', 'hevc_qsv', 'hevc_videotoolbox', 'hevc_mf'):
         try:
             proc = subprocess.run(
                 [ffmpeg_bin, '-v', 'error', '-nostdin', '-f', 'lavfi',

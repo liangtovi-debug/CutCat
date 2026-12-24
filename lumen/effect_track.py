@@ -34,6 +34,8 @@ class EffectTrackClip:
     enabled: bool = True
     color: str = '#9f75ff'
     mix_keys: list = field(default_factory=list, kw_only=True)
+    is_adjustment_layer: bool = field(default=False, kw_only=True)
+    grade: Any = field(default=None, kw_only=True)
 
     @property
     def end(self) -> int:
@@ -94,6 +96,11 @@ def validate_effect_track_clips(items: list[EffectTrackClip], validate_effects_f
         if type(item.color) is not str or not item.color:
             raise ValueError('Invalid effect track clip color')
         validate_effects_fn(item.effects, 0, is_audio=False)
+        if type(item.is_adjustment_layer) is not bool:
+            raise ValueError('Effect track clip is_adjustment_layer must be a boolean')
+        if item.grade is not None:
+            if not hasattr(item.grade, 'enabled') or not hasattr(item.grade, 'exposure'):
+                raise ValueError('Invalid adjustment layer grade')
         from .clip_motion import validate_motion_keyframes
         validate_motion_keyframes(item.mix_keys)
         if item.mix_keys and any(effect.kind == 'portrait_cutout' for effect in item.effects):

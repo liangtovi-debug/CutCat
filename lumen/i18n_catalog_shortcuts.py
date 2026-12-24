@@ -38,6 +38,10 @@ ZH_CN = {
     'Split at playhead': '在播放头处分割',
     'Ripple trim start to playhead': '波纹裁剪片头至播放头',
     'Ripple trim end to playhead': '波纹裁剪片尾至播放头',
+    'Ripple delete…': '波纹删除…',
+    'Select tool (V)': '选择工具 (V)',
+    'Razor tool (C)': '剃刀直切工具 (C)',
+    'Toggle ripple trim mode (R)': '切换波纹修剪模式 (R)',
     'Delete selected clip / caption / sticker / effect': '删除所选片段 / 字幕 / 贴纸 / 特效',
     'Delete selected clip / caption / sticker / effect / transition': '删除选中的片段／字幕／贴纸／效果／转场',
     'Play / pause': '播放 / 暂停',
@@ -68,8 +72,8 @@ ZH_CN = {
     'Preset': '预设',
     'Windows · Standard NLE reference': 'Windows · 标准剪辑参考',
     'macOS · Standard NLE reference': 'macOS · 标准剪辑参考',
-    'Reference subset with J/K/L multi-speed shuttle. C/V tools and general ripple trim are not implemented. Source I/O marks and ripple delete exist, but have no shortcut mapping.':
-        '提供参考快捷键子集（已内置 J/K/L 多倍速往返播放）。尚未实现 C/V 工具切换或通用波纹修剪。已有源 I/O 标记和波纹删除，但尚未映射快捷键。',
+    'Standard NLE shortcut set with C/V razor & select tools, J/K/L multi-speed shuttle, R ripple-trim mode, I/O preview range (Alt+X clear), and Shift+Delete ripple delete.':
+        '完整标准剪辑快捷键预设，已内置 C/V 剃刀与选择工具、J/K/L 多倍速穿梭、R 波纹修剪模式、I/O 选区（Alt+X 清除）及 Shift+Delete 波纹删除。',
     'Editor shortcuts pause while typing text or numbers, using an IME, or editing a dialog. Some known OS-reserved combinations are rejected; system shortcuts may still take priority.':
         '输入文字或数字、使用输入法或编辑对话框时，编辑器快捷键暂停响应。部分已知的系统保留组合键不可分配；系统快捷键仍可能优先响应。',
     'Search commands or keys (English / 中文)': '搜索命令或按键（English / 中文）',

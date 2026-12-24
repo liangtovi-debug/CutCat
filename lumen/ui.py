@@ -2652,6 +2652,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.side_tabs.setIconSize(QSize(13, 13))
         self.side_tabs.tabBar().setExpanding(False)
         self.side_tabs.setUsesScrollButtons(True)
+        if sys.platform == 'darwin':
+            # Cocoa measures these styled tabs at 9pt but elides using the
+            # wider system font. Keep the five short translated titles legible.
+            self.side_tabs.tabBar().setStyleSheet('QTabBar::tab { min-width: 4.2em; }')
+            self.side_tabs.setElideMode(Qt.TextElideMode.ElideNone)
         # Studio 2.2 Right Dock: 5 Flat Direct Top-Level Property Tabs (Picture | Color | Beauty | Audio | Mask)
         self.inspector = self._build_inspector()
         self.audio_panel = self._build_audio_panel()

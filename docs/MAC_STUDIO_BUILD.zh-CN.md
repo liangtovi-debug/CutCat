@@ -10,7 +10,13 @@
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[test,build]'
-python scripts/provision_caption_runtime.py --build --report build/caption-runtime.json
+MACOSX_DEPLOYMENT_TARGET=15.0 CFLAGS=-mmacosx-version-min=15.0 LDFLAGS=-mmacosx-version-min=15.0 \
+  python scripts/provision_caption_runtime.py --build --report build/caption-runtime.json
+# 如已单独安装用户目录的媒体工具，显式选择同一套安装
+tools="$HOME/Library/Application Support/CutCat/Tools/ffmpeg-7/bin"
+if [ -x "$tools/ffmpeg" ] && [ -x "$tools/ffprobe" ]; then
+  export LUMEN_FFMPEG="$tools/ffmpeg" LUMEN_FFPROBE="$tools/ffprobe"
+fi
 python scripts/provision_ffmpeg.py --report build/ffmpeg-provenance.json
 python scripts/provision_test_font.py --download --cache-dir build/cjk-fixture
 export LUMEN_TEST_CJK_FONT_DIR="$PWD/build/cjk-fixture"

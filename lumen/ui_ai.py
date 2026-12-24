@@ -33,36 +33,38 @@ class _MainThreadInvoker(QObject):
     def close(self):
         self._closed = True
 
+    QUEUE_TIMEOUT = 20.0
+
     @Slot(object)
     def _execute(self, box):
-        fn, done, result_holder = box
-        if self._closed:
-            result_holder['error'] = RuntimeError('CutCat window is closing.')
-            done.set()
+        fn, result = box
+        # A timed out queued command must never run after the caller gave up.
+        if not result.set_running_or_notify_cancel():
             return
         try:
-            result_holder['value'] = fn()
-        except Exception as exc:
-            result_holder['error'] = exc
-        finally:
-            done.set()
+            if self._closed:
+                raise RuntimeError('CutCat window is closing.')
+            result.set_result(fn())
+        except BaseException as exc:
+            result.set_exception(exc)
 
     def invoke(self, fn):
-        import threading
+        from concurrent.futures import Future
         from PySide6.QtCore import QThread
         if self._closed:
             raise RuntimeError('CutCat window is closing.')
-        app = QApplication.instance()
-        if app is None or QThread.currentThread() is self.thread():
+        if QApplication.instance() is None or QThread.currentThread() is self.thread():
             return fn()
-        done = threading.Event()
-        holder: dict = {}
-        self._dispatch.emit((fn, done, holder))
-        if not done.wait(timeout=20.0):
-            raise TimeoutError('CutCat main UI thread did not respond to MCP request in time.')
-        if 'error' in holder:
-            raise holder['error']
-        return holder.get('value')
+        result = Future()
+        self._dispatch.emit((fn, result))
+        try:
+            return result.result(timeout=self.QUEUE_TIMEOUT)
+        except TimeoutError:
+            if result.cancel():
+                raise TimeoutError('CutCat main UI thread did not respond to MCP request in time.') from None
+            # The transaction has started. Report its actual outcome.
+            return result.result()
+
 
 class LocalAIPanelMixin(ControlledAssistantMixin):
     def _populate_ai_quick_tools(self, *_):
@@ -197,6 +199,9 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_prompt_input.setPlaceholderText(tr('Describe your editing request and press Enter…'))
         self.agent_prompt_input.returnPressed.connect(self.send_agent_chat_prompt)
         agent_v.addWidget(self.agent_prompt_input)
+        self.agent_replace_timeline = QCheckBox(tr('Replace timeline for next movie'))
+        self.agent_replace_timeline.setToolTip(tr('Off opens a separate draft tab. Replacing the timeline requires confirmation.'))
+        agent_v.addWidget(self.agent_replace_timeline)
         ag_btns = QHBoxLayout(); ag_btns.setContentsMargins(0, 0, 0, 0); ag_btns.setSpacing(4)
         self.agent_voice_button = self._button(tr('Voice Cut'), self.toggle_agent_voice_command)
         self.agent_voice_button.setObjectName('soundCatChip')
@@ -502,7 +507,7 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
     def _agent_context(self):
         return (self.editor, self.editor.session_id, self.editor.revision, self.revision, self.selection_generation,
                 self._preview_tab_epoch, self.agent_engine_choice.currentData(), id(self.api_settings_session),
-                self.agent_attach_frame.isChecked(), self.agent_voice_upload.isChecked())
+                self.agent_attach_frame.isChecked(), self.agent_voice_upload.isChecked(), tuple(self.selected_media_ids()))
 
     def _agent_note(self, text):
         self.agent_chat_log.appendPlainText(text)
@@ -527,14 +532,14 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         return self.start_job(label, operation, answers.append, kind,
                               before_start=lambda job: job.finished.connect(lambda: finished(job)))
 
-    def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool = False):
+    def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool | None = None):
         if self.closing or not self._preview_tab_is_current():
             return None
         if self.jobs:
             self.statusBar().showMessage(tr('Finish or cancel the current task first.'), 5000)
             return None
-        text = (prompt_override if isinstance(prompt_override, str) else self.agent_prompt_input.text()).strip()
-        if not text:
+        text = prompt_override if isinstance(prompt_override, str) else self.agent_prompt_input.text()
+        if not text.strip():
             return None
         session = self.api_settings_session
         online = self.agent_engine_choice.currentData() == 'api'
@@ -544,6 +549,81 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         if session.api_key and session.api_key in text:
             self._agent_note(tr('Remove the API key from your request.'))
             return None
+        from .movie_assembly import wants_movie, visual_request, check_music_policy
+        if wants_movie(text):
+            # Movie prompts never enter the generic provider tool loop and never
+            # attach the current timeline frame. Review the exact samples first.
+            if open_new_tab is None:
+                open_new_tab = not self.agent_replace_timeline.isChecked()
+                self.agent_replace_timeline.setChecked(False)
+                if not open_new_tab:
+                    context = self._agent_context()
+                    answer = QMessageBox.question(
+                        self, tr('Replace the current timeline?'),
+                        tr('Replace all timeline clips, effects, transitions, captions and markers in one edit? The media library stays intact.'),
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+                    if (answer != QMessageBox.StandardButton.Yes or context != self._agent_context()
+                            or self.closing or self.jobs or not self._preview_tab_is_current()):
+                        self._agent_note(tr('Agent canceled.'))
+                        return
+            if not open_new_tab and any(self.project.track_edit_locks):
+                self._agent_note(tr('Unlock all tracks and turn off track mute and solo before replacing the timeline.'))
+                return
+            if online:
+                try:
+                    config = self._model_movie_preflight('api')
+                    check_music_policy(text, self._selected_movie_soundtrack(self._movie_media_ids()))
+                    if not 1 <= len(text) <= 420:
+                        raise ValueError(tr('Enter a short editing request (1–420 characters).'))
+                except (OSError, ValueError) as exc:
+                    self._agent_note(tr_error(exc))
+                    return
+                self.agent_chat_log.appendPlainText(f'▶ {text}')
+                return self._begin_movie_prompt_routing('api', config, text, replace_timeline=not open_new_tab)
+            if visual_request(text):
+                self._agent_note(tr('This request needs visual analysis. Choose an image-capable API model. No speech draft was substituted.'))
+                return
+            self.agent_chat_log.appendPlainText(f'▶ {text}')
+            state = self.mcp_handler.call_tool('get_project_state', {})
+            if state.get('selected_music_ids'):
+                from .cutcat_agent import plan_with_builtin_agent
+                from .movie_assembly import apply_reviewed_draft, build_requested_movie, resolve_sources
+                from .movie_model_plan import _fingerprint
+                try:
+                    call, = plan_with_builtin_agent(text, state, open_new_tab=open_new_tab)
+                    if call.name != 'assemble_movie_draft' or len(text) > 420:
+                        raise ValueError(tr('This draft request is unsupported. No changes were made.'))
+                    source = copy.deepcopy(self.project)
+                    ids, music = resolve_sources(source, tuple(self.selected_media_ids()), call.arguments)
+                except (OSError, ValueError) as exc:
+                    self._agent_note(tr_error(exc))
+                    return
+
+                def prepare(cancel, progress):
+                    draft = build_requested_movie(source, ids, music, call.arguments, cancel=cancel, progress=progress)
+                    return draft, _fingerprint(draft.media)
+
+                def publish(result):
+                    draft, fingerprint = result
+                    try:
+                        if _fingerprint(draft.media) != fingerprint:
+                            raise ValueError(tr('The source project changed. Generate the draft again from the current project.'))
+                        if open_new_tab:
+                            target = self._open_movie_draft(draft)
+                        else:
+                            apply_reviewed_draft(self.editor, draft, self, self.changed)
+                            target = self
+                            self._agent_note(tr('Timeline replaced. Undo once to restore the complete previous edit.'))
+                        target._agent_note(tr(
+                            'Separate soundtrack with measured cuts. Video source audio is muted. Duration: {seconds}s.',
+                            seconds=round(float(draft.duration_frames / draft.fps), 3)))
+                    except Exception as exc:
+                        self._agent_note(tr_error(exc))
+
+                return self._run_agent_job(tr('Checking the selected soundtrack…'), prepare, publish, 'agent_plan')
+            return self._display_agent_result(self.cutcat_agent.run_prompt(text, open_new_tab=open_new_tab))
+        if open_new_tab is None:
+            open_new_tab = True
         use_frame = self.agent_attach_frame.isChecked() if online else self.agent_vision_toggle.isChecked()
         frame = self._capture_current_agent_frame_rgb() if use_frame else None
         if online and use_frame and frame is None:

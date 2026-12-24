@@ -108,6 +108,10 @@ def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_
         from .movie_music import NoReliableBeatError, prepare_music
         standalone = tuple(m for m in source.media if m.has_audio and not m.has_video)
         explicit = tuple(m for m in standalone if m.id in music_ids)
+        if len(explicit) > 1:
+            raise ValueError('Several audio files are imported. Select one imported audio file as the soundtrack and try again.')
+        if not set(music_ids) <= set(media_ids) | {m.id for m in explicit}:
+            raise ValueError('The source project changed. Generate the draft again from the current project.')
         fallback = () if explicit else standalone
         first_budget = .15 if len(fallback) == 1 else .30
         try:
@@ -244,24 +248,29 @@ def build_visual_movie_with_timing(prepared, reply, *, allow_short_soundtrack=Fa
     draft = build_model_movie(prepared.plan, reply, trim_visual=True, visual_sample_frames=reviewed,
                               visual_timing=timing if prepared.music or len(prepared.plan.candidates)>=3 else None)
     if pulse is not None:
-        from copy import deepcopy
-        from uuid import uuid4
-        from .model import Clip
-        if _fingerprint([pulse.media])[0] != pulse.fingerprint:
-            raise ValueError('A video changed or is unavailable. Import it again.')
-        if all(m.id != pulse.media.id for m in draft.media):
-            draft.media.append(deepcopy(pulse.media))
-        end = draft.duration_frames
-        for clip in draft.clips:
-            clip.source_audio_enabled = False
-        soundtrack = Clip('model-movie-music',pulse.media.id,draft.audio_tracks[0],0,0,end)
-        draft.clips.append(soundtrack)
-        from .timeline_markers import TimelineMarker
-        draft.timeline_markers = [
-            TimelineMarker(uuid4().hex,f'Beat {i}',f'auto-beat · {pulse.bpm:.0f} BPM','cyan',pos,None,soundtrack_clip_id=soundtrack.id)
-            for i,(pos,_) in enumerate(((f,s) for f,s in pulse.beats if 0<=f<end),1)
-        ]
-        draft.validate()
+        attach_soundtrack(draft, pulse)
     if draft.captions:
         raise ValueError('The model returned an invalid edit plan.')
     return draft, planned_frames
+
+
+def attach_soundtrack(draft, pulse):
+    """Install the verified soundtrack and its beats on a detached picture edit."""
+    from copy import deepcopy
+    from uuid import uuid4
+    from .model import Clip
+    if _fingerprint([pulse.media])[0] != pulse.fingerprint:
+        raise ValueError('A video changed or is unavailable. Import it again.')
+    if all(m.id != pulse.media.id for m in draft.media):
+        draft.media.append(deepcopy(pulse.media))
+    end = draft.duration_frames
+    for clip in draft.clips:
+        clip.source_audio_enabled = False
+    soundtrack = Clip('model-movie-music',pulse.media.id,draft.audio_tracks[0],0,0,end)
+    draft.clips.append(soundtrack)
+    from .timeline_markers import TimelineMarker
+    draft.timeline_markers = [
+        TimelineMarker(uuid4().hex,f'Beat {i}',f'auto-beat · {pulse.bpm:.0f} BPM','cyan',pos,None,soundtrack_clip_id=soundtrack.id)
+        for i,(pos,_) in enumerate(((f,s) for f,s in pulse.beats if 0<=f<end),1)
+    ]
+    draft.validate()

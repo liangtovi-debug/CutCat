@@ -2631,6 +2631,114 @@ class Editor:
             self.project.validate()
         self._commit(change)
 
+    def apply_movie_draft(self, draft: Project, *, on_changed=None) -> None:
+        """Replace the timeline with one generated movie, preserving this session.
+
+        Reconstruct only the records emitted by the movie builders. In particular
+        the sole structural audio change allowed here is a complete soundtrack
+        replacing the original sound of every picture in the new sequence.
+        """
+        from .source_overwrite import complete_source_frames
+
+        self._assert_owner()
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            error = "Movie draft is incompatible with this project."
+            current = self.project
+            if type(draft) is not Project or draft is current:
+                raise ValueError(error)
+            if (any(current.track_edit_locks) or current.solo_track_id is not None
+                    or current.muted_tracks or current.track_clip_mutes or current.solo_original_mutes):
+                raise ValueError("Unlock all tracks and turn off track mute and solo before replacing the timeline.")
+            # Validate detached snapshots. Project.validate canonicalizes some
+            # values, and validating a failed request must leave no live edits.
+            before = deepcopy(current)
+            before.validate()
+            before._validate_soundtrack_beats()
+            draft = deepcopy(draft)
+            draft.validate()
+            draft._validate_soundtrack_beats()
+            if ((draft.fps_num, draft.fps_den) != (before.fps_num, before.fps_den)
+                    or any(n % 2 or not 2 <= n <= 7680 for n in (draft.width, draft.height))):
+                raise ValueError(error)
+            sources = {m.id: m for m in before.media}
+            if any(m.compound_id or sources.get(m.id) != m for m in draft.media):
+                raise ValueError("The source project changed. Generate the draft again from the current project.")
+
+            # A fresh default project is the allowlist for all other fields.
+            # This cannot import arbitrary assets, links, groups, LUTs or tracks.
+            expected = Project(name=draft.name, width=draft.width, height=draft.height,
+                               fps_num=draft.fps_num, fps_den=draft.fps_den, media=draft.media)
+            music = draft.clips[-1] if draft.clips and draft.clips[-1].track == expected.audio_tracks[0] else None
+            pictures = draft.clips[:-1] if music else draft.clips
+            if not pictures:
+                raise ValueError(error)
+            cursor = 0
+            for c in pictures:
+                source = sources[c.media_id]
+                if c.source_out > complete_source_frames(source, before.fps):
+                    raise ValueError(error)
+                piece = Clip(c.id, source.id, expected.video_tracks[0], cursor,
+                             c.source_in, c.duration, source_audio_enabled=music is None)
+                piece.grade.input_encoding = source.input_encoding
+                expected.clips.append(piece)
+                cursor = piece.end
+            if music:
+                expected.clips.append(Clip(music.id, music.media_id, expected.audio_tracks[0], 0, 0, cursor))
+            for cue in draft.captions:
+                if cue.end > cursor:
+                    raise ValueError(error)
+                expected.captions.append(Caption(cue.id, cue.start, cue.duration, cue.text, cue.language))
+            for marker in draft.timeline_markers:
+                if music is None or marker.soundtrack_clip_id != music.id:
+                    raise ValueError(error)
+                expected.timeline_markers.append(marker)
+            if draft != expected:
+                raise ValueError(error)
+
+            # Retain library, bins, compounds, named source ranges, custom lane
+            # IDs, mixer, caption styling and private save/derived-media state.
+            candidate = deepcopy(before)
+            candidate.width, candidate.height = draft.width, draft.height
+            candidate.auto_match_first_clip = False
+            candidate.clip_groups, candidate.av_links = [], []
+            candidate.video_transitions, candidate.audio_crossfades = [], []
+            candidate.overlays, candidate.effect_clips = [], []
+            ids = {c.id: uuid4().hex for c in expected.clips}
+            candidate.clips = [
+                replace(c, id=ids[c.id], track=(candidate.audio_tracks[0]
+                        if expected.is_audio_track(c.track) else candidate.video_tracks[0]))
+                for c in expected.clips
+            ]
+            candidate.captions = [replace(c, id=uuid4().hex) for c in expected.captions]
+            candidate.timeline_markers = [
+                replace(m, id=uuid4().hex, soundtrack_clip_id=ids[m.soundtrack_clip_id])
+                for m in expected.timeline_markers
+            ]
+            self._guard_track_edit_locks(before, candidate)
+            candidate.validate()
+            candidate._validate_soundtrack_beats()
+
+            # The notifier sees the committed revision and the new Undo state.
+            # Keep the original objects untouched until notification succeeds.
+            undo, redo, revision = self._undo, self._redo, self.revision
+            self.__transaction_active = True
+            try:
+                self._project = deepcopy(candidate)
+                self._undo, self._redo = [*undo, before], []
+                self.revision = revision + 1
+                if on_changed is not None:
+                    on_changed()
+                if self.project != candidate:
+                    raise ValueError(error)
+            except BaseException:
+                self._project = current
+                self._undo, self._redo, self.revision = undo, redo, revision
+                raise
+            finally:
+                self.__transaction_active = False
+
     def set_project_format(
         self,
         width: int,

@@ -5,6 +5,15 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'The source project changed. Generate the draft again from the current project.': '原工程已更改，请从当前工程重新生成草稿。',
+    'Unlock all tracks and turn off track mute and solo before replacing the timeline.': '替换时间线前，请解锁全部轨道并取消轨道静音和独奏。',
+    'Movie draft is incompatible with this project.': '成片草稿与当前工程不兼容。',
+    'Relink the selected soundtrack to a local file first.': '请先将所选配乐重新链接至本地文件。',
+    'This draft request is unsupported. No changes were made.': '暂不支持这项成片要求，未做任何修改。',
+    'No imported videos available to assemble.': '没有可用于成片的已导入视频。',
+    'A draft tab requires a CutCat window. The original project was not changed.': '请在剪辑猫窗口中生成草稿标签页。原工程未变更。',
+    'Could not open a separate draft tab.': '无法打开独立草稿标签页。',
+    'The selected media cannot fill the requested duration. No changes were made.': '所选素材不足以满足指定时长，未做任何修改。',
     'Enter up to 256 characters.': '请输入不超过 256 字符的表达式。',
     'Invalid expression.': '表达式格式无效。',
     'Expression is too complex.': '表达式过于复杂。',

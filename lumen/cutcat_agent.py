@@ -92,6 +92,9 @@ class AgentTurnResult:
     results: list[dict[str, Any]] = field(default_factory=list)
     changed: bool = False
     vision_summary: dict[str, Any] | None = None
+    selection: tuple | None = None
+    movie_context: tuple | None = None
+    cancel: Any = field(default=None, repr=False)
 
 
 _LOOK_KEYWORDS: tuple[tuple[tuple[str, ...], str, str], ...] = (
@@ -212,15 +215,6 @@ def encode_frame_jpeg_data_url(rgb_u8: np.ndarray, *, max_side: int = 640, quali
     return f'data:image/jpeg;base64,{b64}'
 
 
-def _extract_seconds(text: str) -> int | None:
-    m = re.search(r'(\d{1,4})\s*(?:秒钟|秒|s\b|sec\b|seconds?)', text, re.IGNORECASE)
-    if m:
-        val = int(m.group(1))
-        if 1 <= val <= 3600:
-            return val
-    return None
-
-
 def _extract_speed(text: str) -> float | None:
     m = re.search(r'(\d+(?:\.\d+)?)\s*(?:倍速|倍|x\b|×)', text, re.IGNORECASE)
     if m:
@@ -259,7 +253,7 @@ def plan_with_builtin_agent(
     prompt: str,
     state: dict[str, Any],
     *,
-    open_new_tab: bool = False,
+    open_new_tab: bool = True,
     vision_info: dict[str, Any] | None = None,
 ) -> list[PlannedToolCall]:
     """Deterministic multi-step Chinese/English natural-language + frame-vision -> MCP planner."""
@@ -270,9 +264,9 @@ def plan_with_builtin_agent(
     calls: list[PlannedToolCall] = []
 
     # 1. Undo / Redo
-    if any(k in low for k in ('撤销', '撤回', 'undo')) and len(text) <= 40:
+    if low in ('撤销', '撤回', 'undo', '撤销上一步', '撤销上一步剪辑操作', 'undo last edit'):
         return [PlannedToolCall('undo', {}, '撤销上一步剪辑操作')]
-    if any(k in low for k in ('重做', '恢复刚才', 'redo')) and len(text) <= 40:
+    if low in ('重做', '恢复刚才', 'redo', '重做上一步', 'redo last edit'):
         return [PlannedToolCall('redo', {}, '重做剪辑操作')]
 
     # 2. Orientation & Canvas size
@@ -290,25 +284,24 @@ def plan_with_builtin_agent(
     elif any(k in low for k in ('方形', '1:1', 'square')):
         orientation = 'square'
 
-    # 3. Movie assembly / auto-cut ONLY on explicit assembly phrases
-    wants_assemble = any(k in low for k in (
-        '剪成', '成片', '拼接', '自动剪', '一键剪', '生成草稿', '剪一个', '剪一段', '混剪', '大片',
-        '放进时间线', '添加到时间线', 'assemble', 'make a video', 'make a movie', 'create a video',
-        'create a movie', 'create a draft', 'make a draft', 'montage', 'auto edit',
-    ))
-    seconds = _extract_seconds(text)
-    if wants_assemble or (open_new_tab and state.get('media_count', 0) > 0):
-        asm_args: dict[str, Any] = {
-            'orientation': 'portrait' if orientation == 'portrait' else ('landscape' if orientation == 'landscape' else 'keep'),
-            'open_new_tab': bool(open_new_tab),
-        }
+    # An assembly always owns its whole turn. A later edit would target
+    # the original page even after the new tab became active.
+    from .movie_assembly import wants_movie
+    from .movie_intent import MovieIntentError, movie_duration
+    if wants_movie(text):
+        args = {'orientation': orientation, 'open_new_tab': open_new_tab, 'prompt': prompt}
+        for key, target in (('selected_media_ids', 'media_ids'), ('selected_music_ids', 'music_ids')):
+            if state.get(key):
+                args[target] = list(state[key])
+        try:
+            seconds = movie_duration(text)
+        except MovieIntentError:
+            seconds = None  # the complete prompt is checked again by the dispatcher
         if seconds is not None:
-            asm_args['seconds'] = seconds
-        desc = f'智能剪辑成片（{seconds}秒）' if seconds else 'AI 自主决定时长智能剪辑成片'
-        calls.append(PlannedToolCall('assemble_movie_draft', asm_args, desc))
-        if orientation == 'square':
-            calls.append(PlannedToolCall('set_canvas_size', {'width': 1080, 'height': 1080}, '切换 1:1 方形画布'))
-    elif orientation == 'portrait':
+            args['seconds'] = seconds
+        return [PlannedToolCall('assemble_movie_draft', args,
+                                '独立草稿标签' if open_new_tab else '整条时间线替换')]
+    if orientation == 'portrait':
         calls.append(PlannedToolCall('set_canvas_size', {'width': 1080, 'height': 1920, 'layout': 'portrait'}, '切换 9:16 竖屏画布与竖屏剪辑布局'))
     elif orientation == 'landscape':
         calls.append(PlannedToolCall('set_canvas_size', {'width': 1920, 'height': 1080, 'layout': 'standard'}, '切换 16:9 横屏画布'))
@@ -424,7 +417,10 @@ def plan_with_builtin_agent(
     # 8. Dedicated Stretchable FX Track Clip(s)
     for kws, fx_kind, fx_label in _FX_KEYWORDS:
         if any(k in low for k in kws):
-            fx_dur = float(seconds) if (seconds and not wants_assemble) else 0.0
+            try:
+                fx_dur = float(movie_duration(text) or 0)
+            except MovieIntentError:
+                return []
             calls.append(PlannedToolCall(
                 'add_fx_track_clip',
                 {'kind': fx_kind, 'name': fx_label, 'start_seconds': 0.0, 'duration_seconds': fx_dur},
@@ -573,7 +569,8 @@ def _plan_with_openai_api(prompt, state, session, *, frame_data_url=None, vision
         # Migrate the previous Gemini compatibility preset in memory only.
         session = replace(session, protocol='openai')
     context = dict(state)
-    context.pop('name', None)
+    for field_name in ('name', 'selected_media_ids', 'selected_music_ids', 'movie_session', 'movie_revision'):
+        context.pop(field_name, None)
     context['fx_clips'] = [{k: v for k, v in fx.items() if k != 'name'} for fx in state.get('fx_clips', ())]
     system = ('You are CutCat Studio. Use the provided editing tools only for explicit edit requests. '
               'For questions, answer in the user language without editing. '
@@ -583,7 +580,7 @@ def _plan_with_openai_api(prompt, state, session, *, frame_data_url=None, vision
               json.dumps(context, ensure_ascii=False, separators=(',', ':')))
     if vision_info and frame_data_url:
         system += '\nFrame measurements: ' + json.dumps(vision_info)
-    tools = tuple((t['name'], t['description'], t['inputSchema']) for t in MCP_TOOLS)
+    tools = tuple((t['name'], t['description'], t['inputSchema']) for t in MCP_TOOLS if t['name'] != 'assemble_movie_draft')
     images = (base64.b64decode(frame_data_url.split(',', 1)[1], validate=True),) if frame_data_url else ()
     request = transport._prepare(session, prompt, images, agent_tools=tools, agent_context=system)
     return transport._exchange(request, cancel.is_set if cancel is not None else lambda: False,
@@ -602,12 +599,15 @@ class CutCatAgent:
 
     @staticmethod
     def prepare_turn(prompt: str, state: dict, *, api_session: ApiSettingsSession | None = None,
-                     prefer_api: bool = False, open_new_tab: bool = False,
+                     prefer_api: bool = False, open_new_tab: bool = True,
                      frame_rgb: np.ndarray | None = None, fast_decision: bool = True,
                      cancel=None) -> AgentTurnResult:
         from .i18n import tr
         vision_info = analyze_frame_vision(frame_rgb) if frame_rgb is not None else None
         instant = fast_decision and prompt.strip().lower() in ('撤销', '撤回', 'undo', '重做', 'redo')
+        from .movie_assembly import wants_movie
+        if prefer_api and wants_movie(prompt):
+            return AgentTurnResult(prompt, 'api-error', tr('Open the movie editor to review the request and sampled pictures.'))
         if prefer_api and not instant:
             try:
                 if api_session is None or not api_session.base_url or not api_session.model:
@@ -631,7 +631,10 @@ class CutCatAgent:
         calls = plan_with_builtin_agent(prompt, state, open_new_tab=open_new_tab, vision_info=vision_info)
         backend = 'cutcat-builtin-agent' + ('+vision' if vision_info else '')
         reply = '' if calls else tr('Describe an edit such as “Switch to 9:16 portrait” or “Apply a warm sunset look”.')
-        return AgentTurnResult(prompt, backend, reply, calls, vision_summary=vision_info)
+        return AgentTurnResult(prompt, backend, reply, calls, vision_summary=vision_info,
+                               selection=tuple(tuple(state.get(k, ())) for k in ('selected_media_ids', 'selected_music_ids')),
+                               movie_context=(state.get('movie_session'), state.get('movie_revision')),
+                               cancel=cancel)
 
     def execute_turn(self, plan: AgentTurnResult) -> AgentTurnResult:
         if not plan.calls:
@@ -641,6 +644,34 @@ class CutCatAgent:
         lines: list[str] = []
         changed = False
         read_only = {'get_project_state', 'list_media'}
+        if any(c.name == 'assemble_movie_draft' for c in calls):
+            # A provider may never choose to overwrite the active project.
+            from .i18n import tr, tr_error
+            try:
+                if len(calls) != 1 or backend.startswith('api:'):
+                    raise ValueError('请单独创建草稿，模型不能直接替换时间线。')
+                if plan.cancel is not None and plan.cancel.is_set():
+                    raise ValueError('草稿已取消。')
+                state = self.mcp.call_tool('get_project_state')
+                selection = tuple(tuple(state.get(k, ())) for k in ('selected_media_ids', 'selected_music_ids'))
+                if (plan.movie_context is not None
+                        and plan.movie_context != (state.get('movie_session'), state.get('movie_revision'))):
+                    raise ValueError('工程已改变，请重新生成。')
+                if plan.selection is not None and plan.selection != selection:
+                    raise ValueError('素材选择已改变，请重新生成。')
+                res = self.mcp.call_tool('assemble_movie_draft', calls[0].arguments, cancel=plan.cancel)
+            except Exception as exc:
+                return AgentTurnResult(prompt, backend, tr('Draft not applied. {reason}', reason=tr_error(exc)), calls,
+                                       [{'tool': c.name, 'ok': False, 'error': str(exc)} for c in calls])
+            location = (tr('A new draft tab is open. Your project is unchanged.') if res['opened_new_tab']
+                        else tr('Timeline replaced. Undo once to restore the complete previous edit.'))
+            audio = (tr('Separate soundtrack. Video source audio muted.') if res['soundtrack_id']
+                     else tr('Source audio preserved.'))
+            reply = tr('{location} Duration: {seconds}s. {sound}', location=location,
+                       seconds=res['duration_seconds'], sound=audio)
+            return AgentTurnResult(prompt, backend, reply, calls,
+                                   [{'tool': calls[0].name, 'ok': True, 'result': res}],
+                                   changed=not res['opened_new_tab'], vision_summary=vision_info)
         if backend.startswith('api:') and len(calls) > 1:
             from .i18n import tr
             try:

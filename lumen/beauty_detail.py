@@ -281,8 +281,10 @@ def _local_detail(rgb, gate, pose, x0, y0, values, *, analysis_limit=_ANALYSIS_L
             peak_fine = np.maximum(np.float32(0.), luma - base_fine - np.float32(.010))
             peak_med = np.maximum(np.float32(0.), -diff - np.float32(.012))
             peak_broad = np.maximum(np.float32(0.), luma - base_broad - np.float32(.018))
+            # Limit the full-strength correction to .164 of display RGB.
+            # Diffuse glare should retain headroom over surrounding skin.
             glare = np.minimum(
-                np.float32(.22),
+                np.float32(.20),
                 np.float32(.45) * peak_med + np.float32(.35) * peak_fine + np.float32(.20) * peak_broad,
             )
             delta -= np.float32(oil * .82) * glare * _ramp(luma, .42, .84)

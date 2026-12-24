@@ -272,11 +272,26 @@ class FaceTrackSmoother:
         self._prev: list[DetectedFace] = []
         self._missed: int = 0
         self._meshes = {}
+        # Keep temporarily missing slots separate from the faces we paint.
+        # Retired slots are never recycled in this playback/export stream.
+        self._missing: dict[int, tuple[DetectedFace, int]] = {}
+        self._next_slot = 0
 
     @property
     def current_faces(self) -> tuple[DetectedFace, ...]:
         """Snapshot for a second processing scale, without advancing history."""
         return tuple(self._prev)
+
+    def resume_slots(self, skipped: int):
+        """Remember IDs across a scheduler gap without coasting any shapes."""
+        tracker = FaceTrackSmoother(self._alpha, self._hold_frames)
+        tracker._next_slot = self._next_slot
+        elapsed = self._missed + max(0, skipped)
+        if elapsed <= self._hold_frames:
+            tracker._missing = {i: (f, age + elapsed) for i, (f, age) in self._missing.items()
+                                if age + elapsed <= self._hold_frames}
+            tracker._missing.update({f.index: (f, elapsed) for f in self._prev})
+        return tracker
 
     def stabilize_mesh(self, index, mesh):
         """Reduce local jitter without delaying gross face translation."""
@@ -296,38 +311,48 @@ class FaceTrackSmoother:
                 self._missed += 1
                 return tuple(self._prev)
             self._prev = []
+            self._missing.clear()
             self._meshes.clear()
             self._missed = 0
             return ()
 
-        self._missed = 0
-        if not self._prev:
+        if not self._next_slot:
             self._prev = list(detected)
+            self._next_slot = max(f.index for f in detected) + 1
             return detected
+
+        previous = {f.index: (f, self._missed) for f in self._prev}
+        previous.update({slot: (f, age + self._missed)
+                         for slot, (f, age) in self._missing.items()
+                         if age + self._missed <= self._hold_frames})
+        self._missed = 0
+        # Match nearest pairs first, independently of left-to-right order.
+        # Only allow short movements after an interruption. A far-away
+        # newcomer must not inherit a departed person's selected index.
+        pairs = []
+        for i, cur in enumerate(detected):
+            for slot, (prev, age) in previous.items():
+                span = min(math.hypot(prev.w, prev.h), math.hypot(cur.w, cur.h))
+                distance = math.hypot(cur.cx - prev.cx, cur.cy - prev.cy)
+                if distance < span * (.25 if age else .45):
+                    pairs.append((distance, i, slot))
+        matches = {}
+        for _, i, slot in sorted(pairs):
+            if i not in matches and slot in previous:
+                matches[i] = previous.pop(slot)[0]
+        self._missing = {slot: (f, age + 1) for slot, (f, age) in previous.items()
+                         if age < self._hold_frames}
 
         a = self._alpha
         b = 1.0 - a
-        used_prev: set[int] = set()
-        reserved = {f.index for f in self._prev}
         smoothed: list[DetectedFace] = []
 
         def _lerp_pt(p1: tuple[float, float], p2: tuple[float, float]) -> tuple[float, float]:
             return (p1[0] * a + p2[0] * b, p1[1] * a + p2[1] * b)
 
-        for cur in detected:
-            best_j = -1
-            best_dist = float('inf')
-            diag = max(16.0, math.hypot(cur.w, cur.h))
-            for j, prev in enumerate(self._prev):
-                if j in used_prev:
-                    continue
-                d = math.hypot(cur.cx - prev.cx, cur.cy - prev.cy)
-                if d < diag * 0.85 and d < best_dist:
-                    best_dist = d
-                    best_j = j
-            if best_j >= 0:
-                used_prev.add(best_j)
-                p = self._prev[best_j]
+        for i, cur in enumerate(detected):
+            if i in matches:
+                p = matches[i]
                 smoothed.append(DetectedFace(
                     index=p.index,
                     x=cur.x * a + p.x * b,
@@ -342,11 +367,8 @@ class FaceTrackSmoother:
                     score=cur.score,
                 ))
             else:
-                # A partial miss changes the detector's left-to-right numbers.
-                # Keep previous slots assigned to their spatial matches.
-                slot = next(i for i in range(len(reserved) + 1) if i not in reserved)
-                reserved.add(slot)
-                smoothed.append(replace(cur, index=slot))
+                smoothed.append(replace(cur, index=self._next_slot))
+                self._next_slot += 1
 
         self._prev = smoothed
         self._meshes = {f.index:self._meshes[f.index] for f in smoothed if f.index in self._meshes}

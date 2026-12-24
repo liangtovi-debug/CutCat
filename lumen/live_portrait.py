@@ -1,11 +1,9 @@
 """Preview-only portrait processing for a serial, off-UI video worker.
 
 Input and output are straight RGBA8 on the fitted canvas, before geometry.
-This is not the export / paused-still path. Complex face settings use the
-original beauty evaluator at proxy size. On larger proxies ordinary skin and
-makeup corrections use a 160-pixel long-edge difference image. Small details
-in these corrections may differ from rendering at full size. Geometry remains
-at proxy size. Matte anchors run the original 512-square MODNet. Between anchors
+Process skin, detail and geometry at the proxy's own resolution. Resizing a
+low-resolution difference image could repaint protected hair and clothing.
+Matte anchors run the original 512-square MODNet. Between anchors
 we propagate the soft matte only over short intervals with consistent motion.
 Cuts, seeks and failed motion estimates need a synchronous inference. One
 worker shared by all layers refreshes anchors in the background. A native
@@ -32,8 +30,6 @@ import numpy as np
 from . import beauty, foreground_matting as matting
 from .face_detect import FaceTrackSmoother
 
-_TEXTURE_ONLY = {'smooth', 'denoise', 'hd_sharpen', 'clarity'}
-_TONES = tuple(k for k in beauty._SKIN_AND_MAKEUP if k not in _TEXTURE_ONLY)
 _ORIG_APPLY_BEAUTY = beauty.apply_beauty_rgb
 DIRECTML_VERSION = '1.24.4'
 _MODNET_SHA256 = '07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9'
@@ -67,105 +63,22 @@ def _rgb8(styled, *, in_place=False):
 
 
 def _beautify(rgb, settings, tracker):
-    import cv2
-    h, w = rgb.shape[:2]
-    if (max(w,h)>288 and min(w,h)>=96 and settings.needs_detail()
-            and not settings.retouch_strokes and not settings.needs_body()
-            and not (settings.use_feature_mask or settings.use_selfie_mask or settings.use_face_mesh)
-            and not settings.teeth_guard and settings.target_face_index<0
-            and isinstance(tracker,FaceTrackSmoother)
-            and not any(getattr(settings,k) for k in (*beauty._RESHAPE_FIELDS,
-                                                       'nose_bridge','nose_mountain'))
-            and any(getattr(settings,k) for k in beauty._SKIN_AND_MAKEUP)):
-        # Evaluate blemishes and pore detail on the original guide, then
-        # use the existing fast, low-frequency tone/smooth pass. Detect once
-        # directly on uint8 at 256px long-edge (exact 0.5x on 512px guides,
-        # skipping float32->uint8 roundtrip and redundant buffer copies).
+    # Detect once on the RGB8 guide. Keep the output stencil at native
+    # proxy resolution even if the internal detector or detail analysis
+    # uses a smaller image. This also advances the tracker only once.
+    owned = beauty.apply_beauty_rgb is _ORIG_APPLY_BEAUTY
+    options = {'_owned_f32': True} if owned else {}
+    if (owned and max(rgb.shape[:2]) > 288 and not settings.needs_body()
+            and (settings.needs_detail() or settings.target_face_index >= 0)):
         beauty.validate_beauty_settings(settings)
         detected = beauty.detect_faces_rgb_u8(rgb, score_threshold=.42, max_side=256)
-        scale = 160. / max(w,h)
-        sw,sh = max(16,round(w*scale)), max(16,round(h*scale))
-        if detected:
-            local = replace(settings,**dict.fromkeys(beauty.BEAUTY_FIELDS,0.))
-            f32 = rgb.astype(np.float32)
-            f32 *= np.float32(1./255.)
-            owned = {'_owned_f32': True} if beauty.apply_beauty_rgb is _ORIG_APPLY_BEAUTY else {}
-            base = beauty.apply_beauty_rgb(
-                f32, local, faces=detected, tracker=tracker,
-                detail_analysis_limit=192, **owned)
-            small = cv2.resize(base,(sw,sh),interpolation=cv2.INTER_AREA)
-            scaled = tuple(f.scaled(sw/w,sh/h) for f in tracker.current_faces)
-            tone = replace(settings,**dict.fromkeys(beauty.DETAIL_FIELDS,0.))
-            styled = beauty.apply_beauty_rgb(small,tone,faces=scaled)
-            delta = cv2.resize(styled-small,(w,h),interpolation=cv2.INTER_LINEAR)
-            base += delta
-            return _rgb8(base, in_place=True)
-        from .beauty_detail import begin_detail_frame
-        begin_detail_frame(tracker)
-        tracker.update(())
-        small = cv2.resize(rgb,(sw,sh),interpolation=cv2.INTER_AREA).astype(np.float32)
-        small *= np.float32(1./255.)
-        tone = replace(settings,**dict.fromkeys(beauty.DETAIL_FIELDS,0.))
-        styled = beauty.apply_beauty_rgb(small,tone,faces=())
-        delta = cv2.resize(styled-small,(w,h),interpolation=cv2.INTER_LINEAR)
-        return cv2.addWeighted(rgb, 1., delta, 255., 0., dtype=cv2.CV_8U)
-    if (max(w, h) <= 288 or min(w, h) < 96 or settings.use_face_mesh
-            or settings.use_feature_mask or settings.use_selfie_mask or settings.needs_body()
-            or settings.needs_detail() or settings.teeth_guard
-            or any(getattr(settings,k) for k in beauty.SIDE_FIELDS)
-            or settings.target_face_index >= 0
-            or not any(getattr(settings, name) for name in _TONES)):
-        owned = {'_owned_f32': True} if beauty.apply_beauty_rgb is _ORIG_APPLY_BEAUTY else {}
-        if max(w, h) > 288 and isinstance(tracker, FaceTrackSmoother) and not settings.needs_body():
-            beauty.validate_beauty_settings(settings)
-            detected = beauty.detect_faces_rgb_u8(rgb, score_threshold=.42, max_side=256)
-            if not detected and not any(getattr(settings, k) for k in beauty._SKIN_AND_MAKEUP):
-                from .beauty_detail import begin_detail_frame
-                begin_detail_frame(tracker)
-                tracker.update(())
-                return rgb
-            f32 = rgb.astype(np.float32)
-            f32 *= np.float32(1./255.)
-            return _rgb8(beauty.apply_beauty_rgb(
-                f32, settings, faces=detected, tracker=tracker, **owned), in_place=True)
-        f32 = rgb.astype(np.float32)
-        f32 *= np.float32(1./255.)
-        return _rgb8(beauty.apply_beauty_rgb(f32, settings, tracker=tracker, **owned),
-                     in_place=True)
-
-    scale = 160. / max(w, h)
-    sw, sh = max(16, round(w * scale)), max(16, round(h * scale))
-    base = rgb
-    if any(getattr(settings, key) for key in beauty._RESHAPE_FIELDS):
-        # Applying a low-resolution warp on top of unwarped sharp features
-        # would double the eyes and jaw outline. Keep geometry at proxy size.
-        beauty.validate_beauty_settings(settings)
-        faces = tracker.update(beauty.detect_faces_rgb_u8(rgb, score_threshold=.42, max_side=256))
-        scaled = tuple(face.scaled(sw / w, sh / h) for face in faces)
-        base = rgb.astype(np.float32) / 255.
-        if not faces:
-            # Keep the skin-centroid fallback rules in the original evaluator.
-            skin, coverage = beauty._skin_matte(cv2.resize(base, (sw, sh), interpolation=cv2.INTER_AREA))
-            if coverage < .008 and not any(getattr(settings, key) for key in (
-                    'smooth', 'whiten', 'even_tone', 'clarity', 'glow', 'denoise', 'hd_sharpen', 'relight')):
-                return rgb
-            faces = (beauty._fallback_face_from_skin(skin, coverage).scaled(w / sw, h / sh),)
-        for face in faces:
-            base = beauty._deform_face_roi(base, face, settings)
-        settings = replace(settings, **dict.fromkeys(beauty._RESHAPE_FIELDS, 0.))
-        base = _rgb8(base)
-        tracker = None
-        if not scaled and not any(getattr(settings, key) for key in (
-                'smooth', 'whiten', 'even_tone', 'clarity', 'glow', 'denoise', 'hd_sharpen', 'relight')):
-            scaled = None
-    else:
-        scaled = None
-    small = cv2.resize(base, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.
-    styled = beauty.apply_beauty_rgb(small, settings, faces=scaled, tracker=tracker)
-    delta = cv2.resize(styled - small, (w, h), interpolation=cv2.INTER_LINEAR)
-    if not np.isfinite(delta).all():
-        raise ValueError('Invalid beauty output')
-    return cv2.addWeighted(base, 1., delta, 255., 0., dtype=cv2.CV_8U)
+        options['faces'] = detected
+        if settings.needs_detail() and not settings.retouch_strokes:
+            options['detail_analysis_limit'] = 192
+    f32 = rgb.astype(np.float32)
+    f32 *= np.float32(1./255.)
+    return _rgb8(beauty.apply_beauty_rgb(f32, settings, tracker=tracker, **options),
+                 in_place=True)
 
 
 @dataclass
@@ -457,17 +370,26 @@ class PortraitStage:
         local = frame - clip.start
         active = [s for s in matting.cutout_spans(self.project, clip) if s[0] <= local < s[1]]
         has_beauty = beauty.has_active_beauty(clip)
-        if not active and not has_beauty:
-            self._history.pop(clip.id, None)
-            return np.ascontiguousarray(rgba)
         identity = (clip.id, clip.media_id, clip.start, clip.source_in, clip.speed, replace(clip.beauty))
         history = self._history.pop(clip.id, None)
+        # Do not reassign a selected person's slot just because the scheduler
+        # dropped a frame, the user moved a slider or briefly toggled bypass.
+        same_selection = (history is not None and history.identity[:-1] == identity[:-1]
+                          and clip.beauty.distinguish_faces and clip.beauty.target_face_index >= 0
+                          and history.identity[-1].distinguish_faces
+                          and history.identity[-1].target_face_index == clip.beauty.target_face_index)
+        if not active and not has_beauty:
+            if same_selection:
+                history.anchor = None
+                self._history[clip.id] = history
+            return np.ascontiguousarray(rgba)
         if not history or history.identity != identity or history.last + 1 != frame:
             # A scheduler drop is not a new shot. Keep only an unexpired
             # segmentation reference, never a stale face position. _matte
             # still rejects motion, residual errors and occlusion. A user
             # seek creates an entirely new PortraitStage.
-            tracker = FaceTrackSmoother(alpha=.60, hold_frames=3)
+            tracker = (history.tracker.resume_slots(abs(frame - history.last) - 1)
+                       if same_selection else FaceTrackSmoother(alpha=.60, hold_frames=3))
             gap_limit = self._limit if self.continuous else min(4,self._limit)
             if (history and history.identity==identity and history.anchor is not None
                     and 1 < frame-history.last <= gap_limit

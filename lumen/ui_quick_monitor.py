@@ -35,6 +35,7 @@ class _Work(NamedTuple):
     generation: int
     cancel: Event
     future: object
+    picture_at_request: tuple | None = None
 
 
 def _decode(project, kind, argument, cancel):
@@ -177,6 +178,7 @@ class QuickMonitor(QObject):
         self.anchor = None
         self.detached = None
         self.pending = self.work = None
+        self._log_still_hint = None
         self.pending_crisp = None
         self.player = self.sink = None
         self._video_widget = None
@@ -443,9 +445,36 @@ class QuickMonitor(QObject):
             return
         use_bypass = (self.window.preview_mode == 'bypass') if bypass is None else bool(bypass)
         self.context = self._context()
-        self.pending_crisp = ((int(frame), use_bypass), monotonic() + max(0.0, float(delay)))
+        due = monotonic() + max(0.0, float(delay))
+        self.pending_crisp = ((int(frame), use_bypass), due, self._picture_stamp())
         if not self.timer.isActive():
             self.timer.start()
+
+    def _picture_stamp(self):
+        # A drag can paint another image at the same frame without a revision.
+        w = self.window
+        return (w._autoplay_context(), w.video.proxy_frame,
+                w.video.proxy_image.cacheKey(), w.video.image.cacheKey())
+
+    def _failed_current_log_still(self, work, error):
+        w = self.window
+        if (work.picture_at_request is None or self.active or self.pending is not None
+                or self.pending_crisp is not None or work.argument[0] != w.timeline.playhead
+                or not w._preview_tab_is_current() or work.picture_at_request != self._picture_stamp()
+                or work.future.cancelled() or work.future.exception() is not error):
+            return False
+        span = backend._scrub_video_span(w.project, work.argument[0])
+        return span is not None and backend._uses_apple_log(span)
+
+    def _show_still(self, frame, width, height, pixels, *, crisp):
+        w = self.window
+        image = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
+        w.video.set_proxy(image, frame, crisp=crisp)
+        self._push_scope_image(image)
+        if self._log_still_hint is not None and not image.isNull():
+            if w.preview_label.text() == self._log_still_hint:
+                w.preview_label.setText(tr(w._unrendered_preview_hint()))
+            self._log_still_hint = None
 
     def request_crisp_still(self, frame: int | None = None, *, delay: float = .08):
         """Explicitly schedule a full-resolution paused still refresh (e.g. after slider release)."""
@@ -508,9 +537,7 @@ class QuickMonitor(QObject):
                     beauty_clip_id=beauty_clip_id,
                     bypass_adjustments=bool(force_bypass or w.preview_mode == 'bypass'),
                 )
-            img = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
-            w.video.set_proxy(img, target, crisp=use_crisp)
-            self._push_scope_image(img)
+            self._show_still(target, width, height, pixels, crisp=use_crisp)
             # A history edit or a committed adjustment can be satisfied by a
             # cached scrub image and skip seek(). It still needs a settled,
             # full-resolution source frame after the last change.
@@ -728,6 +755,12 @@ class QuickMonitor(QObject):
                         self.window.preview_label.setText(tr(
                             'Final frame unavailable · {error} Use Build full timeline preview.',
                             error=tr_error(error)))
+                    elif work.kind == 'crisp_still' and self._failed_current_log_still(work, error):
+                        # Probe and filesystem errors can contain private source paths.
+                        self.window.video.clear_proxy()
+                        self._log_still_hint = tr(
+                            'Frame unavailable · {error}', error=tr('Apple Log 1 / BT.2020 (experimental)'))
+                        self.window.preview_label.setText(self._log_still_hint)
                     elif work.kind not in ('still', 'scrub', 'crisp_still'):
                         self._fail(error, keep_picture=work.kind == 'music_next')
         if self.work is None and self.pending is not None and self._audit():
@@ -772,14 +805,14 @@ class QuickMonitor(QObject):
                     future = self.pool.submit(_decode, source, kind, argument, cancel)
                 self.work = _Work(kind, argument, self.generation, cancel, future)
         elif (self.work is None and not self.active and self.pending_crisp is not None and self._audit()):
-            argument, due = self.pending_crisp
+            argument, due, picture = self.pending_crisp
             if monotonic() >= due:
                 self.pending_crisp = None
                 # A UHD still must decode the original even after a proxy scrub.
                 source = deepcopy(self.window.project)
                 cancel = Event()
                 future = self.pool.submit(_decode, source, 'crisp_still', argument, cancel)
-                self.work = _Work('crisp_still', argument, self.generation, cancel, future)
+                self.work = _Work('crisp_still', argument, self.generation, cancel, future, picture)
         elif (self.active and self.current is not None and self.work is None
               and monotonic() >= self.check_at):
             self._queue('local_check' if self.local else 'check', self.current)
@@ -788,12 +821,8 @@ class QuickMonitor(QObject):
 
     def _accept(self, work, result):
         if work.kind in ('still', 'scrub', 'crisp_still'):
-            width, height, pixels = result
             frame_idx = work.argument[0] if isinstance(work.argument, tuple) else work.argument
-            image = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
-            is_crisp = (work.kind == 'crisp_still')
-            self.window.video.set_proxy(image, frame_idx, crisp=is_crisp)
-            self._push_scope_image(image)
+            self._show_still(frame_idx, *result, crisp=work.kind == 'crisp_still')
         elif work.kind == 'local_ahead' and result is None:
             self.next_bounds = None
             if self.current is None:

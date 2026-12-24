@@ -173,10 +173,19 @@ def test_wink_beauty_model_ui_sync_lock_and_real_ffmpeg(app, tmp_path):
         try:
             rendered = engine.render(w.project, out_mp4)
             assert rendered.is_file() and rendered.stat().st_size > 1024
-            # 10-bit ProRes guardrail rejects beauty cleanly
+            # Portrait edits now run inside the full RGB16 bridge. Require
+            # real 10-bit frames and keep the independent range prohibition.
+            from test_color_highbit_reference import PROFILE, video_metadata, yuv422
             prores_out = tmp_path / 'beauty_prores.mov'
-            with pytest.raises(RenderError, match='ProRes'):
-                engine.render(w.project, prores_out, export_profile='prores_422_hq_10bit')
+            engine.render(w.project, prores_out, export_profile=PROFILE)
+            metadata = video_metadata(prores_out)
+            assert (metadata['codec_name'], metadata['profile']) == ('prores', 'HQ')
+            y, _, _ = yuv422(prores_out, 320, 180)
+            assert y.shape == (28, 180, 320)
+            bounded = tmp_path / 'beauty_range.mov'
+            with pytest.raises(RenderError, match='ProRes.*whole timeline'):
+                engine.render(w.project, bounded, export_profile=PROFILE, frame_window=(0, 14))
+            assert not bounded.exists()
         finally:
             engine.close()
 

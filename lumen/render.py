@@ -271,7 +271,7 @@ class RenderEngine:
             raise RenderError(str(exc)) from exc
         fingerprint = [str(source), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
                        clip.timing.to_dict(), clip.duration, project.fps_num, project.fps_den, project.width, project.height,
-                       asdict(clip.grade), asdict(color_info), 'sdr-input-retime-window-output-v2',
+                       asdict(clip.grade), asdict(color_info), 'sdr-input-retime-window-planar-fit-v3',
                        RESTORATION_ALGORITHM, asdict(clip.restoration)]
         if exact_video_frames:
             from .color_media import decoder_identity

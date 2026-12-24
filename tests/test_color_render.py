@@ -240,14 +240,50 @@ def test_full_range_yuv10_endpoints(tmp_path, monkeypatch):
         e.close()
 
 
-def test_local_playlist_cannot_fetch_network(tmp_path):
-    from lumen.media import MediaError
-    playlist = tmp_path / 'remote.m3u8'
-    playlist.write_text('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n'
-                        '#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1,\n'
-                        'http://127.0.0.1:9/f.ts\n#EXT-X-ENDLIST\n')
-    with pytest.raises(MediaError, match='(?i)not on whitelist'):
-        probe(playlist)
+def test_local_playlist_cannot_fetch_network(tmp_path, monkeypatch):
+    import socket
+    from lumen.media import MediaError, ffprobe_binary
+
+    # A network-disabled binary rejects HLS before it can name the whitelist.
+    # Assert the actual probe command AND that no connection reached a live
+    # loopback listener. Never send an HTTP request via an external proxy.
+    for key in list(os.environ):
+        if key.lower() in ('http_proxy', 'https_proxy', 'all_proxy'):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv('no_proxy', '127.0.0.1')
+    capabilities = subprocess.run([ffprobe_binary(), '-hide_banner', '-protocols'],
+                                  capture_output=True, text=True, check=True, timeout=10)
+    inputs = capabilities.stdout.split('Input:')[1].split('Output:')[0].split()
+    assert {'file', 'pipe'} <= set(inputs)
+    commands = []
+
+    def inspect(command, **options):
+        assert command[0] == ffprobe_binary()
+        assert command.count('-protocol_whitelist') == 1
+        assert command[-3:] == ['-protocol_whitelist', 'file,pipe', str(playlist.resolve())]
+        commands.append(command)
+        return subprocess.run(command, **options)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        listener.setblocking(False)
+        url = f'http://127.0.0.1:{listener.getsockname()[1]}/f.ts'
+        playlist = tmp_path / 'remote.m3u8'
+        playlist.write_text('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n'
+                            '#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1,\n'
+                            f'{url}\n#EXT-X-ENDLIST\n')
+        with pytest.raises(MediaError) as rejected:
+            probe(playlist, run_process=inspect)
+        assert len(commands) == 1
+        with pytest.raises(BlockingIOError):
+            listener.accept()
+        message = str(rejected.value)
+        if 'http' in inputs or 'tcp' in inputs:
+            assert 'not on whitelist' in message.lower()
+        else:
+            assert 'Error when loading first segment' in message and url in message
+        print('FFprobe input protocols', inputs, 'whitelist=file,pipe accepted_connections=0')
 
 
 def test_all_media_inputs_enforce_local_protocols(tmp_path, monkeypatch):

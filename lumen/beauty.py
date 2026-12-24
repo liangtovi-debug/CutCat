@@ -27,7 +27,7 @@ import numpy as np
 from .face_detect import DetectedFace, FaceTrackSmoother, _get_cv2, detect_faces_rgb_u8
 
 
-BEAUTY_ALGORITHM = 'cutcat-portrait-local-v6'
+BEAUTY_ALGORITHM = 'cutcat-portrait-local-v7'
 
 BEAUTY_FIELDS = (
     # Skin (皮肤)
@@ -340,6 +340,115 @@ def delete_custom_beauty_recipe(recipe_id: str, path: Path | None = None) -> boo
 # OpenCV C++ SIMD + Pillow Fallback Primitives
 # ---------------------------------------------------------------------------
 
+def _float_box(image, sigma):
+    """Separable float fallback. Avoid the 8-bit Pillow box-filter boundary."""
+    radius = max(1, round(sigma))
+    size = 2 * radius + 1
+    result = image
+    for axis in (0, 1):
+        source = np.moveaxis(result, axis, 0)
+        padding = [(radius + 1, radius)] + [(0, 0)] * (source.ndim - 1)
+        # Wider running sums prevent cancellation far from the leading edge.
+        sums = np.cumsum(np.pad(source, padding, mode='edge'), axis=0, dtype=np.float64)
+        values = ((sums[size:] - sums[:-size]) / size).astype(np.float32)
+        result = np.moveaxis(values, 0, axis)
+    return result
+
+
+def _portrait_support(rgb, active, current, masks):
+    """Compact portrait support in current-frame coordinates, before smoothing.
+
+    Broad Gaussian landmark masks have nonzero tails. Clip those tails at
+    the *observed* ellipse even when the tracker lags behind a moving subject.
+    Never assign a shared region of another person's face to a selected face.
+    """
+    from .beauty_brush import _distance
+    from .beauty_detail import _guard_occluders, _ramp
+
+    h, w = rgb.shape[:2]
+    gate = np.zeros((h, w), np.float32)
+    features = np.zeros_like(gate)
+    selected = {f.index for f in active}
+    for f in current:
+        if f.index not in selected or min(f.w, f.h) < 4:
+            continue
+        x0, y0 = max(0, math.floor(f.cx - .5*f.w)), max(0, math.floor(f.cy - .5*f.h))
+        x1, y1 = min(w, math.ceil(f.cx + .5*f.w)), min(h, math.ceil(f.cy + .5*f.h))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        area = np.s_[y0:y1, x0:x1]
+        x = np.arange(x0, x1, dtype=np.float32)[None, :]
+        y = np.arange(y0, y1, dtype=np.float32)[:, None]
+        radius = _distance(f, x, y)
+        soft = 1. - _ramp(radius, .70, 1.)
+        for other in current:
+            if other.index not in selected and min(other.w, other.h) >= 4:
+                soft[_distance(other, x, y) <= 1.] = 0.
+        for key in ('occlusion', 'glasses', 'hair', 'accessories'):
+            if key in masks:
+                soft *= 1. - _ramp(masks[key][area], .05, .5)
+        # Keep neutral sclera and dark pupils independent of skin colour.
+        # Suppress saturated cool props, very dark hair and clipped highlights.
+        r, g, b = np.moveaxis(rgb[area], -1, 0)
+        visible = soft * (1. - _ramp(np.maximum(g, b) - r, .045, .19))
+        visible *= _ramp(np.maximum(np.maximum(r, g), b), .06, .085)
+        visible *= 1. - _ramp(np.minimum(np.minimum(r, g), b), .84, .92)
+        np.maximum(features[area], visible, out=features[area])
+        # Require additional full-resolution skin evidence for tone changes.
+        soft *= _ramp(r - b, .012, .072)
+        soft *= _ramp(r - g, -.015, .04)
+        soft *= _ramp(r, .10, .20)
+        _guard_occluders(soft, (r, g, b))
+        np.maximum(gate[area], soft, out=gate[area])
+    return gate, features
+
+
+def _even_skin(rgb, skin, midtones, strength, radius, ds_mid, ds_low, cv2):
+    """Apply a *delta* in working RGB. Zero weight is an exact identity.
+
+    OpenCV float Lab has L* in [0, 100] and signed a*, b*. Use linear
+    Rec.709-primary RGB rather than OpenCV's quantized sRGB lookup path.
+    The unedited inverse is subtracted before blending, so even an arbitrarily
+    small strength cannot introduce a fixed round-trip error.
+    """
+    from .color import linear_to_rec709, rec709_to_linear
+
+    rows = np.flatnonzero(skin.any(axis=1))
+    if not len(rows):
+        return
+    cols = np.flatnonzero(skin.any(axis=0))
+    area = np.s_[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+    pixels = rgb[area]
+    weights = skin[area]
+
+    def mean(light, sigma, step):
+        count = _blur_gray(weights, sigma, downscale=step)
+        total = _blur_gray(light * weights, sigma, downscale=step)
+        return np.divide(total, count, out=light.copy(), where=count > 1.e-5)
+
+    if cv2 is not None:
+        lab = cv2.cvtColor(rec709_to_linear(pixels), cv2.COLOR_LRGB2LAB)
+        reference = linear_to_rec709(cv2.cvtColor(lab, cv2.COLOR_LAB2LRGB))
+        light = lab[..., 0] * np.float32(.01)
+    else:
+        light = _rgb_luma(pixels)
+    near = mean(light, max(1., radius/3.), ds_mid)
+    broad = mean(light, radius, ds_low)
+    even = near + (broad - near) * np.float32(.45 * strength)
+    shine = np.maximum(light - broad - np.float32(14./255.), 0.)
+    shine *= np.clip((light - .62) * 3.5, 0., 1.) * light / (light + .10)
+    even -= shine * np.float32(.45 * strength)
+    if cv2 is not None:
+        lab[..., 0] = even * 100.
+        lab[..., 2] -= np.maximum(lab[..., 2] - 6., 0.) * .32
+        delta = linear_to_rec709(cv2.cvtColor(lab, cv2.COLOR_LAB2LRGB)) - reference
+    else:
+        delta = (even - light)[..., None]
+    lift = np.array([.035, .035, .045], np.float32)
+    pixels += (delta + midtones[area][..., None] * lift) * (weights * strength)[..., None]
+    np.clip(pixels, 0., 1., out=pixels)
+
+
 def _blur_rgb(arr_f32: np.ndarray, sigma: float, downscale: int = 1) -> np.ndarray:
     h, w = arr_f32.shape[:2]
     if sigma < 0.35 or h < 4 or w < 4:
@@ -351,17 +460,7 @@ def _blur_rgb(arr_f32: np.ndarray, sigma: float, downscale: int = 1) -> np.ndarr
             bl = cv2.GaussianBlur(small, (0, 0), max(0.5, sigma / downscale))
             return cv2.resize(bl, (w, h), interpolation=cv2.INTER_LINEAR)
         return cv2.GaussianBlur(arr_f32, (0, 0), sigma)
-    u8 = np.clip(arr_f32 * np.float32(255.0), 0.0, 255.0).astype(np.uint8)
-    # Model-only imports must work in the NumPy-only contrast runtime.
-    from PIL import Image, ImageFilter
-    im = Image.fromarray(u8, mode='RGB')
-    if downscale > 1 and w >= downscale * 8 and h >= downscale * 8:
-        im = im.resize((max(4, w // downscale), max(4, h // downscale)), Image.Resampling.BILINEAR)
-        im = im.filter(ImageFilter.BoxBlur(max(0.8, sigma / downscale)))
-        im = im.resize((w, h), Image.Resampling.BILINEAR)
-    else:
-        im = im.filter(ImageFilter.BoxBlur(sigma))
-    return np.asarray(im, dtype=np.float32) * np.float32(1.0 / 255.0)
+    return _float_box(arr_f32, sigma)
 
 
 def _blur_gray(arr_f32: np.ndarray, sigma: float, downscale: int = 2) -> np.ndarray:
@@ -375,16 +474,7 @@ def _blur_gray(arr_f32: np.ndarray, sigma: float, downscale: int = 2) -> np.ndar
             bl = cv2.GaussianBlur(small, (0, 0), max(0.5, sigma / downscale))
             return cv2.resize(bl, (w, h), interpolation=cv2.INTER_LINEAR)
         return cv2.GaussianBlur(arr_f32, (0, 0), sigma)
-    u8 = np.clip(arr_f32 * np.float32(255.0), 0.0, 255.0).astype(np.uint8)
-    from PIL import Image, ImageFilter
-    im = Image.fromarray(u8, mode='L')
-    if downscale > 1 and w >= downscale * 8 and h >= downscale * 8:
-        im = im.resize((max(4, w // downscale), max(4, h // downscale)), Image.Resampling.BILINEAR)
-        im = im.filter(ImageFilter.BoxBlur(max(0.8, sigma / downscale)))
-        im = im.resize((w, h), Image.Resampling.BILINEAR)
-    else:
-        im = im.filter(ImageFilter.BoxBlur(sigma))
-    return np.asarray(im, dtype=np.float32) * np.float32(1.0 / 255.0)
+    return _float_box(arr_f32, sigma)
 
 
 def _skin_matte(rgb: np.ndarray) -> tuple[np.ndarray, float]:
@@ -423,50 +513,10 @@ def _skin_matte(rgb: np.ndarray) -> tuple[np.ndarray, float]:
         skin_q = cv2.GaussianBlur(skin_q, (0, 0), sigma_q)
         skin_full = cv2.resize(skin_q, (w, h), interpolation=cv2.INTER_LINEAR)
     else:
-        from PIL import Image, ImageFilter
-        im = Image.fromarray(np.clip(skin_q * 255.0, 0.0, 255.0).astype(np.uint8), mode='L')
-        im = im.filter(ImageFilter.BoxBlur(sigma_q)).resize((w, h), Image.Resampling.BILINEAR)
-        skin_full = np.asarray(im, dtype=np.float32) * np.float32(1.0 / 255.0)
+        blurred = _float_box(skin_q, sigma_q)
+        skin_full = blurred.repeat(step, axis=0).repeat(step, axis=1)[:h, :w]
     np.clip(skin_full, np.float32(0.0), np.float32(1.0), out=skin_full)
     return skin_full, coverage
-
-
-def _fallback_face_from_skin(skin_mask: np.ndarray, skin_coverage: float) -> DetectedFace:
-    """Estimate a soft portrait face box from skin centroid when YuNet finds no face."""
-    h, w = skin_mask.shape
-    min_dim = float(min(h, w))
-    step = max(1, int(min_dim // 120))
-    sq = skin_mask[::step, ::step]
-    qh, qw = sq.shape
-    gx = (np.arange(qw, dtype=np.float32) + 0.5) * (w / float(qw))
-    gy = (np.arange(qh, dtype=np.float32) + 0.5) * (h / float(qh))
-    prior_x = np.exp(-(((gx / max(1.0, float(w))) - 0.5) / 0.42) ** 2)
-    prior_y = np.exp(-(((gy / max(1.0, float(h))) - 0.43) / 0.38) ** 2)
-    wf = np.maximum(sq - np.float32(0.24), np.float32(0.0)) ** 2 * (prior_y[:, None] * prior_x[None, :])
-    w_sum = float(wf.sum())
-    if w_sum > 1.5 and skin_coverage >= 0.008:
-        cx = float((wf * gx[None, :]).sum() / w_sum)
-        cy = float((wf * gy[:, None]).sum() / w_sum)
-        sx = math.sqrt(max(1.0, float((wf * ((gx[None, :] - cx) ** 2)).sum() / w_sum)))
-        sy = math.sqrt(max(1.0, float((wf * ((gy[:, None] - cy) ** 2)).sum() / w_sum)))
-        cx = max(w * 0.22, min(w * 0.78, cx))
-        cy = max(h * 0.20, min(h * 0.72, cy))
-        rx = max(min_dim * 0.12, min(w * 0.30, sx * 1.65))
-        ry = max(min_dim * 0.15, min(h * 0.36, sy * 1.75))
-    else:
-        cx, cy = w * 0.5, h * 0.45
-        rx, ry = min_dim * 0.22, min_dim * 0.28
-    bw, bh = rx * 2.0, ry * 2.0
-    return DetectedFace(
-        index=0,
-        x=cx - rx, y=cy - ry, w=bw, h=bh,
-        right_eye=(cx - rx * 0.36, cy - ry * 0.16),
-        left_eye=(cx + rx * 0.36, cy - ry * 0.16),
-        nose=(cx, cy + ry * 0.08),
-        right_mouth=(cx - rx * 0.28, cy + ry * 0.38),
-        left_mouth=(cx + rx * 0.28, cy + ry * 0.38),
-        score=0.0,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -923,9 +973,11 @@ def apply_beauty_rgb(
         return rgb
 
     protection = []
-    result = _apply_portrait(rgb, settings, faces, tracker, protection,
+    other_faces = []
+    single = settings.distinguish_faces and settings.target_face_index >= 0
+    result = _apply_portrait(rgb, settings, faces, tracker, protection, other_faces,
                              detail_analysis_limit=detail_analysis_limit,
-                             _owned_f32=(_owned_f32 and not settings.use_selfie_mask))
+                             _owned_f32=(_owned_f32 and not settings.use_selfie_mask and not single))
     if settings.use_selfie_mask:
         from .semantic_portrait import selfie, region_weight, apply_tint
         planes = selfie(rgb)
@@ -947,6 +999,14 @@ def apply_beauty_rgb(
             source = rgb + (source - rgb) * weight[..., None]
             result = paint(source, result, marks, selected, skin, masks, settings.master_strength,
                            visible_faces=visible)
+    # An unselected person's current detection takes precedence even
+    # where a wider geometry warp or brush overlaps it. Use the original
+    # pixels, not the (possibly already warped) skin/retouch input.
+    for face in other_faces:
+        x0, y0 = max(0, math.floor(face.x)), max(0, math.floor(face.y))
+        x1, y1 = min(w, math.ceil(face.x + face.w)), min(h, math.ceil(face.y + face.h))
+        if x0 < x1 and y0 < y1:
+            result[y0:y1, x0:x1] = rgb[y0:y1, x0:x1]
     return result
 
 
@@ -969,6 +1029,27 @@ def _precision_window(settings, faces, width, height):
     return x0,y0,x1,y1
 
 
+def _tone_window(settings, current, active, width, height):
+    """Crop only ordinary tone masks, on a fixed grid for the blur pyramid."""
+    if (width*height < 288*512 or settings.retouch_strokes or settings.use_face_mesh
+            or settings.use_feature_mask or settings.use_selfie_mask):
+        return None
+    selected = {face.index for face in active}
+    seen = [face for face in current if face.index in selected]
+    if not seen:
+        return None
+    # Include the full observed gate even if the smoothed landmarks lag.
+    # Leave extra context for neighbourhood operations and for bloom.
+    pad = max(12, math.ceil(.10 * min(width, height)))
+    left = max(0, 12 * math.floor((min(f.x for f in seen) - pad)/12))
+    top = max(0, 12 * math.floor((min(f.y for f in seen) - pad)/12))
+    right = min(width, 12 * math.ceil((max(f.x + f.w for f in seen) + pad)/12))
+    bottom = min(height, 12 * math.ceil((max(f.y + f.h for f in seen) + pad)/12))
+    if min(right-left, bottom-top) < 24 or (right-left)*(bottom-top) >= .8*width*height:
+        return None
+    return left, top, right, bottom
+
+
 def _relative_faces(faces, x0, y0):
     locations = ('right_eye','left_eye','nose','right_mouth','left_mouth')
     return tuple(replace(f,x=f.x-x0,y=f.y-y0,
@@ -976,7 +1057,7 @@ def _relative_faces(faces, x0, y0):
                             for key in locations}) for f in faces)
 
 
-def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysis_limit=None, _owned_f32=False):
+def _apply_portrait(rgb, settings, faces, tracker, protection, other_faces, *, detail_analysis_limit=None, _owned_f32=False):
     h, w = rgb.shape[:2]
 
     ms = float(settings.master_strength)
@@ -1021,8 +1102,15 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
     if not settings.retouch_strokes and not any(getattr(settings,k) for k in BEAUTY_FIELDS + DETAIL_FIELDS + SIDE_FIELDS):
         return out
     observed = bool(detected)
+    current = detected
     if tracker is not None:
         detected = tracker.update(detected)
+        # update preserves observation order but assigns stable slot IDs.
+        current = tuple(replace(f, index=t.index) for f, t in zip(current, detected))
+    # Keep geometry-only coasting. Do not apply a skin treatment to an
+    # empty observation or use stale positions as evidence of skin.
+    if not detected or (not observed and any(getattr(settings, k) for k in _SKIN_AND_MAKEUP)):
+        return out
 
     if settings.retouch_strokes:
         from .beauty_brush import bind_strokes
@@ -1044,12 +1132,11 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
             return out
 
     # Select target faces when "区分人像" picks a specific person index
-    has_real_faces = len(detected) > 0
     if settings.distinguish_faces and settings.target_face_index >= 0:
+        other_faces.extend(f for f in current if f.index != settings.target_face_index)
         active_faces = tuple(f for f in detected if f.index == settings.target_face_index)
         if not active_faces:
-            # Never transfer an absent person's adjustments to the remaining
-            # subject or to the generic skin-centroid fallback.
+            # Never transfer an absent person's adjustments to another subject.
             return out
     else:
         active_faces = detected
@@ -1070,23 +1157,6 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
             return out
         active_faces = tuple(refined)
 
-    # Only compute pre-warp skin matte if YuNet found 0 faces (needed for fallback face box)
-    skin_mask = None
-    skin_coverage = 0.0
-    used_fallback_face = False
-    if not has_real_faces:
-        skin_mask, skin_coverage = _skin_matte(out)
-        if faces is not None or skin_coverage < .008:
-            # Honor an explicitly empty detection result, and do not warp
-            # arbitrary textures around an invented center in a landscape.
-            if all(not getattr(settings, k) for k in ('smooth', 'whiten', 'even_tone', 'clarity',
-                                                       'glow', 'denoise', 'hd_sharpen', 'relight')):
-                return rgb
-        active_faces = (_fallback_face_from_skin(skin_mask, skin_coverage),)
-        used_fallback_face = True
-
-    # Never invent the left or right side of a missing face. Preserve
-    # the original fallback for pre-existing whole-face controls.
     if not observed and any(getattr(settings,k) for k in SIDE_FIELDS):
         settings=replace(settings,**dict.fromkeys(SIDE_FIELDS,0.))
     # 2. Bounded face geometry before the skin and feature masks.
@@ -1094,7 +1164,6 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
     if need_warp and active_faces:
         for f in active_faces:
             out = _deform_face_roi(out, f, settings)
-        skin_mask = None  # Recompute once on deformed image
 
     if settings.nose_bridge or settings.nose_mountain:
         for face in active_faces:
@@ -1103,12 +1172,14 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         # Pure reshape edits can skip the dozen full-frame skin masks.
         return out
 
-    if skin_mask is None:
-        skin_mask, skin_coverage = _skin_matte(out)
+    skin_mask, _ = _skin_matte(out)
 
     # Keep skin sampling, tracker poses and output geometry in canvas space.
     # Restrict the large stack of full-precision masks to its actual support.
     window = _precision_window(settings,active_faces,w,h) if observed else None
+    detail_only = window is not None
+    if not detail_only:
+        window = _tone_window(settings, current, active_faces, w, h)
     full_faces = active_faces
     if window is not None:
         x0,y0,x1,y1 = window
@@ -1119,15 +1190,16 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         skin_mask = skin_mask[region]
         active_faces = _relative_faces(active_faces,x0,y0)
         detected = _relative_faces(detected,x0,y0)
+        current = _relative_faces(current,x0,y0)
 
     # 3. Build Landmark Semantic Masks WITH Protected Eyes/Brows/Lips Holes
-    if window is not None:
+    if detail_only:
         mask_needed = {'face_oval', 'face_neck', 'eyes', 'brows', 'mouth', 'inner_mouth', 'protected'}
     else:
         mask_needed = {'face_oval', 'face_neck', 'eyes', 'brows', 'mouth', 'protected'}
         if s_dark_c > 1e-5:
             mask_needed.add('undereye')
-        if s_teeth > 1e-5 or settings.retouch_strokes or meshes or settings.use_feature_mask:
+        if s_teeth > 1e-5 or settings.needs_detail() or meshes or settings.use_feature_mask:
             mask_needed.add('inner_mouth')
         if s_rosy > 1e-5 or settings.rouge > 1e-5:
             mask_needed.add('cheeks')
@@ -1140,37 +1212,23 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         mesh_masks(masks, meshes)
     if settings.use_feature_mask:
         from .semantic_portrait import parse_features
-        # No approximate skin-centroid location may drive semantic parsing.
-        parse_features(out, active_faces if has_real_faces else (), masks)
+        parse_features(out, active_faces, masks)
     cv2 = _get_cv2()
-    fallback_global = np.float32(max(0.0, min(1.0, 1.0 - skin_coverage / 0.015)) * 0.70)
-    if window is not None and fallback_global == 0.0:
-        luma_guard = midtone_mask = None
-        raw_skin = skin_mask
-    else:
+    if not detail_only:
         y_luma = _rgb_luma(out, cv2)
-        luma_guard = np.clip((y_luma - np.float32(0.05)) * np.float32(9.0), np.float32(0.0), np.float32(1.0))
-        midtone_mask = None if window is not None else np.clip(np.float32(4.0) * y_luma * (np.float32(1.0) - y_luma), np.float32(0.0), np.float32(1.0))
-        # Effective skin mask: combines YCbCr skin matte with face continuity & person isolation!
-        raw_skin = np.maximum(skin_mask, fallback_global * luma_guard)
-    if has_real_faces and settings.distinguish_faces:
-        if settings.target_face_index >= 0:
-            # Strict single-person isolation: beautify ONLY the chosen person's face+neck!
-            region_gate = masks['face_neck']
-        else:
-            # All faces: full weight on detected faces + gentle 0.55 continuity on exposed neck/arms
-            region_gate = np.maximum(masks['face_neck'], np.float32(0.55))
-        eff_skin = raw_skin * region_gate
-    else:
-        eff_skin = raw_skin
+        luma_guard = np.clip((y_luma - .05) * 9., 0., 1.)
+        midtone_mask = np.clip(4. * y_luma * (1. - y_luma), 0., 1.)
 
-    # Protected skin mask: explicitly excludes eyes, eyebrows & lips from smoothing!
-    protected_skin = np.clip(eff_skin * (np.float32(1.0) - masks['protected'] * np.float32(0.92)), 0.0, 1.0)
+    from .beauty_detail import _ramp
+    local, features = _portrait_support(out, active_faces, current, masks)
+    eff_skin = skin_mask * local
+    # Explicit feature holes, including the centre of each brow.
+    protected_skin = eff_skin * (1. - _ramp(masks['protected'], .20, .66))
 
     brush_source = None
-    if observed and has_real_faces and settings.retouch_strokes:
+    if observed and settings.retouch_strokes:
         brush_source=out.copy()
-    if observed and has_real_faces and any(getattr(settings,k) for k in DETAIL_FIELDS):
+    if observed and any(getattr(settings,k) for k in DETAIL_FIELDS):
         from .beauty_detail import apply_detail
         offset = (x0,y0,canvas.shape,full_faces) if window is not None else None
         extra = {'analysis_limit': detail_analysis_limit} if detail_analysis_limit is not None else {}
@@ -1178,7 +1236,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
                            tracker=tracker, canvas=offset,
                            in_place=(brush_source is None and window is None and len(active_faces) == 1),
                            **extra)
-    if window is not None:
+    if detail_only:
         if brush_source is not None:
             from .beauty_brush import paint
             out = paint(brush_source, out, settings.retouch_strokes, active_faces,
@@ -1187,46 +1245,25 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         return canvas
     # 4. Spatial Chroma + Edge-Preserving Denoise
     if s_denoise > 1e-5:
-        dn = np.float32(s_denoise)
+        dn = np.float32(s_denoise) * local
         dn_blur = _blur_rgb(out, max(1.4, min_dim * (0.005 + 0.007 * s_denoise)), downscale=ds_mid)
         y_src = _rgb_luma(out, cv2)[..., None]
         y_blr = _rgb_luma(dn_blur, cv2)[..., None]
         chroma_clean = y_src + (dn_blur - y_blr)
-        out = out + (chroma_clean - out) * (dn * np.float32(0.82))
+        out = out + (chroma_clean - out) * (dn * np.float32(0.82))[..., None]
         diff_dn = np.mean(np.abs(out - dn_blur), axis=-1)
         sig_dn = np.float32(0.055 + 0.085 * s_denoise)
         ep_dn = np.float32(1.0) / (np.float32(1.0) + (diff_dn / sig_dn) ** 2)
         out = out + (dn_blur - out) * (ep_dn * dn * np.float32(0.75))[..., None]
 
-    # 5. Wink v3.1 Skin Pass: 2-Scale Bilateral Pyramid + Normalized Skin Blur + Dual-Frequency Blend
+    # 5. Two-scale bilateral pyramid and normalized skin blur.
     pre_skin = out.copy() if (s_smooth > 1e-5 or s_clarity > 1e-5) else None
     smooth_eff = min(1.0, s_smooth + s_dark_c * 0.22)
     smoothed_skin_mask = np.zeros((h, w), dtype=np.float32)
     cv2 = _get_cv2()
     if smooth_eff > 1e-5:
         sm = np.float32(smooth_eff)
-        # Step 5a: 2-level multi-scale OpenCV C++ bilateral pyramid (fine pores + wide patches)
-        if cv2 is not None:
-            b_scale = min(1.0, 448.0 / max(h, w))
-            u8_cur = np.clip(out * np.float32(255.0), 0.0, 255.0).astype(np.uint8)
-            small_u8 = (
-                cv2.resize(u8_cur, (max(8, int(round(w * b_scale))), max(8, int(round(h * b_scale)))),
-                           interpolation=cv2.INTER_AREA)
-                if b_scale < 1.0 else u8_cur
-            )
-            bilat_fine = cv2.bilateralFilter(small_u8, 5, 20.0 + 26.0 * smooth_eff, 6.0 + 7.0 * smooth_eff)
-            bilat_wide = cv2.bilateralFilter(bilat_fine, 9, 30.0 + 38.0 * smooth_eff, 10.0 + 12.0 * smooth_eff)
-            if b_scale < 1.0:
-                bilat_fine = cv2.resize(bilat_fine, (w, h), interpolation=cv2.INTER_LINEAR)
-                bilat_wide = cv2.resize(bilat_wide, (w, h), interpolation=cv2.INTER_LINEAR)
-            bilat_f = (
-                bilat_fine.astype(np.float32) * np.float32(0.42 / 255.0)
-                + bilat_wide.astype(np.float32) * np.float32(0.58 / 255.0)
-            )
-        else:
-            bilat_f = None
-
-        # Step 5b: Normalized skin-only Gaussian blur (zero hair/green-bg bleed!)
+        # Normalize the two Gaussian scales by the local skin support.
         r_fine = max(1.6, min_dim * (0.007 + 0.010 * smooth_eff))
         r_med = max(3.0, min_dim * (0.015 + 0.020 * smooth_eff))
         skin_w3 = protected_skin[..., None]
@@ -1236,7 +1273,22 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         den_m = np.maximum(_blur_gray(protected_skin, r_med, downscale=ds_mid), np.float32(1e-3))[..., None]
         blur_m = np.clip(_blur_rgb(weighted_in, r_med, downscale=ds_mid) / den_m, 0.0, 1.0)
         norm_skin = blur_f * np.float32(0.42) + blur_m * np.float32(0.58)
-        smooth_target = (bilat_f * np.float32(0.55) + norm_skin * np.float32(0.45)) if bilat_f is not None else norm_skin
+        smooth_target = norm_skin
+        if cv2 is not None:
+            # Keep filter input and both pyramid levels in normalized RGB.
+            # Fill holes from skin neighbours before downsampling, so hair,
+            # clothing and eye colours are not averaged into the skin.
+            scale = min(1., 448. / max(h, w))
+            small = weighted_in + (1. - skin_w3) * norm_skin
+            if scale < 1.:
+                size = (max(8, round(w*scale)), max(8, round(h*scale)))
+                small = cv2.resize(small, size, interpolation=cv2.INTER_AREA)
+            fine = cv2.bilateralFilter(small, 5, (20. + 26.*sm)/255., 6. + 7.*sm)
+            wide = cv2.bilateralFilter(fine, 9, (30. + 38.*sm)/255., 10. + 12.*sm)
+            bilateral = .42 * fine + .58 * wide
+            if scale < 1.:
+                bilateral = cv2.resize(bilateral, (w, h), interpolation=cv2.INTER_LINEAR)
+            smooth_target = .55 * bilateral + .45 * norm_skin
 
         # Luminance-adaptive edge-preserving dual-frequency blend (avoids muddy shadows & waxy skin)
         diff_l1 = np.mean(np.abs(out - smooth_target), axis=-1)
@@ -1286,49 +1338,23 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         y_cur = np.float32(0.299) * o_roi[..., 0] + np.float32(0.587) * o_roi[..., 1] + np.float32(0.114) * o_roi[..., 2]
         y_ref = np.float32(0.299) * blur_l[..., 0] + np.float32(0.587) * blur_l[..., 1] + np.float32(0.114) * blur_l[..., 2]
         shadow_def = np.maximum(y_ref - y_cur, np.float32(0.0))
-        zone_ue = ue_roi if (has_real_faces or float(ue_roi.max()) > 0.1) else ps_roi
-        w_dc = ps_roi * np.maximum(zone_ue, np.float32(0.18) if used_fallback_face else np.float32(0.0)) * dc
+        w_dc = ps_roi * ue_roi * dc
         lift = (shadow_def * np.float32(1.15) + np.float32(0.10) * mt_roi) * w_dc
         o_roi[..., 0] = np.clip(o_roi[..., 0] + lift * np.float32(1.08), 0.0, 1.0)
         o_roi[..., 1] = np.clip(o_roi[..., 1] + lift * np.float32(1.02), 0.0, 1.0)
         o_roi[..., 2] = np.clip(o_roi[..., 2] + lift * np.float32(0.94), 0.0, 1.0)
 
     # Step 5d: LAB L-Channel Local Luminance Compression + Oil-Shine Suppression (Even Tone)
-    if s_even > 1e-5:
-        et = np.float32(s_even)
-        w_et = protected_skin * et
-        if cv2 is not None:
-            u8_e = np.clip(out * np.float32(255.0), 0.0, 255.0).astype(np.uint8)
-            lab = cv2.cvtColor(u8_e, cv2.COLOR_RGB2LAB).astype(np.float32)
-            rad = max(3.0, min_dim * 0.038)
-            local_l = _blur_gray(lab[..., 0], max(1.0, rad / 3.0), downscale=ds_mid)
-            target_l = _blur_gray(lab[..., 0], rad, downscale=ds_low)
-            even_l = local_l + (target_l - local_l) * np.float32(0.45 * s_even)
-            # Soft-luma-gated oil-shine suppression on harsh T-zone/forehead specular hotspots
-            l_norm = lab[..., 0] * np.float32(1.0 / 255.0)
-            shine_excess = np.maximum(lab[..., 0] - target_l - np.float32(14.0), np.float32(0.0))
-            shine_gate = np.clip((l_norm - np.float32(0.62)) * np.float32(3.5), 0.0, 1.0) * (l_norm / (l_norm + np.float32(0.10)))
-            even_l = even_l - shine_excess * shine_gate * np.float32(0.45 * s_even)
-            lab[..., 0] = lab[..., 0] * (np.float32(1.0) - w_et) + even_l * w_et
-            # Gently neutralize yellow excess in LAB b-channel (>128 is warm/yellow)
-            yellow_b = np.maximum(lab[..., 2] - np.float32(134.0), np.float32(0.0))
-            lab[..., 2] = lab[..., 2] - yellow_b * (w_et * np.float32(0.32))
-            out = cv2.cvtColor(np.clip(lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32) * np.float32(1.0 / 255.0)
-        else:
-            r_large = max(5.0, min_dim * 0.04)
-            blur_l = _blur_rgb(out, r_large, downscale=ds_low)
-            out = out + (blur_l - out) * (w_et * np.float32(0.30))[..., None]
-        # Clean subtle ivory lift
-        out[..., 0] = np.clip(out[..., 0] + np.float32(0.035) * w_et * midtone_mask, 0.0, 1.0)
-        out[..., 1] = np.clip(out[..., 1] + np.float32(0.035) * w_et * midtone_mask, 0.0, 1.0)
-        out[..., 2] = np.clip(out[..., 2] + np.float32(0.045) * w_et * midtone_mask, 0.0, 1.0)
+    if s_even > 0.:
+        _even_skin(out, protected_skin, midtone_mask, np.float32(s_even),
+                   max(3., min_dim * .038), ds_mid, ds_low, cv2)
 
     # 6. Skin-Targeted Filmic Porcelain Whitening (whiten)
     if s_whiten > 1e-5:
         wh = np.float32(s_whiten)
         y_now = _rgb_luma(out, cv2)
         lg = np.clip((y_now - np.float32(0.04)) * np.float32(8.5), np.float32(0.0), np.float32(1.0))
-        w_wh = (np.float32(0.88) * protected_skin + np.float32(0.12) * lg * (masks['face_neck'] if has_real_faces else np.float32(1.0))) * lg
+        w_wh = (.88 * protected_skin + .12 * lg * local) * lg
         lift_k = np.float32(0.88 * s_whiten)
         lifted = out + out * (np.float32(1.0) - out) * lift_k
         out = out + (lifted - out) * w_wh[..., None]
@@ -1352,7 +1378,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         out[..., 1] = np.clip(out[..., 1] + np.float32(0.008) * w_rs, 0.0, 1.0)
         out[..., 2] = np.clip(out[..., 2] + np.float32(0.015) * w_rs, 0.0, 1.0)
         y_r = _rgb_luma(out, cv2)[..., None]
-        out = np.clip(y_r + (out - y_r) * (np.float32(1.0) + np.float32(0.18) * w_rs[..., None]), np.float32(0.0), np.float32(1.0))
+        out = np.clip(out + (out - y_r) * (.18 * w_rs[..., None]), np.float32(0.0), np.float32(1.0))
 
     if settings.rouge > 1e-5:
         # Localized pigment on the cheeks, independent of overall skin rosiness.
@@ -1377,7 +1403,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         if float(lip_mask.max()) < 0.08:
             lip_mask = m_roi * lg_roi * np.float32(0.65)
         lip_mask = _blur_gray(lip_mask, max(0.8, min_dim * 0.003), downscale=1)
-        w_lt = lip_mask * lt
+        w_lt = lip_mask * lt * features[fy0:fy1, fx0:fx1]
         o_roi[..., 0] = np.clip(o_roi[..., 0] * (np.float32(1.0) - np.float32(0.05) * w_lt) + np.float32(0.22) * w_lt, 0.0, 1.0)
         o_roi[..., 1] = np.clip(o_roi[..., 1] * (np.float32(1.0) - np.float32(0.26) * w_lt), 0.0, 1.0)
         o_roi[..., 2] = np.clip(o_roi[..., 2] * (np.float32(1.0) - np.float32(0.18) * w_lt) + np.float32(0.03) * w_lt, 0.0, 1.0)
@@ -1392,7 +1418,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         sat_t = np.maximum(np.maximum(r_c, g_c), b_c) - np.minimum(np.minimum(r_c, g_c), b_c)
         bright_p = np.clip((y_t - np.float32(0.32)) * np.float32(3.5), 0.0, 1.0)
         low_sat_p = np.clip((np.float32(0.42) - sat_t) * np.float32(3.5), 0.0, 1.0)
-        teeth_w = im_roi * bright_p * low_sat_p * wt
+        teeth_w = im_roi * bright_p * low_sat_p * wt * features[fy0:fy1, fx0:fx1]
         if settings.teeth_guard:
             from .beauty_brush import enamel
             teeth_w *= (1-settings.teeth_guard) + settings.teeth_guard*enamel(o_roi)
@@ -1407,10 +1433,10 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
     makeup_strength = max(settings.eyebrow, settings.eyeliner, settings.eyeshadow,
                           settings.eyelash, settings.eye_pupil) * ms
     if makeup_strength > 1e-5:
-        eye = masks['eyes']
-        brow = masks['brows']
+        eye = masks['eyes'] * features
+        brow = masks['brows'] * features
         if settings.eyeshadow > 1e-5:
-            shadow = _blur_gray(eye, max(1.0, min_dim * 0.006), downscale=1)
+            shadow = _blur_gray(eye, max(1.0, min_dim * 0.006), downscale=1) * features
             out[..., 0] = np.clip(out[..., 0] * (1.0 - shadow * settings.eyeshadow * ms * 0.08)
                                   + shadow * settings.eyeshadow * ms * 0.06, 0.0, 1.0)
             out[..., 1] = np.clip(out[..., 1] * (1.0 - shadow * settings.eyeshadow * ms * 0.14), 0.0, 1.0)
@@ -1424,7 +1450,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
             lash = np.clip(brow * 0.45 + eye * 0.38, 0.0, 1.0)
             out *= (1.0 - lash[..., None] * settings.eyelash * ms * 0.14)
         if settings.eye_pupil > 1e-5:
-            pupil = masks.get('iris', eye) * settings.eye_pupil * ms
+            pupil = masks.get('iris', masks['eyes']) * features * settings.eye_pupil * ms
             out = np.clip(out + (1.0 - out) * pupil[..., None] * 0.08, 0.0, 1.0)
 
     # 11. Wink 3D Studio Face Fill Light (relight — bounded to expanded face ROI!)
@@ -1437,7 +1463,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         mt_rl = midtone_mask[ry0:ry1, rx0:rx1]
         y_rl = np.float32(0.299) * o_rl[..., 0] + np.float32(0.587) * o_rl[..., 1] + np.float32(0.114) * o_rl[..., 2]
         lg_rl = np.clip((y_rl - np.float32(0.03)) * np.float32(10.0), 0.0, 1.0)
-        face_light = np.clip(m_rl * (np.float32(0.65) + np.float32(0.45) * es_rl), 0.0, 1.0) * lg_rl * rl
+        face_light = np.clip(m_rl * (np.float32(0.65) + np.float32(0.45) * es_rl), 0.0, 1.0) * lg_rl * rl * local[ry0:ry1, rx0:rx1]
         lit_k = np.float32(0.84 * s_relight)
         lit = o_rl + o_rl * (np.float32(1.0) - o_rl) * lit_k
         o_rl[:] = o_rl + (lit - o_rl) * face_light[..., None]
@@ -1448,7 +1474,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
     if s_contour > 1e-5:
         ct = np.float32(s_contour)
         s_delta = (out - np.float32(0.5)) * (np.float32(1.0) - np.abs(np.float32(2.0) * out - np.float32(1.0)))
-        out = np.clip(out + s_delta * (ct * np.float32(0.26)), 0.0, 1.0)
+        out = np.clip(out + s_delta * (ct * np.float32(0.26) * local)[..., None], 0.0, 1.0)
         sculpt = (masks['t_zone'] * np.float32(0.11) - masks['jaw_shade'] * np.float32(0.10)) * eff_skin * ct
         out = np.clip(out + sculpt[..., None], 0.0, 1.0)
 
@@ -1460,12 +1486,12 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
 
         sharp_amt = np.float32(s_clarity * 0.60 + s_hd * 1.15)
         if sharp_amt > 1e-5:
-            out = np.clip(out + high_pass * (sharp_amt * skin_shield)[..., None], 0.0, 1.0)
+            out = np.clip(out + high_pass * (sharp_amt * skin_shield * local)[..., None], 0.0, 1.0)
 
         if s_bright_eyes > 1e-5:
             be = np.float32(s_bright_eyes)
             eye_brow = np.clip(masks['eyes'] * np.float32(1.0) + masks['brows'] * np.float32(0.45), 0.0, 1.0)
-            out = np.clip(out + high_pass * (be * np.float32(1.55) * eye_brow)[..., None], 0.0, 1.0)
+            out = np.clip(out + high_pass * (be * np.float32(1.55) * eye_brow * features)[..., None], 0.0, 1.0)
             # Contrast-preserving dual quadratic tone curve strictly inside detected eyes:
             # deepens dark lashes/pupils (never milky gray) while lifting bright iris & catchlights!
             eye_luma = _rgb_luma(out, cv2)
@@ -1473,17 +1499,17 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
             dark_curve = np.clip(out * (np.float32(0.72) + np.float32(0.28) * out), 0.0, 1.0)
             bright_mix = np.clip((eye_luma - np.float32(0.18)) * np.float32(4.2), 0.0, 1.0)[..., None]
             eye_toned = dark_curve * (np.float32(1.0) - bright_mix) + bright_curve * bright_mix
-            eye_w = (masks['eyes'] * be * np.float32(0.78))[..., None]
+            eye_w = (masks['eyes'] * features * be * np.float32(0.78))[..., None]
             out = np.clip(out + (eye_toned - out) * eye_w, 0.0, 1.0)
 
     # 14. Pearlescent Water-Gloss Skin Radiance (glow)
     if s_glow > 1e-5:
         gl = np.float32(s_glow)
-        glow_w = np.float32(0.75) * eff_skin + np.float32(0.25) * luma_guard * (masks['face_neck'] if has_real_faces else np.float32(1.0))
+        glow_w = np.float32(0.75) * eff_skin + np.float32(0.25) * luma_guard * masks['face_neck']
         glow_src = np.maximum(out - np.float32(0.18), np.float32(0.0)) * glow_w[..., None]
         bloom = _blur_rgb(glow_src, max(4.5, min_dim * (0.022 + 0.028 * s_glow)), downscale=ds_low)
         opacity = np.float32(min(0.60, s_glow * 0.54))
-        out = np.float32(1.0) - (np.float32(1.0) - out) * (np.float32(1.0) - bloom * opacity)
+        out = out + (1. - out) * bloom * opacity * local[..., None]
 
     if brush_source is not None:
         from .beauty_brush import paint
@@ -1496,6 +1522,9 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, *, detail_analysi
         if strokes:
             out = paint(brush_source, out, strokes, active_faces, protected_skin, masks, ms,
                         visible_faces=tuple(detected))
+    if window is not None:
+        canvas[region] = out
+        out = canvas
     if out.dtype == np.float32 and out.flags.writeable:
         np.clip(out, np.float32(0.0), np.float32(1.0), out=out)
         return out

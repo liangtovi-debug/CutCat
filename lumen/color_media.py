@@ -103,21 +103,17 @@ def source_rgb_filters(source, timeout, error_type, source_color=None):
 
 def fitted_picture_filters(width, height, source_color=None):
     """Fit the decoder's display-oriented source to the canvas before padding."""
-    if source_color is not None and source_color.is_rgb and source_color.range == 'limited':
-        # Stay planar for both resizes. swscale's RGB48 resize may perturb
-        # constant 16-bit patches by dozens of code values on Windows.
-        w, h = int(width), int(height)
-        if w < 1 or h < 1:
-            raise ValueError('Invalid picture dimensions')
-        return [
-            'format=gbrp16le', "zscale=w='max(1,trunc(iw*sar))':h=ih", 'setsar=1',
-            f"zscale=w='max(1,min({w},round({h}*iw/ih)))':h='max(1,min({h},round({w}*ih/iw)))'",
-            'format=gbrp16le', 'format=rgb48le',
-        ]
-    return ['scale=w=iw*sar:h=ih:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-            'format=rgb48le', 'setsar=1',
-            f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-            'format=rgb48le']
+    # source_rgb_filters has already applied matrix and range conversion.
+    # swscale can internally go through YUV when resizing packed RGB48,
+    # changing even solid colours. Stay planar for both RGB16 resizes.
+    w, h = int(width), int(height)
+    if w < 1 or h < 1:
+        raise ValueError('Invalid picture dimensions')
+    return [
+        'format=gbrp16le', "zscale=w='max(1,trunc(iw*sar))':h=ih", 'setsar=1',
+        f"zscale=w='max(1,min({w},round({h}*iw/ih)))':h='max(1,min({h},round({w}*ih/iw)))'",
+        'format=gbrp16le', 'format=rgb48le',
+    ]
 
 
 def decoder_identity(cancel, error_type, cancelled_type):

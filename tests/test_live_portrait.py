@@ -133,7 +133,12 @@ def test_beauty_then_cutout_is_straight_and_tracker_resets_on_seek(monkeypatch):
     stage.close()
 
 
-def test_real_beauty_preserves_alpha_and_proxy_detail():
+def test_real_beauty_preserves_alpha_and_proxy_detail(monkeypatch):
+    # Keep the original RGBA ramp and alpha assertions. Its warm area needs
+    # an explicit face now that skin colour alone cannot trigger a portrait.
+    face = beauty.DetectedFace(0, 51, 4, 116, 124, (85, 45), (133, 45),
+                               (109, 68), (93, 96), (125, 96), .99)
+    monkeypatch.setattr(beauty, 'detect_faces_rgb_u8', lambda *a, **kw: (face,))
     p, clip = scene(320, 180)
     clip.effects.clear()
     clip.beauty = beauty.BeautySettings(enabled=True, glow=.8, whiten=.5)

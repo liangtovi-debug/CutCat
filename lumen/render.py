@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import platform
 from pathlib import Path
 from . import media_process as subprocess
 import sys
@@ -1303,7 +1304,12 @@ class RenderEngine:
                     else:
                         video_codec = ['-c:v', 'libx264', '-preset', 'ultrafast' if preview else 'medium',
                                        *(target or ('-crf', '20' if preview else '18')), '-pix_fmt', 'yuv420p']
-                        if sys.platform == 'win32' and not preview:
+                        if (not preview and target is None and sys.platform == 'darwin'
+                                and platform.machine().lower() in ('arm64', 'aarch64')):
+                            # One finer chroma QP step limits colour bleed in composited
+                            # edges without changing CRF, 4:2:0 sampling or preset.
+                            video_codec.extend(['-chromaoffset', '-1'])
+                        elif sys.platform == 'win32' and not preview:
                             # Keep x264's reproducible path: its accelerated defaults
                             # can encode identical composite pixels differently.
                             video_codec.extend(['-x264-params', 'cpu-independent=1'])

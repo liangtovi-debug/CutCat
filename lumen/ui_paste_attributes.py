@@ -7,8 +7,8 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QVBoxLayout,
 )
 
-from .i18n import tr
-from .paste_attributes import ClipAttributeSnapshot, build_attribute_updates
+from .i18n import tr, tr_error
+from .paste_attributes import ClipAttributeSnapshot, build_attribute_updates, count_attribute_targets
 
 
 class PasteAttributesDialog(QDialog):
@@ -47,6 +47,8 @@ class PasteAttributesDialog(QDialog):
         tr_desc = f'Scale {tr_t.scale * 100:.0f}%' + (' · PiP' if snapshot.composite.transparent_outside_transform else '')
 
         self.chk_grade = QCheckBox(tr('Color grade & LUT'))
+        self.chk_grade.setToolTip(tr(
+            'Keep each clip’s input encoding. Without a source LUT, keep the target input LUT and its bypass state.'))
         self.chk_effects = QCheckBox(tr('Clip effects ({count} item(s))', count=fx_count))
         self.chk_transform = QCheckBox(tr('Transform & PiP composite ({detail})', detail=tr_desc))
         self.chk_motion = QCheckBox(tr('Bezier motion keyframes ({count} keys · auto-fit duration)', count=key_count))
@@ -98,11 +100,8 @@ class PasteAttributesDialog(QDialog):
             ids.add(single.id)
         return [c for c in project.clips if c.id in ids]
 
-    def _build_updates(self) -> dict[str, dict]:
-        return build_attribute_updates(
-            self.window.project,
-            self._target_clips(),
-            self.snapshot,
+    def _choices(self):
+        return dict(
             include_grade=self.chk_grade.isChecked(),
             include_effects=self.chk_effects.isChecked(),
             include_transform=self.chk_transform.isChecked(),
@@ -111,18 +110,29 @@ class PasteAttributesDialog(QDialog):
         )
 
     def _refresh_summary(self):
-        updates = self._build_updates()
-        self.apply_btn.setEnabled(bool(updates))
-        if updates:
+        try:
+            count = count_attribute_targets(
+                self.window.project, self._target_clips(), self.snapshot, **self._choices())
+        except ValueError as exc:
+            self.apply_btn.setEnabled(False)
+            self.summary_label.setText(tr_error(exc))
+            return
+        self.apply_btn.setEnabled(bool(count))
+        if count:
             self.summary_label.setText(tr(
                 'Ready to paste selected attributes to {count} clip(s) in a single Undo step.',
-                count=len(updates),
+                count=count,
             ))
         else:
-            self.summary_label.setText(tr('Select at least one attribute and compatible target clip.'))
+            self.summary_label.setText(tr('Select an attribute and a compatible clip that would change.'))
 
     def _apply(self):
-        updates = self._build_updates()
+        try:
+            updates = build_attribute_updates(
+                self.window.project, self._target_clips(), self.snapshot, **self._choices())
+        except ValueError as exc:
+            self.summary_label.setText(tr_error(exc))
+            return
         if not updates:
             return
         if len(updates) == 1:

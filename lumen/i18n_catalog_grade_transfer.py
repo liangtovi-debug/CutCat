@@ -21,6 +21,13 @@ ZH_CN = {
 }
 
 ERROR_ZH_CN = {
+    'The selected clip is no longer available.': '所选片段已不存在。',
+    'The source LUT could not be verified. Deselect Color grade & LUT or copy again.':
+        '复制时无法校验源 LUT。请取消勾选“调色参数与 LUT”或重新复制。',
+    'Cannot transfer an input LUT between incompatible sources. Deselect Color grade & LUT.':
+        '素材的输入解释不兼容，无法粘贴输入 LUT。请取消勾选“调色参数与 LUT”。',
+    'The target already uses an input LUT. Deselect Color grade & LUT.':
+        '目标已使用输入 LUT，无法同时使用另一份 LUT。请取消勾选“调色参数与 LUT”。',
     'Copied grade data is invalid. Copy the grade again.': '复制的调色数据无效，请重新复制调色。',
     'Select a picture clip on a video track to copy or paste a grade.': '请选择视频轨道上的画面片段，再复制或粘贴调色。',
     'Grade LUT must be a local regular .cube file.': '调色 LUT 必须是本地普通 .cube 文件。',

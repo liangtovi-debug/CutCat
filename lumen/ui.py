@@ -3039,7 +3039,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             edit_sub.addAction(tr('Duplicate clip (ripple)'), self.duplicate_selected_clip)
             edit_sub.addSeparator()
             edit_sub.addAction(tr('Copy clip attributes'), self.copy_selected_clip_attributes)
-        if getattr(self, '_attr_snapshot', None) or getattr(self, '_attr_clipboard', None):
+        if getattr(self, '_attr_snapshot', None):
             edit_sub.addAction(tr('Paste attributes…'), self.open_paste_attributes_dialog)
 
         # 3. Motion & Creative submenu
@@ -3478,13 +3478,15 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if not c:
             return
         from .paste_attributes import capture_clip_attributes
-        self._attr_snapshot = capture_clip_attributes(self.project, c)
-        self._attr_clipboard = {
-            'grade': copy.deepcopy(c.grade),
-            'motion_keyframes': copy.deepcopy(c.motion_keyframes),
-            'transform': copy.deepcopy(c.transform),
-        }
-        self.statusBar().showMessage(tr('Copied clip attributes (color, effects, transform, motion, audio).'), 5000)
+        try:
+            self._attr_snapshot = capture_clip_attributes(self.project, c)
+        except ValueError as exc:
+            QMessageBox.warning(self, tr('Cannot copy clip attributes'), tr_error(exc))
+            return
+        if self._attr_snapshot.source_is_video and self._attr_snapshot.copied_grade is None:
+            self.statusBar().showMessage(tr('Copied other attributes only. The source LUT could not be verified.'), 8000)
+        else:
+            self.statusBar().showMessage(tr('Copied clip attributes (color, effects, transform, motion, audio).'), 5000)
         self._refresh_clip_quick_tools()
 
     def open_paste_attributes_dialog(self):
@@ -3498,37 +3500,24 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
     def paste_clip_attributes(self):
         snap = getattr(self, '_attr_snapshot', None)
-        if snap is not None and self.selected_clip_ids:
-            from .paste_attributes import build_attribute_updates
-            targets = [c for c in self.project.clips if c.id in self.selected_clip_ids]
-            updates = build_attribute_updates(
-                self.project, targets, snap,
-                include_grade=True, include_effects=True,
-                include_transform=True, include_motion=True,
-                include_audio=not snap.source_is_video,
-            )
-            if not updates:
-                return
-            if len(updates) == 1:
-                cid, props = next(iter(updates.items()))
-                self.edit(lambda: self.editor.update_clip(cid, **props))
-            else:
-                self.edit(lambda: self.editor.update_clips_batch(updates))
-            self.statusBar().showMessage(tr('Pasted selected attributes to {count} clip(s).', count=len(updates)), 5000)
+        if snap is None or not self.selected_clip_ids:
             return
-        attrs = getattr(self, '_attr_clipboard', None)
-        if not attrs or not self.selected_clip_ids:
+        from .paste_attributes import build_attribute_updates
+        targets = [c for c in self.project.clips if c.id in self.selected_clip_ids]
+        try:
+            updates = build_attribute_updates(self.project, targets, snap, include_audio=not snap.source_is_video)
+        except ValueError as exc:
+            QMessageBox.warning(self, tr('Cannot make this edit'), tr_error(exc))
             return
-        targets = [c for c in self.project.clips if c.id in self.selected_clip_ids and self.project.is_video_track(c.track)]
-        if not targets:
+        if not updates:
             return
-        updates = {c.id: copy.deepcopy(attrs) for c in targets}
         if len(updates) == 1:
             cid, props = next(iter(updates.items()))
-            self.edit(lambda: self.editor.update_clip(cid, **props))
+            result = self.edit(lambda: self.editor.update_clip(cid, **props))
         else:
-            self.edit(lambda: self.editor.update_clips_batch(updates))
-        self.statusBar().showMessage(tr('Pasted attributes to {count} clips.', count=len(updates)), 5000)
+            result = self.edit(lambda: self.editor.update_clips_batch(updates))
+        if result is not None:
+            self.statusBar().showMessage(tr('Pasted selected attributes to {count} clip(s).', count=len(updates)), 5000)
 
     def detect_scene_cuts_selected_clip(self):
         clip = self.selected_clip()
@@ -6457,7 +6446,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         is_video = bool(c is not None and media is not None and media.has_video and self.project.is_video_track(c.track))
         locked = bool(c is not None and self.project.is_track_edit_locked(c.track))
         has_clip = bool(c is not None and not roll_only)
-        has_snap = bool(getattr(self, '_attr_snapshot', None) or getattr(self, '_attr_clipboard', None))
+        has_snap = bool(getattr(self, '_attr_snapshot', None))
         states = {
             'gizmo': has_clip and is_video,
             'speed_ramp': has_clip and not locked and self.selected_clip() is not None,

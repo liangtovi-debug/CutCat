@@ -276,12 +276,33 @@ def test_all_file_commands_dispatch_and_old_aliases_are_inert(make_window, app, 
     calls.clear()
     window.seek_frame(100)
     before = snapshot(window)
-    for key, modifiers in [(Qt.Key.Key_E, CTRL), (Qt.Key.Key_B, CTRL),
-                           (Qt.Key.Key_C, NONE), (Qt.Key.Key_V, NONE),
-                           (Qt.Key.Key_J, NONE), (Qt.Key.Key_K, NONE),
-                           (Qt.Key.Key_L, NONE), (Qt.Key.Key_I, NONE),
-                           (Qt.Key.Key_O, NONE)]:
-        press(app, window.timeline, key, modifiers)
+    for key in (Qt.Key.Key_E, Qt.Key.Key_B):
+        press(app, window.timeline, key, CTRL)
+        assert calls == []
+        assert snapshot(window) == before
+
+    # These keys have real Studio commands. Verify every binding without
+    # allowing timer scheduling between key events to decide the playhead.
+    from PySide6.QtCore import QSignalBlocker
+    press(app, window.timeline, Qt.Key.Key_C)
+    assert window.timeline.tool_mode == 'razor'
+    press(app, window.timeline, Qt.Key.Key_V)
+    assert window.timeline.tool_mode == 'select'
+    window._ensure_shuttle_timer()
+    with QSignalBlocker(window._shuttle_timer):
+        for key, speed in ((Qt.Key.Key_J, -1), (Qt.Key.Key_L, 1)):
+            frame = window.timeline.playhead
+            press(app, window.timeline, key)
+            assert window._shuttle_timer.isActive() and window._shuttle_speed == speed
+            window._on_shuttle_tick()
+            assert window.timeline.playhead == frame + speed
+            press(app, window.timeline, Qt.Key.Key_K)
+            assert not window._shuttle_timer.isActive() and window._shuttle_speed == 0
+    assert window.timeline.playhead == 100
+    press(app, window.timeline, Qt.Key.Key_I)
+    assert window.timeline.preview_selection == (100, None)
+    press(app, window.timeline, Qt.Key.Key_O)
+    assert window.timeline.preview_selection == (100, 101)
     assert calls == []
     assert snapshot(window) == before
 

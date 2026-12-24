@@ -36,6 +36,8 @@ class ProjectArchiveDialog(QDialog):
             'Referenced media: {used} · Unused media in bin: {unused}',
             used=used_count, unused=unused_count,
         ))
+        info.setText(info.text() + '\n\n' + tr(
+            'Check redistribution rights for local fonts. System fonts must be available on the destination computer.'))
         info.setWordWrap(True)
         info.setProperty('secondaryText', True)
         layout.addWidget(info)
@@ -90,11 +92,11 @@ class ProjectArchiveDialog(QDialog):
                 'Project archived successfully:\n{path}\n\nBundled files: {count} ({mb:.2f} MB)',
                 path=res.output_path, count=res.copied_files, mb=mb,
             )
-            if res.missing_sources:
-                msg += '\n' + tr('Missing source files skipped: {n}', n=len(res.missing_sources))
+            if as_zip:
+                msg += '\n\n' + tr('Extract the ZIP before opening the .lumen file in its top folder.')
             QMessageBox.information(win, tr('Project Archive Complete'), msg)
 
-        win.start_job(tr('Collecting & archiving project files…'), operation, success, 'preview')
+        win.start_job(tr('Collecting & archiving project files…'), operation, success, 'archive')
 
 
 def open_project_archive_dialog(window):

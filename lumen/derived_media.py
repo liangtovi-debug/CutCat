@@ -1,4 +1,5 @@
 """Carry editor-generated assets across saves without treating imported media as project-owned."""
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -87,7 +88,15 @@ def archive_generated(source, directory, digest=None, *, cancel=None):
             if os.name == 'nt':
                 os.rename(staged, target)
             else:
-                os.link(staged, target)
+                try:
+                    os.link(staged, target)
+                except OSError as exc:
+                    if sys.platform != 'darwin' or exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                        raise
+                    # macOS external volumes may lack links and RENAME_EXCL.
+                    # Only a new name may be created, with verified readback.
+                    from .archive_publish import publish_archive
+                    publish_archive(staged, target, as_zip=True, check=lambda: _check_cancel(cancel))
         except FileExistsError:
             if not _regular_target(target) or _digest(target) != digest:
                 raise ValueError('Generated media content collision') from None

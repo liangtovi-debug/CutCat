@@ -1214,6 +1214,8 @@ ZH_CN = {
     'ZIP archive (*.zip)': 'ZIP 压缩包 (*.zip)',
     'Choose Empty Folder for Project Archive': '选择空文件夹用于工程归档',
     'Collecting & archiving project files…': '正在整理并打包工程与素材…',
+    'Check redistribution rights for local fonts. System fonts must be available on the destination computer.': '请确认本地字体允许随工程分发。目标电脑需要安装工程使用的系统字体。',
+    'Extract the ZIP before opening the .lumen file in its top folder.': '请先解压 ZIP，再打开解压目录顶层的 .lumen 工程文件。',
     'Project Archive Complete': '工程打包归档完成',
     'Project archived successfully:\n{path}\n\nBundled files: {count} ({mb:.2f} MB)': '工程归档已完成：\n{path}\n\n共打包文件：{count} 个（{mb:.2f} MB）',
     'Missing source files skipped: {n}': '已跳过缺失的源文件：{n} 个',

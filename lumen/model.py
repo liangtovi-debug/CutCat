@@ -1784,33 +1784,33 @@ class Project:
         data = self.to_dict()
         # Save-as must never destroy an input, including a symlink or hardlink
         # alias. Compare missing inputs too: restoring one must remain possible.
-        protected = [m.path for m in self.media if not getattr(m, "compound_id", "")]
-        protected.extend(c.grade.lut_path for c in self.clips if c.grade.lut_path)
-        protected.extend(overlay.asset_path for overlay in self.overlays)
-        for overlay in self.overlays:
-            if Path(overlay.asset_path).suffix.lower() != ".json":
+        protected = []
+        for owner, key in _serialized_paths(data):
+            source = owner[key]
+            protected.append(source)
+            if key == "font_directory":
+                font_root = Path(source).expanduser().resolve()
+                if destination == font_root or font_root in destination.parents:
+                    raise ValueError("A project cannot overwrite a file in its caption font directory")
+            if key != "asset_path" or Path(source).suffix.lower() != ".json":
                 continue
             # This dependency reader is bounded and does not decode PNG data.
             # Keep it lazy so ordinary model edits have no asset/backend cost.
             from .sticker_assets import StickerAssetError, sticker_input_paths
             try:
-                protected.extend(sticker_input_paths(overlay.asset_path))
+                protected.extend(sticker_input_paths(source))
             except StickerAssetError:
                 # Broken or temporarily missing packs must remain saveable,
                 # without risking destruction of a recoverable frame. Their
                 # contained inputs cannot be enumerated reliably, so preserve
                 # the whole pack directory until it can be read again.
-                pack_root = Path(overlay.asset_path).expanduser().resolve().parent
+                pack_root = Path(source).expanduser().resolve().parent
                 # A hardlink outside that directory may still alias a frame
                 # whose name we could not discover. Do not replace such an
                 # alias while the pack is unreadable either.
                 hardlink = destination.exists() and destination.stat().st_nlink > 1
                 if destination == pack_root or pack_root in destination.parents or hardlink:
                     raise ValueError("A project cannot overwrite a possible input of an unreadable overlay frame pack")
-        if self.caption_style.font_directory:
-            font_root = Path(self.caption_style.font_directory).expanduser().resolve()
-            if destination == font_root or font_root in destination.parents:
-                raise ValueError("A project cannot overwrite a file in its caption font directory")
         for source in protected:
             source_path = Path(source).expanduser().resolve()
             aliases = source_path == destination
@@ -1820,17 +1820,18 @@ class Project:
                 raise ValueError("A project cannot overwrite an input media, LUT, or overlay asset file")
         # Do not copy managed audio to a volume that cannot publish a new
         # project atomically. A single-file copy needs no separate preflight.
-        derived = {m["id"]: self.derived_media_digest(m["path"]) for m in data["media"]}
-        if not overwrite and any(m.get("sound_provenance") or derived[m["id"]] for m in data["media"]):
+        # IDs are timeline-local. A child may have relinked the same ID
+        # to different bytes. Use paths for identities across nested projects.
+        inputs = [item for item, key in _serialized_paths(data) if key == "path"]
+        derived = {path: self.derived_media_digest(path) for path in dict.fromkeys(m["path"] for m in inputs)}
+        if not overwrite and any(m.get("sound_provenance") or derived[m["path"]] for m in inputs):
             _preflight_project_copy(destination.parent)
         # Sound-library files travel with a saved project. No source is changed,
         # and unrelated imported video/audio retain the existing relink behavior.
         previous_project = source_project or getattr(self, "_last_saved_path", None)
         pending_sounds = []
         pending_derived = []
-        for media in data["media"]:
-            if media.get("compound_id") or str(media.get("path", "")).startswith("compound://"):
-                continue
+        for media in inputs:
             provenance = media.get("sound_provenance")
             if provenance:
                 target = destination.parent / (destination.stem + ".assets") / "sounds" / (provenance["output_sha256"] + ".wav")
@@ -1838,7 +1839,7 @@ class Project:
                 if source.is_file():
                     pending_sounds.append((source, target, provenance))
                     media["path"] = str(target)
-            elif digest := derived[media["id"]]:
+            elif digest := derived[media["path"]]:
                 source = Path(media["path"])
                 folder = destination.parent / (destination.stem + ".assets") / "derived"
                 filename = "cutcat-derived-" + digest + source.suffix.lower()
@@ -1847,24 +1848,8 @@ class Project:
                     pending_derived.append((source, folder, digest))
                     media["path"] = str(folder / filename)
             # Missing sources remain saveable for subsequent explicit relinking.
-            media["path"] = _relative_path(media["path"], destination.parent)
-        for clip in data["clips"]:
-            if clip["grade"]["lut_path"]:
-                clip["grade"]["lut_path"] = _relative_path(clip["grade"]["lut_path"], destination.parent)
-        for overlay in data["overlays"]:
-            overlay["asset_path"] = _relative_path(overlay["asset_path"], destination.parent)
-        if data["caption_style"]["font_directory"]:
-            data["caption_style"]["font_directory"] = _relative_path(data["caption_style"]["font_directory"], destination.parent)
-        def _relativize_compounds(compounds_list):
-            for spec_dict in compounds_list or ():
-                sub = spec_dict.get("sub_project")
-                if not isinstance(sub, dict):
-                    continue
-                for sm in sub.get("media") or ():
-                    if isinstance(sm, dict) and not sm.get("compound_id") and not str(sm.get("path", "")).startswith("compound://"):
-                        sm["path"] = _relative_path(sm["path"], destination.parent)
-                _relativize_compounds(sub.get("compounds"))
-        _relativize_compounds(data.get("compounds"))
+        for owner, key in _serialized_paths(data):
+            owner[key] = _relative_path(owner[key], destination.parent)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent, delete=False) as stream:
@@ -1883,12 +1868,12 @@ class Project:
                     verify_sound_file(source, provenance["output_sha256"],
                                       provenance["sample_rate"], provenance["sample_count"])
                     copy_sound_asset(source, provenance["output_sha256"], target)
-            for source, folder, digest in pending_derived:
+            for source, folder, digest in dict.fromkeys(pending_derived):
                 archive_generated(source, folder, digest)
             if overwrite:
                 os.replace(temporary, destination)
                 self._last_saved_path = destination
-                self._saved_derived_digests = {m.path: derived[m.id] for m in self.media if derived[m.id]}
+                self._saved_derived_digests = {raw: digest for raw, digest in derived.items() if digest}
             else:
                 _publish_project_copy(temporary, destination)
         finally:
@@ -1913,18 +1898,11 @@ class Project:
         for media in project.media:
             if not media.compound_id and not str(media.path).startswith("compound://"):
                 media.path = str((path.parent / media.path).resolve())
-        def _resolve_compounds(compounds_list):
-            for spec in compounds_list or ():
-                sub = spec.sub_project
-                if not isinstance(sub, dict):
-                    continue
-                for sm in sub.get("media") or ():
-                    if isinstance(sm, dict) and not sm.get("compound_id") and not str(sm.get("path", "")).startswith("compound://"):
-                        sm["path"] = str((path.parent / sm["path"]).resolve())
-                _resolve_compounds(sub.get("compounds"))
-        _resolve_compounds(project.compounds)
-        for clip in project.clips:
-            if clip.grade.lut_path:
+        for spec in project.compounds:
+            for owner, key in _serialized_paths(spec.sub_project):
+                owner[key] = str((path.parent / owner[key]).resolve())
+        for clip in (*project.clips, *project.effect_clips):
+            if clip.grade and clip.grade.lut_path:
                 clip.grade.lut_path = str((path.parent / clip.grade.lut_path).resolve())
         for overlay in project.overlays:
             overlay.asset_path = str((path.parent / overlay.asset_path).resolve())
@@ -1960,6 +1938,29 @@ def _preflight_project_copy(directory):
         before = Path(check) / "staged"
         before.touch()
         _publish_project_copy(before, Path(check) / "published")
+
+
+def _project_trees(data):
+    """Serialized compound timelines share the directory of the outer .lumen."""
+    yield data
+    for spec in data.get("compounds", ()):
+        yield from _project_trees(spec["sub_project"])
+
+
+def _serialized_paths(data):
+    for tree in _project_trees(data):
+        for media in tree.get("media", ()):
+            if not media.get("compound_id") and not str(media.get("path", "")).startswith("compound://"):
+                yield media, "path"
+        for clip in (*tree.get("clips", ()), *tree.get("effect_clips", ())):
+            grade = clip.get("grade")
+            if grade and grade.get("lut_path"):
+                yield grade, "lut_path"
+        for overlay in tree.get("overlays", ()):
+            yield overlay, "asset_path"
+        style = tree.get("caption_style")
+        if style and style.get("font_directory"):
+            yield style, "font_directory"
 
 
 def _relative_path(path: str, base: Path) -> str:

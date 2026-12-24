@@ -20,7 +20,7 @@ import threading
 from typing import Iterator
 from uuid import UUID, uuid4
 
-from .model import MAX_PROJECT_BYTES, Project
+from .model import MAX_PROJECT_BYTES, Project, _project_trees, _serialized_paths
 from .derived_media import archive_generated, generated_directory, managed_source
 
 FORMAT = "cutcat-project-recovery"
@@ -96,16 +96,8 @@ def _absolute_reference(value: str, base: Path) -> str:
 def _project_data(project: Project, original_path: str | None) -> dict:
     data = project.to_dict()
     base = Path(original_path).parent if original_path else Path.cwd()
-    for media in data["media"]:
-        media["path"] = _absolute_reference(media["path"], base)
-    for clip in data["clips"]:
-        if clip["grade"]["lut_path"]:
-            clip["grade"]["lut_path"] = _absolute_reference(clip["grade"]["lut_path"], base)
-    for overlay in data["overlays"]:
-        overlay["asset_path"] = _absolute_reference(overlay["asset_path"], base)
-    if data["caption_style"]["font_directory"]:
-        data["caption_style"]["font_directory"] = _absolute_reference(
-            data["caption_style"]["font_directory"], base)
+    for owner, key in _serialized_paths(data):
+        owner[key] = _absolute_reference(owner[key], base)
     # Re-validate normalized paths using the project's own schema.
     Project.from_dict(data)
     return data
@@ -362,12 +354,13 @@ class RecoveryStore:
                     or not (Path(original).is_absolute() or PureWindowsPath(original).is_absolute())):
                 raise RecoveryError("Invalid original project path")
             project = Project.from_dict(data["project"])
-            self._protect_inputs(project.to_dict(), original)
-            references = [item.path for item in project.media]
-            references += [item.grade.lut_path for item in project.clips if item.grade.lut_path]
-            references += [item.asset_path for item in project.overlays]
-            if project.caption_style.font_directory:
-                references.append(project.caption_style.font_directory)
+            normalized = project.to_dict()
+            self._protect_inputs(normalized, original)
+            references = [owner[key] for owner, key in _serialized_paths(normalized)]
+            for tree in _project_trees(normalized):
+                for media in tree.get("media", ()):
+                    if not media.get("compound_id") and media["path"].startswith("compound://"):
+                        raise RecoveryError("Invalid compound media reference.")
             if any(not (Path(value).is_absolute() or PureWindowsPath(value).is_absolute()) for value in references):
                 raise RecoveryError("Recovery contains a relative input reference")
             return RecoveryEntry(match[1], data["generation"], created, project.name, original,
@@ -474,22 +467,19 @@ class RecoveryStore:
                 self._unlink(name)
 
     def _protect_inputs(self, data: dict, original: str | None) -> None:
-        references = [item["path"] for item in data["media"]]
-        references += [item["grade"]["lut_path"] for item in data["clips"] if item["grade"]["lut_path"]]
-        references += [item["asset_path"] for item in data["overlays"]]
+        references = [owner[key] for owner, key in _serialized_paths(data)]
         if original:
             references.append(original)
-        font = data["caption_style"]["font_directory"]
-        if font:
-            references.append(font)
         for value in references:
             if os.name != "nt" and PureWindowsPath(value).is_absolute():
                 continue
             path = Path(value).resolve()
             if path == self.root or self.root in path.parents:
                 raise RecoveryError("Project inputs and original files must be outside the recovery directory")
-        if font:
-            font_path = Path(font).resolve()
+        for owner, key in _serialized_paths(data):
+            if key != "font_directory":
+                continue
+            font_path = Path(owner[key]).resolve()
             if font_path == self.root or font_path in self.root.parents:
                 raise RecoveryError("Recovery directory must not be inside the caption font directory")
 
@@ -503,7 +493,9 @@ class RecoveryStore:
             self._protect_inputs(data, original)
             previous = original or getattr(project, "_last_saved_path", None)
             moves = []
-            for item in data["media"]:
+            for item, key in _serialized_paths(data):
+                if key != "path":
+                    continue
                 path = Path(item["path"])
                 if item.get("sound_provenance") and not path.is_file():
                     filename = item["sound_provenance"]["output_sha256"] + ".wav"

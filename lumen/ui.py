@@ -7252,7 +7252,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def start_job(self, label, operation, success, kind, *, before_start=None, is_current=None):
         self._job_generation += 1
         job = Job(operation, self)
-        if kind in ('export', 'export_still', 'export_audio'):
+        if kind in ('export', 'export_still', 'export_audio', 'archive'):
             job.cancel = ExportCancellation()
         self.jobs.add(job)
         setattr(self, kind + '_job', job)

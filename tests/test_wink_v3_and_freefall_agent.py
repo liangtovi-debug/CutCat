@@ -155,9 +155,16 @@ def test_freefall_vision_agent_and_provider_presets(app, tmp_path):
         transcribe_voice_command(tiny)
 
 
-def test_ui_wink_v3_hold_compare_face_boxes_and_agent_controls(app, tmp_path):
+def test_ui_wink_v3_hold_compare_face_boxes_and_agent_controls(app, tmp_path, monkeypatch):
     clear_realtime_caches()
-    # Create short portrait MP4
+    # This MP4 is a flat colour plate, not a detectable face. Supply the
+    # authored close-up geometry for the compare-button test only; a real
+    # detector miss must not turn a warm wall into a person's face.
+    face = DetectedFace(0, 79, 1, 162, 178, (127, 63), (193, 63),
+                        (160, 96), (136, 132), (184, 132), .99)
+    monkeypatch.setattr('lumen.beauty.detect_faces_rgb_u8',
+                        lambda rgb, **kw: (face.scaled(rgb.shape[1]/320, rgb.shape[0]/180),))
+
     mp4 = tmp_path / 'p.mp4'
     cmd = [
         ffmpeg_binary(), '-hide_banner', '-v', 'error', '-y',

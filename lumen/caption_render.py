@@ -348,6 +348,18 @@ def _guarded_cmap(data, check):
                         reserve(span)
 
 
+def _appledouble_font_metadata(path, size, check):
+    """Ignore only companion metadata, including on exFAT volumes."""
+    from .file_identity import is_plain_file
+    if not path.name.startswith('._') or not 26 <= size <= 1024 * 1024:
+        return False
+    twin = path.with_name(path.name[2:])
+    if not twin.exists() or not is_plain_file(twin.lstat()) or not is_plain_file(path.lstat()):
+        return False
+    data = _read_font_bytes(path, check or (lambda: None), maximum=1024 * 1024)
+    return data.startswith(b'\x00\x05\x16\x07\x00\x02\x00\x00')
+
+
 def font_identity(style, *, check=None, run_process=None):
     """Return a selected absolute local font path, face index, and stat identity."""
     roots = _roots(style.font_directory)
@@ -384,6 +396,8 @@ def font_identity(style, *, check=None, run_process=None):
             identity = (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
             if check is not None:
                 _guarded_font_size(path, stat.st_size, check)
+            if _appledouble_font_metadata(path, stat.st_size, check):
+                continue
             faces = _faces(*identity) if check is None else _read_faces(*identity, check=check)
             if check is not None: check()
             for index, names, regular in faces:

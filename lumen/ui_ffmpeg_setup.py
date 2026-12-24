@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ffmpeg_setup import (
-    inspect_ffmpeg_environment, install_ffmpeg_via_winget,
+    _MACOS, inspect_ffmpeg_environment, install_ffmpeg_via_winget,
     save_custom_ffmpeg_paths, winget_available,
 )
 from .i18n import tr, tr_error
@@ -53,6 +53,7 @@ class FFmpegSetupDialog(QDialog):
         self.save_btn = QPushButton(tr('Save custom paths'))
         self.winget_btn = QPushButton(tr('Install FFmpeg via Winget…'))
         self.winget_btn.setEnabled(winget_available())
+        self.winget_btn.setHidden(_MACOS)
         self.recheck_btn = QPushButton(tr('Re-check'))
         self.close_btn = QPushButton(tr('Close'))
         for b in (self.save_btn, self.winget_btn, self.recheck_btn, self.close_btn):
@@ -75,18 +76,23 @@ class FFmpegSetupDialog(QDialog):
             caps = [
                 f'H.264: {"✓" if st.has_x264 else "—"}',
                 f'HEVC: {"✓" if st.has_x265 else "—"}',
-                f'ProRes 10-bit: ✓',
+                f'ProRes 10-bit: {"✓" if st.has_prores else "—"}',
                 f'Rubberband: {"✓" if st.has_rubberband else "—"}',
                 f'VidStab: {"✓" if st.has_vidstab else "—"}',
             ]
             self.details.setText('  ·  '.join(caps))
         else:
-            self.banner.setText(tr('⚠ FFmpeg / ffprobe not detected on PATH'))
+            self.banner.setText(tr('FFmpeg or ffprobe is unavailable') if _MACOS else
+                                tr('⚠ FFmpeg / ffprobe not detected on PATH'))
             self.banner.setStyleSheet('background: #2C1D12; color: #FBBF24; border: 1px solid #6B451B; padding: 8px 10px; border-radius: 7px; font-weight: 600;')
+            if _MACOS:
+                self.details.setText(tr('Choose the ffmpeg and ffprobe executables below, or install ffmpeg@7 with Homebrew and click Re-check.'))
+                return
             self.details.setText(tr('Locate existing ffmpeg.exe & ffprobe.exe below, or click "Install FFmpeg via Winget…" to install automatically on Windows.'))
 
     def _browse(self, edit: QLineEdit, name: str):
-        path, _ = QFileDialog.getOpenFileName(self, tr('Locate {name}', name=name), edit.text(), 'Executable (*.exe);;All files (*)')
+        file_filter = tr('All files (*)') if _MACOS else 'Executable (*.exe);;All files (*)'
+        path, _ = QFileDialog.getOpenFileName(self, tr('Locate {name}', name=name), edit.text(), file_filter)
         if path:
             edit.setText(path)
             sibling = Path(path).with_name(('ffprobe' if name == 'ffmpeg' else 'ffmpeg') + Path(path).suffix)

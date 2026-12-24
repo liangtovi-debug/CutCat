@@ -1,7 +1,7 @@
 """Presentation names follow the active UI locale; application IDs stay stable."""
 from .i18n import get_locale
 UI_LANGUAGE = 'zh-CN'
-APP_VERSION = '0.9.0-beta.5'
+APP_VERSION = '0.9.0-beta.8'
 
 
 def display_name(ui_language: str | None = None) -> str:

@@ -198,6 +198,10 @@ def test_native_build_selects_platform_icon_without_renaming_app(tmp_path, monke
     command, kwargs = calls[0]
     assert command[command.index('--icon') + 1] == str(icon)
     assert command[command.index('--name') + 1] == 'LumenEdit-Draft'
+    if platform == 'darwin':
+        assert command[command.index('--target-arch') + 1] == 'arm64'
+    else:
+        assert '--target-arch' not in command
     assert any(str(tmp_path / 'build' / 'launcher' / 'assets-') in arg and arg.endswith(separator + 'lumen/assets') for arg in command)
     assert ('--windowed' in command) is not console
     assert '--osx-bundle-identifier' not in command

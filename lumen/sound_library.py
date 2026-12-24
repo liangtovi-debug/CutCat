@@ -27,6 +27,7 @@ import numpy as np
 
 from .file_identity import is_plain_file, path_matches_descriptor, same_file_state
 from .sound_sources import SOURCE_FIELDS, validate_source_metadata
+from .media import ffmpeg_binary, ffprobe_binary
 
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_DURATION = 60
@@ -585,7 +586,7 @@ def import_sound(path, root, cancel=None) -> SoundEntry:
             snapshot.write_bytes(original)
             probe_file = stage / 'probe.json'
             common = ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-format_whitelist', _FORMATS]
-            _run([os.environ.get('LUMEN_FFPROBE', 'ffprobe'), *common, '-show_streams',
+            _run([ffprobe_binary(), *common, '-show_streams',
                   '-show_format', '-of', 'json', str(snapshot)], stage, probe_file, 1024 * 1024, cancel)
             try:
                 info = json.loads(probe_file.read_text('utf-8'), parse_constant=_constant)
@@ -610,7 +611,7 @@ def import_sound(path, root, cancel=None) -> SoundEntry:
                 raise SoundLibraryError('Audio metadata is invalid.') from exc
             raw_path = stage / 'decoded.f32'
             # One extra frame detects long files whose duration metadata lies.
-            _run([os.environ.get('LUMEN_FFMPEG', 'ffmpeg'), '-nostdin', *common,
+            _run([ffmpeg_binary(), '-nostdin', *common,
                   '-i', str(snapshot), '-map', '0:a:0', '-vn', '-sn', '-dn',
                   '-t', str(MAX_DURATION + 1 / SAMPLE_RATE), '-ac', str(CHANNELS),
                   '-ar', str(SAMPLE_RATE), '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1'],

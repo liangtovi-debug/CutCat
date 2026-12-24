@@ -27,6 +27,31 @@ def test_mac_archive_keeps_executable_and_symlink(tmp_path):
     with tarfile.open(target) as archive:
         assert archive.getmember("LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft").mode & 0o111
         assert archive.getmember("LumenEdit-Draft.app/Contents/runtime-link").issym()
+        archive.extractall(tmp_path / 'unpacked', filter='data')
+    extracted = tmp_path / 'unpacked' / app.name / 'Contents' / 'runtime-link'
+    assert extracted.readlink() == Path('MacOS/LumenEdit-Draft')
+    assert os.access(extracted, os.X_OK) and extracted.read_bytes() == exe.read_bytes()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS archive modes require POSIX executable bits")
+@pytest.mark.parametrize('bad_link', ['absolute', 'outside', 'dangling'])
+def test_mac_archive_requires_relocatable_links(tmp_path, bad_link):
+    contents = tmp_path / 'LumenEdit-Draft.app' / 'Contents'
+    exe = contents / 'MacOS' / 'LumenEdit-Draft'
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b'fixture executable')
+    exe.chmod(0o755)
+    (contents / 'Frameworks').mkdir()
+    (contents / 'Resources/lumen').mkdir(parents=True)
+    (contents / 'Frameworks/lumen').symlink_to('../Resources/lumen')
+    target = module.archive_native(tmp_path, 'darwin')
+    previous = target.read_bytes()
+    (tmp_path / 'outside').touch()
+    (contents / 'lost').symlink_to({'absolute': str(exe), 'outside': '../../outside',
+                                    'dangling': 'absent'}[bad_link])
+    with pytest.raises(ValueError, match='link'):
+        module.archive_native(tmp_path, 'darwin')
+    assert target.read_bytes() == previous
 
 
 def test_windows_archive_rejects_private_decoder_qa(tmp_path):

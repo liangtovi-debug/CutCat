@@ -224,6 +224,16 @@ def oracle_child_environment(directory, pythonpath):
         if reference_tool:
             env['LUMEN_' + name] = reference_tool
     env.setdefault('LUMEN_FRIBIDI_DIR', str(ROOT / 'build/runtime/fribidi'))
+    if sys.platform == 'darwin':
+        # The frozen renderer has its own immutable bootstrap. Supply the
+        # verified dependency at process launch without importing candidate
+        # modules into the reference interpreter.
+        from lumen.caption_runtime import verify_macos_payload
+        provider = Path(env['LUMEN_FRIBIDI_DIR']).resolve()
+        verify_macos_payload(provider)
+        if ':' in str(provider):
+            raise ValueError('Ambiguous macOS caption runtime search path')
+        env['DYLD_FALLBACK_LIBRARY_PATH'] = str(provider)
     # The frozen accepted renderer predates the current slow-down phase
     # compensation. Disable that candidate-only correction for code-equivalence
     # comparisons, while normal timeline retime tests keep it enabled.

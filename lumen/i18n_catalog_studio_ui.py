@@ -1080,6 +1080,8 @@ ZH_CN = {
     'Installing FFmpeg via Winget…': '正在通过 Winget 安装 FFmpeg…',
     'Re-check': '重新检测',
     '✓ FFmpeg Ready · {version}': '✓ FFmpeg 环境已就绪 · {version}',
+    'FFmpeg or ffprobe is unavailable': 'FFmpeg 或 ffprobe 不可用',
+    'Choose the ffmpeg and ffprobe executables below, or install ffmpeg@7 with Homebrew and click Re-check.': '请在下方选择 ffmpeg 和 ffprobe 可执行文件，或通过 Homebrew 安装 ffmpeg@7 后点击「重新检测」。',
     '⚠ FFmpeg / ffprobe not detected on PATH': '⚠ 未在系统 PATH 中检测到 FFmpeg / ffprobe',
     'Locate existing ffmpeg.exe & ffprobe.exe below, or click "Install FFmpeg via Winget…" to install automatically on Windows.': '请在下方选择本机已有的 ffmpeg.exe 与 ffprobe.exe，或在 Windows 上点击「通过 Winget 一键安装 FFmpeg…」。',
     'Locate {name}': '选择 {name} 可执行文件',

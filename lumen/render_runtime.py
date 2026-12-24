@@ -26,13 +26,8 @@ _FILTER_ROW = re.compile(r'^\s*[T.][S.][C.]?\s+([A-Za-z][A-Za-z0-9_]*)\s+(?:[AVN
 _ENCODER_ROW = re.compile(r'^\s*[VAS.][F.][S.][X.][B.][D.]\s+([A-Za-z][A-Za-z0-9_]*)\s+')
 
 
-def check_render_runtime(cancel=None):
-    ffmpeg = shutil.which(ffmpeg_binary())
-    ffprobe = shutil.which(ffprobe_binary())
-    missing = tuple(name for name, path in (('FFmpeg', ffmpeg), ('ffprobe', ffprobe)) if not path)
-    if missing:
-        return RenderRuntime('', missing, (), (), (), ffmpeg or '', ffprobe or '')
-
+def read_tool_inventory(ffmpeg, ffprobe, cancel=None):
+    """Bound both tools and report listed components, independent of build flags."""
     budget = aa._Budget(aa.AnalysisLimits(timeout=12.0), cancel)
     def run(binary, option):
         output, _ = aa._run([binary, '-hide_banner', option], budget, 1024 * 1024, 1024 * 1024)
@@ -45,8 +40,19 @@ def check_render_runtime(cancel=None):
     if (not versions or not versions[0].lower().startswith('ffmpeg version ')
             or not probe_version.lower().startswith('ffprobe version ') or not filters or not codecs):
         raise ValueError('Could not read the local FFmpeg capability inventory.')
+    return versions[0][:180], filters, codecs
+
+
+def check_render_runtime(cancel=None):
+    ffmpeg = shutil.which(ffmpeg_binary())
+    ffprobe = shutil.which(ffprobe_binary())
+    missing = tuple(name for name, path in (('FFmpeg', ffmpeg), ('ffprobe', ffprobe)) if not path)
+    if missing:
+        return RenderRuntime('', missing, (), (), (), ffmpeg or '', ffprobe or '')
+
+    version, filters, codecs = read_tool_inventory(ffmpeg, ffprobe, cancel)
     common = tuple(name for name in ('zscale', 'scale', 'fps') if name not in filters)
     h264 = tuple(name for name in ('libx264', 'aac', 'ffv1') if name not in codecs)
     prores = tuple(name for name in ('prores_ks', 'aac', 'ffv1') if name not in codecs)
     loudness = () if 'ebur128' in filters else ('ebur128',)
-    return RenderRuntime(versions[0][:180], (), common + h264, common + prores, loudness, ffmpeg, ffprobe)
+    return RenderRuntime(version, (), common + h264, common + prores, loudness, ffmpeg, ffprobe)

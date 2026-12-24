@@ -1,7 +1,6 @@
 """Local media inspection for the explicitly assigned SDR Rec.709 timeline."""
 from __future__ import annotations
 import json
-import os
 import math
 from pathlib import Path
 import shutil
@@ -80,20 +79,14 @@ class MediaError(ValueError):
     pass
 
 def ffmpeg_binary() -> str:
-    env = os.environ.get('LUMEN_FFMPEG', '').strip()
-    if env:
-        return env
-    from .ffmpeg_setup import load_saved_ffmpeg_paths
-    saved_ff, _ = load_saved_ffmpeg_paths()
-    return saved_ff if (saved_ff and Path(saved_ff).is_file()) else 'ffmpeg'
+    from .ffmpeg_setup import media_tool
+    return media_tool('ffmpeg')
+
 
 def ffprobe_binary() -> str:
-    env = os.environ.get('LUMEN_FFPROBE', '').strip()
-    if env:
-        return env
-    from .ffmpeg_setup import load_saved_ffmpeg_paths
-    _, saved_fp = load_saved_ffmpeg_paths()
-    return saved_fp if (saved_fp and Path(saved_fp).is_file()) else 'ffprobe'
+    from .ffmpeg_setup import media_tool
+    return media_tool('ffprobe')
+
 
 def ffmpeg_available() -> bool:
     return bool(shutil.which(ffmpeg_binary()) and shutil.which(ffprobe_binary()))

@@ -202,3 +202,21 @@ def test_one_font_cache_destination_is_not_read_during_peer_publication(tmp_path
         assert first.result(timeout=10) == second.result(timeout=10)
     assert destination.read_bytes() == contents
     assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize('twin,header,accepted', [
+    (True, b'\x00\x05\x16\x07\x00\x02\x00\x00', True),
+    (False, b'\x00\x05\x16\x07\x00\x02\x00\x00', False),
+    (True, b'wOFFxxxx', False),
+])
+def test_guarded_appledouble_requires_matching_original_and_magic(tmp_path, twin, header, accepted):
+    directory = tmp_path / 'fonts'
+    font = make_font(directory / 'Regular.otf')
+    sidecar = directory / ('._Regular.otf' if twin else '._OtherRegular.otf')
+    sidecar.write_bytes(header + bytes(4088))
+    style = CaptionStyle(font_family='Snapshot Fixture', font_directory=str(directory))
+    if accepted:
+        assert captions.font_identity(style, check=lambda: None) == identity(font.resolve())
+    else:
+        with pytest.raises(captions.CaptionRenderError, match='uncompressed'):
+            captions.font_identity(style, check=lambda: None)

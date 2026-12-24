@@ -25,7 +25,8 @@ def archive_native(dist: Path, platform: str) -> Path:
     if platform == "darwin":
         source = dist / "LumenEdit-Draft.app"
         executable = source / "Contents" / "MacOS" / "LumenEdit-Draft"
-        if not executable.is_file() or not executable.stat().st_mode & 0o111:
+        if (source.is_symlink() or executable.is_symlink()
+                or not executable.is_file() or not executable.stat().st_mode & 0o111):
             raise ValueError("macOS application executable is missing or not executable")
         target = dist / "LumenEdit-Draft-macOS.tar.gz"
         with tempfile.TemporaryDirectory(prefix='.native-archive-', dir=dist) as staging:
@@ -35,8 +36,17 @@ def archive_native(dist: Path, platform: str) -> Path:
             with tarfile.open(staged) as archive:
                 for entry in archive:
                     check_mac_member(entry)
+                    if entry.issym():
+                        # Qt and PyInstaller cross-link Frameworks and Resources.
+                        # Every link must still resolve when only this .app moves.
+                        try:
+                            resolved = (dist / entry.name).resolve(strict=True)
+                        except (OSError, RuntimeError) as error:
+                            raise ValueError(f'Broken macOS bundle link: {entry.name}') from error
+                        if PurePosixPath(entry.linkname).is_absolute() or not resolved.is_relative_to(source):
+                            raise ValueError(f'Non-relocatable macOS bundle link: {entry.name}')
                 entry = archive.getmember("LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft")
-                if not entry.mode & 0o111:
+                if not entry.isfile() or not entry.mode & 0o111:
                     raise ValueError("Archive lost application executable permissions")
             staged.replace(target)
     elif platform == "win32":

@@ -42,6 +42,12 @@ def stage_assets(root: Path, destination: Path) -> None:
 def caption_bundle_args(platform_name):
     from lumen.caption_runtime import require_capability, runtime_directory, verify_windows_payload
     require_capability()
+    if platform_name == 'darwin':
+        from lumen.caption_runtime import verify_macos_payload
+        verify_macos_payload(runtime_directory())
+        # The dylib is copied after assembly. PyInstaller would rewrite its
+        # LC_ID_DYLIB to @rpath, breaking Pillow's basename-only dlopen.
+        return []
     if platform_name != 'win32':
         return []
     directory = runtime_directory().resolve()
@@ -51,6 +57,32 @@ def caption_bundle_args(platform_name):
     for name in ('receipt.json', 'COPYING', 'fribidi-source.tar.xz', 'BUILDING.txt'):
         arguments.extend(['--add-data', str(directory / name) + ';' + destination])
     return arguments
+
+
+def finish_caption_bundle(dist: Path, *, windowed: bool):
+    """Keep the verified library byte-identical and seal the finished bundle."""
+    from lumen.caption_runtime import runtime_directory, verify_macos_payload
+    origin = runtime_directory().resolve()
+    verify_macos_payload(origin)
+    app = dist / 'LumenEdit-Draft.app'
+    if windowed:
+        frameworks = app / 'Contents/Frameworks'
+        resources = app / 'Contents/Resources/CutCatFriBidi'
+    else:
+        frameworks = dist / 'LumenEdit-Draft/_internal'
+        resources = frameworks.parent / 'Resources/CutCatFriBidi'
+    library = frameworks / 'libfribidi.dylib'
+    if library.exists() or library.is_symlink():
+        raise ValueError('Unexpected competing FriBidi in the assembled bundle')
+    resources.mkdir(parents=True, exist_ok=False)
+    for name in ('receipt.json', 'COPYING', 'fribidi-source.tar.xz', 'BUILDING.txt'):
+        shutil.copyfile(origin / name, resources / name)
+    shutil.copyfile(origin / library.name, library)
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(library)], check=True, timeout=60)
+    if windowed:
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(app)], check=True, timeout=180)
+        subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True, timeout=180)
+    verify_macos_payload(resources, library)
 
 
 # PyPI opencolorio-2.6.0-cp312-cp312-win_amd64.whl
@@ -143,6 +175,8 @@ def main() -> int:
                "--specpath", str(generated), "--exclude-module", "PyQt5", "--exclude-module", "PyQt6",
                "--exclude-module", "sherpa_onnx", "--exclude-module", "sherpa_onnx_core",
                "--exclude-module", "tokenizers"]
+    if sys.platform == 'darwin':
+        command.extend(['--target-arch', 'arm64'])
     command.extend(caption_bundle_args(sys.platform))
     command.extend(['--add-data', str(provenance_path) +
                     (';' if sys.platform == 'win32' else ':') + 'lumen/assets'])

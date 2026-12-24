@@ -243,7 +243,7 @@ class RenderEngine:
                     or not 0 <= first < end <= clip.duration
                     or exact_video_frames or stabilization is not None):
                 raise RenderError('Unsupported bounded grade frame window.')
-            fingerprint.append(('bounded-original-local-clock-v1', first, end))
+            fingerprint.append(('bounded-original-local-clock-v2', first, end))
         restoration_decoder = None
         if restoration_active:
             from .color_media import decoder_identity
@@ -323,7 +323,11 @@ class RenderEngine:
                 filters = [*temporal, *spatial,
                            f'pad={project.width}:{project.height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
                 if frame_window is not None:
+                    # The fps filter already sampled the project clock. After
+                    # the window trim, rawvideo can default to 25 fps and
+                    # duplicate/drop pictures before the RGB16 grade bridge.
                     bridge_options['bounded_preview'] = True
+                    bridge_options['preserve_decoded_frames'] = True
                 if first:
                     bridge_options['output_frame_offset'] = first
                 if stabilization is not None:
@@ -540,7 +544,7 @@ class RenderEngine:
 
     def _compile(self, project, cancel=None, progress=None, export_profile='h264_8bit', *,
                  filter_complex_threads=1, frame_window=None, delivery_filters="", overlay_flow_timing=None,
-                 _compound_depth: int = 0, _monitor_still=False):
+                 delivery_window=None, _compound_depth: int = 0, _monitor_still=False):
         check_cancel = _cancel_check(cancel)
         check_cancel()
         if type(filter_complex_threads) is not int or filter_complex_threads not in (1, 2, 4):
@@ -552,6 +556,19 @@ class RenderEngine:
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
         pix_fmt = profile.pixel_format
+        # frame_window is the bounded preview compiler. Delivery needs the
+        # whole edit graph (including both sides of transitions and audio
+        # history), then an exact cut of its output before rate conversion.
+        cut = ''
+        if delivery_window is not None:
+            from .color_output import PRORES_RANGE_ERROR
+            from .export_timing import frame_bounds
+            if profile.high_bit:
+                raise RenderError(PRORES_RANGE_ERROR)
+            if frame_window is not None:
+                raise RenderError('Choose a nonempty existing integer frame range.')
+            first, stop = frame_bounds(project, delivery_window)
+            cut = f'trim=start_frame={first}:end_frame={stop},setpts=PTS-STARTPTS,'
         # Range rendering keeps the original project/clip records and clocks.
         # This view selects dependencies only; it is never saved or validated
         # as an edited/cropped timeline (linked records may be outside it).
@@ -983,15 +1000,17 @@ class RenderEngine:
         if overlay_flow_timing is not None:
             # Interpolate the picture only. Screen-space layers are applied
             # on delivery ticks, at the same canvas size and stack order.
-            graph += [f'[{video}]format={pix_fmt}[beforeflow]']
+            graph += [f'[{video}]{cut}format={pix_fmt}[beforeflow]']
             graph += [overlay_flow_timing.filter_fragment(
-                project, input_label='beforeflow', output_label='afterflow')]
+                project, input_label='beforeflow', output_label='afterflow',
+                frame_window=delivery_window)]
             video = 'afterflow'
         if assets:
             sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions)
             sticker_progress = (lambda value: progress(.4 + .2 * value)) if progress else None
+            sticker_window = delivery_window if overlay_flow_timing is not None else frame_window
             sticker_video = self._overlay_segment(participating, assets, cancel, sticker_progress,
-                **({'frame_window': frame_window} if frame_window is not None else {}))
+                **({'frame_window': sticker_window} if sticker_window is not None else {}))
             if progress:
                 progress(.6)
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(sticker_video)]
@@ -1009,11 +1028,12 @@ class RenderEngine:
                     # The lossless sticker stream has exactly one frame per
                     # project tick. Rebase its container timestamps before
                     # holding each frame to the next exact delivery boundary.
+                    delivery_count = overlay_flow_timing.frame_count(project, frame_window=delivery_window)
                     sticker_clock = (
                         f'settb=expr={project.fps_den}/{project.fps_num},setpts=N,'
                         f'tpad=stop=2:stop_mode=clone,'
                         f'fps=fps={delivery_rate}:start_time=0:round=up,'
-                        f'trim=end_frame={overlay_flow_timing.frame_count(project)},setpts=N,')
+                        f'trim=end_frame={delivery_count},setpts=N,')
                 graph += [f'[{sticker_index}:V:0]{sticker_clock}'
                           'format=rgba,scale=in_color_matrix=bt709:out_color_matrix=bt709:in_range=full:out_range=tv,'
                           'format=yuva420p[stickers]',
@@ -1023,6 +1043,8 @@ class RenderEngine:
             from .caption_render import caption_filters, CaptionRenderError
             caption_rate = ({'output_rate': overlay_flow_timing.rate(project)}
                             if overlay_flow_timing is not None else {})
+            if overlay_flow_timing is not None and delivery_window is not None:
+                caption_rate['frame_offset'] = delivery_window[0]
             try:
                 with self._cache_lock:
                     filters = (highbit_captions if highbit_captions is not None else
@@ -1037,19 +1059,26 @@ class RenderEngine:
                 raise RenderError(str(exc)) from exc
             graph += [f'[{video}]' + ','.join(filters) + '[captioned]']
             video = 'captioned'
-        source_bound = (f'trim=duration={_n(duration)},setpts=PTS-STARTPTS,'
-                        if overlay_flow_timing is None else '')
+        source_bound = ''
+        if overlay_flow_timing is None:
+            source_bound = cut or f'trim=duration={_n(duration)},setpts=PTS-STARTPTS,'
         graph += [f'[{video}]{source_bound}format={pix_fmt},'
                   f'{delivery_filters}setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]',
                   audio_mix.final_fragment(audio)]
+        if delivery_window is not None:
+            from .export_timing import audio_bounds
+            start_sample, stop_sample = audio_bounds(project, delivery_window)
+            graph.append(f'[aout]atrim=start_sample={start_sample}:end_sample={stop_sample},'
+                         'asetpts=PTS-STARTPTS[arange]')
+            duration = (delivery_window[1] - delivery_window[0]) / fps
         return inputs, ';'.join(graph), duration
 
     def render(self, project, output_path, progress=None, cancel=None, preview=False,
                export_profile='h264_8bit', *, output_size=None, output_rate=None,
                optical_flow=False, video_bitrate_kbps=None, frame_window=None) -> Path:
-        from .color_output import (UHD8_LANDSCAPE, delivery_fit_filters, validate_8k_timing,
-                                   validate_export_profile, validate_video_bitrate)
-        from .export_timing import ExportTiming, check_optical_flow
+        from .color_output import (PRORES_RANGE_ERROR, UHD8_LANDSCAPE, delivery_fit_filters,
+                                   validate_8k_timing, validate_export_profile, validate_video_bitrate)
+        from .export_timing import ExportTiming, check_optical_flow, frame_bounds
         try:
             timing = ExportTiming(output_rate, optical_flow)
             if preview and optical_flow:
@@ -1059,6 +1088,10 @@ class RenderEngine:
             validate_8k_timing(project, output_size, timing, video_bitrate_kbps)
             timing.validate_optical_flow(project, profile.key, output_size)
             validate_video_bitrate(profile.key, video_bitrate_kbps, preview=preview)
+            if frame_window is not None:
+                frame_bounds(project, frame_window)
+                if profile.high_bit:
+                    raise ValueError(PRORES_RANGE_ERROR)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
         if preview and output_rate is not None:
@@ -1103,8 +1136,9 @@ class RenderEngine:
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
         delivery_args = {'delivery_filters': delivery} if delivery else {}
+        delivery_window = None if preview else frame_window
         if frame_window is not None:
-            delivery_args['frame_window'] = frame_window
+            delivery_args['frame_window' if preview else 'delivery_window'] = frame_window
         flow_before_overlays = timing.optical_flow and (
             bool(getattr(project, 'captions', [])) or any(o.enabled for o in getattr(project, 'overlays', [])))
         if flow_before_overlays:
@@ -1142,12 +1176,12 @@ class RenderEngine:
         stop = ['-t', _n(duration)]
         if change_rate:
             if not flow_before_overlays:
-                graph += timing.filter_graph(project)
+                graph += timing.filter_graph(project, frame_window=delivery_window)
                 video_map = '[vrate]'
             # Audio is already sample-trimmed at the timeline rate. A global
             # time/frames stop can cut its tail or suppress the final CFR bin.
             stop = ['-movie_timescale', '48000']
-        elif is_8k:
+        elif is_8k or delivery_window is not None:
             stop = ['-movie_timescale', '48000']
         elif rate.denominator != 1:
             # A millisecond movie timebase can floor a fractional-rate
@@ -1196,7 +1230,8 @@ class RenderEngine:
                             # can encode identical composite pixels differently.
                             video_codec.extend(['-x264-params', 'cpu-independent=1'])
                     prefix = [ffmpeg_binary(), '-hide_banner', '-nostdin', '-y', '-filter_complex_threads', str(filter_complex_threads)]
-                    suffix = ['-map', video_map, '-map', '[aout]',
+                    audio_map = '[arange]' if delivery_window is not None else '[aout]'
+                    suffix = ['-map', video_map, '-map', audio_map,
                                '-r', f'{rate.numerator}/{rate.denominator}', '-fps_mode', 'cfr', *video_codec, '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
                                '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', *stop, '-movflags', '+faststart',
                                '-progress', progress_path, '-nostats', temporary]
@@ -1225,11 +1260,12 @@ class RenderEngine:
                     self._verify_highbit_output(temporary)
                 elif software_mp4 is not None:
                     size = (project.width, project.height) if output_size is None else output_size
-                    self._verify_software_mp4(temporary, size, timing.frame_count(project), profile)
+                    self._verify_software_mp4(temporary, size, timing.frame_count(
+                        project, frame_window=delivery_window), profile)
                 if output_size is not None:
                     self._verify_delivery_size(temporary, output_size)
-                if change_rate or is_8k:
-                    self._verify_delivery_timing(temporary, project, timing)
+                if change_rate or is_8k or delivery_window is not None:
+                    self._verify_delivery_timing(temporary, project, timing, frame_window=delivery_window)
                 if isinstance(cancel, ExportCancellation):
                     cancel.begin_publication()
                 else:
@@ -1266,8 +1302,8 @@ class RenderEngine:
         except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as exc:
             raise RenderError('Could not verify the selected export size and square pixels.') from exc
 
-    def _verify_delivery_timing(self, path, project, timing):
-        from .timing import sample_boundary
+    def _verify_delivery_timing(self, path, project, timing, *, frame_window=None):
+        from .export_timing import audio_bounds
         try:
             result = subprocess.run([
                 ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file,pipe',
@@ -1275,15 +1311,19 @@ class RenderEngine:
                 '-of', 'json', str(path)], capture_output=True, check=True,
                 timeout=min(self.timeout, 10))
             video, audio = json.loads(result.stdout)['streams']
-            count, rate = timing.frame_count(project), timing.rate(project)
+            count, rate = timing.frame_count(project, frame_window=frame_window), timing.rate(project)
             video_tick, audio_tick = Fraction(video['time_base']), Fraction(audio['time_base'])
-            expected_audio = Fraction(sample_boundary(project.duration_frames, project.fps), 48000)
+            first, stop = audio_bounds(project, frame_window)
+            expected_audio = Fraction(stop - first, 48000)
+            # Delivery windows use a 48 kHz movie timebase even at integer
+            # frame rates. A one-sample discrepancy must fail before publication.
+            audio_error = abs(int(audio['duration_ts']) * audio_tick - expected_audio)
             if (video['codec_type'] != 'video' or audio['codec_type'] != 'audio'
                     or int(video['nb_frames']) != count or Fraction(video['avg_frame_rate']) != rate
                     or int(video['start_pts']) != 0 or int(audio['start_pts']) != 0
                     or abs(int(video['duration_ts']) * video_tick - count / rate) > video_tick
                     or int(audio['sample_rate']) != 48000
-                    or abs(int(audio['duration_ts']) * audio_tick - expected_audio) > audio_tick):
+                    or audio_error > (0 if frame_window is not None else audio_tick)):
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError, ZeroDivisionError, subprocess.SubprocessError) as exc:
             raise RenderError('Could not verify the selected frame rate and audio duration.') from exc

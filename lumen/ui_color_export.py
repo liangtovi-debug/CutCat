@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QVBoxLayout
 
 from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, HEVC_HW_8BIT, PRORES_10BIT,
                            AV1_TARGET_BITRATE_DISABLED, BITRATE_ERROR, BITRATE_PROFILES, CUSTOM_SIZE_ERROR,
+                           PRORES_RANGE_ERROR,
                            av1_target_bitrate_blocked,
                            UHD_LANDSCAPE, UHD_PORTRAIT, UHD8_LANDSCAPE, ExportSettings,
                            validate_8k_timing,
@@ -52,6 +53,7 @@ class ExportProfileDialog(QDialog):
             and marked_range[0] < marked_range[1]
         ) else None
         self.range_only_choice = None
+        self._range_requested = self._marked_range is not None
         self.selected_profile: str | None = None
         self.selected_settings: ExportSettings | None = None
         self._finished = False
@@ -138,10 +140,11 @@ class ExportProfileDialog(QDialog):
             r_start, r_end = self._marked_range
             self.range_only_choice = QCheckBox(
                 tr('Export marked range only (I → O: f{start}–f{end}, {count} frames)',
-                   start=r_start, end=r_end, count=r_end - r_start)
+                   start=r_start, end=r_end - 1, count=r_end - r_start)
             )
             self.range_only_choice.setObjectName('exportMarkedRangeOnly')
-            self.range_only_choice.setChecked(True)
+            self.range_only_choice.setChecked(self._range_requested)
+            self.range_only_choice.toggled.connect(self._remember_range)
             group_layout.addWidget(self.range_only_choice)
         if include_resolution:
             self.video_bitrate = self._dimension_field(group_layout, tr('Target video bitrate (Mbps)'),
@@ -246,6 +249,11 @@ class ExportProfileDialog(QDialog):
         validate_video_bitrate(profile, kbps)
         return kbps
 
+    def _remember_range(self, checked):
+        if self.range_only_choice.isEnabled():
+            self._range_requested = checked
+            self._clear_validation()
+
     def _remember_optical_flow(self, checked):
         if self.optical_flow_choice.isEnabled():
             self._optical_flow_requested = checked
@@ -282,8 +290,9 @@ class ExportProfileDialog(QDialog):
         if self.range_only_choice is not None:
             can_range = self.profile_choice.currentData() != PRORES_10BIT.key
             self.range_only_choice.setEnabled(can_range)
-            if not can_range:
-                self.range_only_choice.setChecked(False)
+            # A format change must not silently turn a marked export into a full one.
+            with QSignalBlocker(self.range_only_choice):
+                self.range_only_choice.setChecked(can_range and self._range_requested)
         self._clear_validation()
         if self.profile_choice.currentData() == PRORES_10BIT.key:
             self.profile_detail.setText(tr('SDR Rec.709 only. The graded RGB16 cache clamps values to 0–1, then the export converts to 10-bit YUV 4:2:2. This is not HDR or an unbounded floating-point master.'))
@@ -337,6 +346,8 @@ class ExportProfileDialog(QDialog):
         rate_key = self.output_rate_choice.currentData() if self.output_rate_choice is not None else None
         rate = _OUTPUT_RATES.get(rate_key)
         try:
+            if profile == PRORES_10BIT.key and self._range_requested:
+                raise ValueError(PRORES_RANGE_ERROR)
             size = self._selected_size()
             bitrate = self._selected_bitrate(profile, size)
             flow = (self._optical_flow_requested

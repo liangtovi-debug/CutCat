@@ -17,6 +17,24 @@ _OPTICAL_PROFILES = frozenset(('h264_8bit', 'hevc_8bit', 'av1_8bit'))
 _RATES = frozenset(rate for _, rate in EXPORT_FPS)
 
 
+def frame_bounds(project, frame_window=None):
+    """Resolve half-open In/Out marks without altering the edit or its clocks."""
+    if frame_window is None:
+        return 0, project.duration_frames
+    if (type(frame_window) is not tuple or len(frame_window) != 2
+            or any(type(i) is not int for i in frame_window)
+            or not 0 <= frame_window[0] < frame_window[1] <= project.duration_frames):
+        raise ValueError('Choose a nonempty existing integer frame range.')
+    return frame_window
+
+
+def audio_bounds(project, frame_window=None):
+    from .timing import sample_boundary
+    first, end = frame_bounds(project, frame_window)
+    # Rounding is tied to timeline zero, not the start of the selection.
+    return sample_boundary(first, project.fps), sample_boundary(end, project.fps)
+
+
 @dataclass(frozen=True)
 class ExportTiming:
     fps: Fraction | None = None
@@ -44,14 +62,19 @@ class ExportTiming:
     def rate(self, project):
         return self.fps if self.fps is not None else project.fps
 
-    def frame_count(self, project):
+    def frame_count(self, project, *, frame_window=None):
         # Count frame starts inside the half-open source timeline.
-        return ceil(project.duration_frames * self.rate(project) / project.fps)
+        start, end = frame_bounds(project, frame_window)
+        return ceil((end - start) * self.rate(project) / project.fps)
 
-    def filter_graph(self, project):
-        return ';' + self.filter_fragment(project, input_label='vout', output_label='vrate')
+    def filter_graph(self, project, *, frame_window=None):
+        return ';' + self.filter_fragment(project, input_label='vout', output_label='vrate',
+                                          frame_window=frame_window)
 
-    def filter_fragment(self, project, *, input_label, output_label):
+    def filter_fragment(self, project, *, input_label, output_label, frame_window=None):
+        # Input is already cut to this interval and starts at delivery tick zero.
+        start, end = frame_bounds(project, frame_window)
+        total = self.frame_count(project, frame_window=frame_window)
         target = self.rate(project)
         clock = f'{project.fps_den}/{project.fps_num}'
         # Rebase the completed composite to exact source-frame ticks. Only
@@ -61,15 +84,14 @@ class ExportTiming:
         rate = f'{target.numerator}/{target.denominator}'
         # Limit interpolation lookahead to the final composite, not the
         # next source frame beyond the trim point.
-        bound = f'trim=end_frame={project.duration_frames},' if self.optical_flow else ''
+        bound = f'trim=end_frame={end - start},' if self.optical_flow else ''
         mode = (f'minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bilat:vsbmc=1:scd=fdiff'
                 if self.optical_flow else f'fps=fps={rate}:start_time=0:round=up')
         # Use structural edits rather than trusting motion estimation on
         # hard cuts or double-exposed dissolve frames. The guard affects
         # delivery samples only; the compositor has already rendered the fade.
         if self.optical_flow:
-            total = self.frame_count(project)
-            spans = _protected_spans(project, target / project.fps, total)
+            spans = _protected_spans(project, target / project.fps, total, offset=start)
             if spans:
                 guard = _frame_gate(spans)
                 a, b = output_label + '_flow_src', output_label + '_repeat_src'
@@ -82,10 +104,10 @@ class ExportTiming:
                 )
         return (f'[{input_label}]settb=expr={clock},setpts=N,{bound}tpad=stop=4:stop_mode=clone,'
                 f'{mode},'
-                f'trim=end_frame={self.frame_count(project)},setpts=N[{output_label}]')
+                f'trim=end_frame={total},setpts=N[{output_label}]')
 
 
-def _protected_spans(project, ratio, total):
+def _protected_spans(project, ratio, total, *, offset=0):
     """Half-open delivery ticks for hard cuts and rendered cross dissolves."""
     video_ids = {media.id for media in project.media if media.has_video}
     tracks = set(project.video_tracks)
@@ -143,7 +165,8 @@ def _protected_spans(project, ratio, total):
 
     spans = []
     for first, stop in sorted(source_spans):
-        start, end = max(0, ceil(first * ratio)), min(total, ceil(stop * ratio))
+        start = max(0, ceil((first - offset) * ratio))
+        end = min(total, ceil((stop - offset) * ratio))
         if start >= end:
             continue
         if spans and start <= spans[-1][1]:

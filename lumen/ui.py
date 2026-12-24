@@ -7601,8 +7601,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return False
 
         # Both modal dialogs can return after a background edit has committed.
-        sel_io = getattr(getattr(self, 'timeline', None), 'preview_selection', (None, None))
-        marked = (sel_io[0], sel_io[1]) if (sel_io and sel_io[0] is not None and sel_io[1] is not None and sel_io[0] < sel_io[1]) else None
+        from .ui_preview_selection import export_selection
+        try:
+            marked = export_selection(self)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 8000)
+            return
         settings = choose_export_settings(project, self, marked_range=marked)
         if settings is None or not review_is_current(): return
         profile = settings.profile
@@ -7628,7 +7632,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self._show_completed_progress(self.export_job)
             from .export_timing import ExportTiming
             timing = ExportTiming(settings.output_rate)
-            QMessageBox.information(self, tr('Export complete'), tr('Your edited film is saved:\n{path}\n\n{frames} frames · {fps:g} fps', path=result, frames=timing.frame_count(snapshot), fps=float(timing.rate(snapshot))))
+            frames = timing.frame_count(snapshot, frame_window=settings.frame_window)
+            QMessageBox.information(self, tr('Export complete'),
+                                    tr('Your edited film is saved:\n{path}\n\n{frames} frames · {fps:g} fps',
+                                       path=result, frames=frames, fps=float(timing.rate(snapshot))))
         self.start_job(tr('Exporting project snapshot…'), operation, success, 'export')
 
     def confirm_discard(self):

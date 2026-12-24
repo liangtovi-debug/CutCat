@@ -18,6 +18,17 @@ def selection_error(window):
     return _bounds_error(window, *selection(window))
 
 
+def export_selection(window):
+    """Incomplete marks leave export unrestricted. Invalid pairs must stop it."""
+    from .export_timing import frame_bounds
+    marks = getattr(getattr(window, 'timeline', None), 'preview_selection', None)
+    if marks is None or (isinstance(marks, tuple) and len(marks) == 2
+                         and (marks[0] is None or marks[1] is None)):
+        return None
+    # Delivery shares the frame bounds but not the duration caps of preview.
+    return frame_bounds(window.project, marks)
+
+
 def _bounds_error(window, start, end):
     if start is None or end is None:
         return tr('Set both preview In and Out on the timeline first.')

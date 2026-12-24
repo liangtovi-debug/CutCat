@@ -1,6 +1,7 @@
 """SDR export contracts, limitations and validation in English and Chinese."""
 
 VALIDATION_MESSAGES = {
+    'ProRes exports the whole timeline. Choose H.264 for the marked range, or clear the range option in H.264 before choosing ProRes.': 'ProRes 只能导出整条时间线。若只导出标记区间，请选 H.264。若要导出整片，请先在 H.264 下取消勾选区间，再选 ProRes。',
     'ProRes 10-bit SDR export supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone. Other unverified clip effects are blocked. Disable them or choose H.264 8-bit.': 'ProRes 10 位 SDR 导出支持高斯模糊、径向暗角、负片、黑白、饱和度增强和棕褐色调。其他未经验证的片段特效会被阻止。请禁用这些特效，或选择 H.264 8 位。',
     'This FFmpeg build cannot apply the selected color effect directly to 16-bit RGB video. Choose H.264 8-bit or install a compatible FFmpeg build.': '当前 FFmpeg 无法直接在 16 位 RGB 画面上应用所选色彩特效。请选择 H.264 8 位或安装兼容的 FFmpeg。',
     '8K delivery requires software H.265 and a project canvas up to 4K UHD.': '8K 导出需要 H.265 软件编码，项目画布最高为 4K UHD。',

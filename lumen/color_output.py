@@ -66,6 +66,10 @@ DELIVERY_SIZES = (UHD_LANDSCAPE, UHD_PORTRAIT)
 BITRATE_ERROR = 'Enter a target video bitrate from 0.1 to 200 Mbps.'
 BITRATE_PROFILES = frozenset((H264_8BIT.key, HEVC_8BIT.key, AV1_8BIT.key))
 CUSTOM_SIZE_ERROR = 'Enter even widths and heights from 32 to 3840 with no more than 4K UHD pixels.'
+PRORES_RANGE_ERROR = (
+    'ProRes exports the whole timeline. Choose H.264 for the marked range, '
+    'or clear the range option in H.264 before choosing ProRes.'
+)
 
 
 @dataclass(frozen=True)

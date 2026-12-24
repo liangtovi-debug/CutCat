@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
 )
 
 from .export_extra import export_animated_gif, export_png_sequence
-from .i18n import tr
+from .i18n import tr, tr_error
+from .ui_preview_selection import export_selection
 from .ui_style import apply_ui_layout_tokens
 
 
@@ -66,7 +67,7 @@ class ExtraExportDialog(QDialog):
             r0, r1 = self._marked_range
             self.range_check = QCheckBox(
                 tr('Export marked range only (I → O: f{start}–f{end}, {count} frames)',
-                   start=r0, end=r1, count=r1 - r0)
+                   start=r0, end=r1 - 1, count=r1 - r0)
             )
             self.range_check.setChecked(True)
             layout.addWidget(self.range_check)
@@ -144,8 +145,11 @@ class ExtraExportDialog(QDialog):
 
 
 def open_extra_export_dialog(window):
-    sel = getattr(getattr(window, 'timeline', None), 'preview_selection', (None, None))
-    marked = (sel[0], sel[1]) if (sel and sel[0] is not None and sel[1] is not None and sel[0] < sel[1]) else None
+    try:
+        marked = export_selection(window)
+    except ValueError as exc:
+        window.statusBar().showMessage(tr_error(exc), 8000)
+        return
     dlg = ExtraExportDialog(window, marked_range=marked)
     dlg.exec()
     dlg.deleteLater()

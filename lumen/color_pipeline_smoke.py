@@ -11,6 +11,7 @@ from copy import deepcopy
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 from . import media_process as subprocess
 import time
@@ -241,6 +242,71 @@ def _apple_log_checks(engine, root):
         'rendered_file': output.name}
 
 
+def _main10_delivery(path, count):
+    """Check encoded tags and decoded frames before requesting native 10-bit planes."""
+    from .media import ffprobe_binary
+
+    width, height = 1024, 160
+    picture = dict(width=width, height=height, pix_fmt='yuv420p10le', color_range='tv',
+                   color_space='bt709', color_transfer='bt709', color_primaries='bt709')
+    metadata = dict(picture, codec_name='hevc', profile='Main 10', codec_tag_string='hvc1',
+                    avg_frame_rate='24/1', nb_frames=str(count))
+    entries = 'stream=' + ','.join(metadata) + ':frame=' + ','.join(picture)
+    result = subprocess.run([ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file,pipe',
+        '-select_streams', 'v:0', '-show_streams', '-show_frames', '-show_entries', entries,
+        '-read_intervals', f'%+#{count + 1}', '-of', 'json', str(path)],
+        capture_output=True, text=True, check=True, timeout=30)
+    data = json.loads(result.stdout)
+    streams, frames = data.get('streams', []), data.get('frames', [])
+    _require(not result.stderr and len(streams) == 1 and
+             all(streams[0].get(k) == v for k, v in metadata.items()),
+             f'{path.name} is not HEVC Main 10 limited-range Rec.709 at 24 fps')
+    _require(len(frames) == count and all(frame.get(k) == v
+             for frame in frames for k, v in picture.items()),
+             f'{path.name} Main 10 decoded frames or color tags changed')
+    raw = _ff('-xerror', '-protocol_whitelist', 'file,pipe', '-i', path, '-map', '0:V:0',
+              '-an', '-frames:v', count + 1, '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p10le',
+              '-threads', '1', '-f', 'rawvideo', 'pipe:1')
+    pixels = width * height
+    _require(len(raw) == count * pixels * 3, f'{path.name} Main 10 frame count/size mismatch')
+    y = np.frombuffer(raw, '<u2').reshape(count, -1)[:, :pixels].reshape(count, height, width)
+    return y, {'rendered_file': path.name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+               'metadata': {k: streams[0][k] for k in metadata}, 'frames': len(frames)}
+
+
+def _main10_precision(y, coarse_y):
+    # HEVC is lossy. Check broad constant patches well away from edges in
+    # every frame, including the one with the active caption and sticker.
+    def deltas(planes):
+        return (planes[:, 64:80, 576:960].mean(axis=(1, 2)) -
+                planes[:, 64:80, 64:448].mean(axis=(1, 2))).tolist()
+
+    tones = [int(np.unique(frame[16]).size) for frame in y]
+    delta, coarse = deltas(y), deltas(coarse_y)
+    _require(min(tones) > 300, f'Main 10 ramp precision lost: {tones}')
+    _require(min(delta) >= 1.5, f'Main 10 lost sub-eight-bit patch separation: {delta}')
+    _require(max(map(abs, coarse)) <= .5, f'Main 10 eight-bit control separated: {coarse}')
+    return {'distinct_ramp_luma_codes': tones, 'sub_eight_bit_patch_delta': delta,
+            'eight_bit_negative_control_patch_delta': coarse}
+
+
+def _optional_main10_checks(engine, root, project, control, count):
+    if os.environ.get('CUTCAT_REQUIRE_MAIN10_SMOKE') != '1':
+        return {}
+    from .color_output import HEVC_MAIN10, HEVC_MAIN10_SW
+
+    results = {}
+    for profile, stem in ((HEVC_MAIN10, 'main10'), (HEVC_MAIN10_SW, 'main10-sw')):
+        output = engine.render(project, root / f'{stem}.mp4', export_profile=profile.key)
+        y, full = _main10_delivery(output, count)
+        output = engine.render(control, root / f'{stem}-eight-bit-control.mp4', export_profile=profile.key)
+        coarse_y, negative = _main10_delivery(output, count)
+        results[profile.key] = {'full_precision': full, 'eight_bit_control': negative,
+                                **_main10_precision(y, coarse_y)}
+    from PySide6.QtGui import QGuiApplication
+    return {'hevc_main10': results, 'qt_platform': QGuiApplication.platformName()}
+
+
 def _highbit_checks(engine, root, caption_style):
     from PySide6.QtGui import QImage
     from .media import probe
@@ -291,7 +357,7 @@ def _highbit_checks(engine, root, caption_style):
     # high-bit claim. Dithering/ten-bit tags cannot recreate these broad patches.
     coarse = (np.rint(image.astype(float) / 257) * 257).astype('<u2')
     coarse_path = root / 'original-eight-bit-negative-control.mkv'
-    _rgb16_source(coarse_path, np.repeat(coarse[None], count, axis=0))
+    coarse_digest = _rgb16_source(coarse_path, np.repeat(coarse[None], count, axis=0))
     control = deepcopy(project)
     control.media = [probe(coarse_path)]
     control.clips[0].media_id = control.media[0].id
@@ -299,13 +365,17 @@ def _highbit_checks(engine, root, caption_style):
     coarse_y = _decode_yuv10(coarse_output, count, width, height)[0]
     coarse_delta = float(coarse_y[1, 64:80, 576:960].mean() - coarse_y[1, 64:80, 64:448].mean())
     _require(abs(coarse_delta) <= .5, 'eight-bit negative control unexpectedly retained patch separation')
+    extra = _optional_main10_checks(engine, root, project, control, count)
+    if extra:
+        _require(hashlib.sha256(coarse_path.read_bytes()).hexdigest() == coarse_digest,
+                 'Main 10 negative control source changed')
     _require(hashlib.sha256(source.read_bytes()).hexdigest() == digest, 'high-bit source changed')
     return {'frames': count, 'metadata': metadata, 'caption_and_sticker_visible': True,
         'inactive_frames_and_untouched_pixels_identical': True, 'distinct_ramp_luma_codes': tones,
         'sub_eight_bit_patch_delta': delta, 'eight_bit_negative_control_patch_delta': coarse_delta,
         'source_sha256': digest, 'source_unchanged': True, 'rendered_file': output.name,
         'picture_precision': '10-bit SDR; glyph/sticker coverage remains 8-bit',
-        'hdr_or_linear_light_compositing_claimed': False}
+        'hdr_or_linear_light_compositing_claimed': False, **extra}
 
 
 def run_color_pipeline_smoke(engine, folder, caption_style):

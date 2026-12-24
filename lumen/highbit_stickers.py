@@ -1,7 +1,7 @@
 """Verified static SDR art over a genuinely 10-bit Rec.709 picture.
 
-The shared Qt renderer still places/transforms/composites sticker art in 8-bit
-premultiplied RGBA, then exports straight RGBA through lossless FFV1/BGRA. Its
+The Qt renderer blends the 8-bit art on a premultiplied RGBA64 canvas
+then exports straight RGBA8 through lossless FFV1/BGRA. Its
 legacy gamma-encoded SDR RGB code values are interpreted using the Rec.709
 matrix here. This is NOT an sRGB-to-Rec.709 transfer conversion, ICC handling,
 linear-light compositing, HDR, or a claim that the art itself gains precision.

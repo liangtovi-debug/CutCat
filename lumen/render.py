@@ -454,10 +454,10 @@ class RenderEngine:
                 raise RenderError(f'Cannot verify sticker asset: {exc}') from exc
         return assets
 
-    def _overlay_segment(self, project, assets, cancel=None, progress=None, *, frame_window=None):
+    def _overlay_segment(self, project, assets, cancel=None, progress=None, *, frame_window=None, high_bit=False):
         from .overlay_render import render_overlay_segment, OverlayRenderError, OverlayRenderCancelled
         fingerprint = {
-            'compositor_version': 1,
+            'compositor_version': 2 if high_bit else 1,
             'width': project.width, 'height': project.height,
             'fps_num': project.fps_num, 'fps_den': project.fps_den,
             'duration_frames': project.duration_frames,
@@ -474,6 +474,8 @@ class RenderEngine:
                 temporary = Path(name)
                 try:
                     options = {'frame_window': frame_window} if frame_window is not None else {}
+                    if high_bit:
+                        options['high_bit'] = True
                     render_overlay_segment(project, assets, temporary, self.timeout, cancel, progress, **options)
                     # Detect edits between verification and image decoding before
                     # publishing a reusable cache entry. The FFmpeg input after
@@ -597,12 +599,16 @@ class RenderEngine:
         if type(filter_complex_threads) is not int or filter_complex_threads not in (1, 2, 4):
             raise ValueError('Composite filter threads must be 1, 2, or 4')
         project.validate()
-        from .color_output import validate_export_profile
+        from .color_output import MAIN10_PROFILES, PRORES_10BIT, validate_export_profile
         try:
             profile = validate_export_profile(project, export_profile)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
-        pix_fmt = profile.pixel_format
+        # Composite all high-depth deliveries in 4:2:2. HEVC subsamples only at the sink.
+        pix_fmt = 'yuv422p10le' if profile.high_bit else profile.pixel_format
+        family = 'HEVC Main 10' if profile in MAIN10_PROFILES else 'ProRes 10-bit'
+        if profile in MAIN10_PROFILES and delivery_filters:
+            delivery_filters += 'format=yuv422p10le,'
         # frame_window is the bounded preview compiler. Delivery needs the
         # whole edit graph (including both sides of transitions and audio
         # history), then an exact cut of its output before rate conversion.
@@ -610,7 +616,7 @@ class RenderEngine:
         if delivery_window is not None:
             from .color_output import PRORES_RANGE_ERROR
             from .export_timing import frame_bounds
-            if profile.high_bit:
+            if profile is PRORES_10BIT:
                 raise RenderError(PRORES_RANGE_ERROR)
             if frame_window is not None:
                 raise RenderError('Choose a nonempty existing integer frame range.')
@@ -834,9 +840,9 @@ class RenderEngine:
                 # Portrait beauty runs directly in float32 inside _graded_segment RGB16,
                 # so ProRes 10-bit SDR export supports portrait beauty natively!
                 if profile.high_bit and (cutout or mask_active or skey_active or blend_mode != 'normal'):
-                    raise RenderError('ProRes 10-bit SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.')
+                    raise RenderError(f'{family} SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.')
                 if profile.high_bit and interp_mode != 'none':
-                    raise RenderError('ProRes 10-bit SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.')
+                    raise RenderError(f'{family} SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.')
                 if profile.high_bit or (composite_active and not alpha_rgb8 and not any(
                         e.enabled and e.amount > 0 for e in getattr(clip, 'effects', []))):
                     # _graded_segment already fits/pads the project canvas in RGB16.
@@ -1056,8 +1062,10 @@ class RenderEngine:
             sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions)
             sticker_progress = (lambda value: progress(.4 + .2 * value)) if progress else None
             sticker_window = delivery_window if overlay_flow_timing is not None else frame_window
-            sticker_video = self._overlay_segment(participating, assets, cancel, sticker_progress,
-                **({'frame_window': sticker_window} if sticker_window is not None else {}))
+            sticker_options = {'frame_window': sticker_window} if sticker_window is not None else {}
+            if profile.high_bit:
+                sticker_options['high_bit'] = True
+            sticker_video = self._overlay_segment(participating, assets, cancel, sticker_progress, **sticker_options)
             if progress:
                 progress(.6)
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(sticker_video)]
@@ -1123,7 +1131,9 @@ class RenderEngine:
     def render(self, project, output_path, progress=None, cancel=None, preview=False,
                export_profile='h264_8bit', *, output_size=None, output_rate=None,
                optical_flow=False, video_bitrate_kbps=None, frame_window=None) -> Path:
-        from .color_output import (PRORES_RANGE_ERROR, UHD8_LANDSCAPE, delivery_fit_filters,
+        from .color_output import (PRORES_RANGE_ERROR, PRORES_10BIT, UHD8_LANDSCAPE, delivery_fit_filters,
+                                   MAIN10_PROFILES, MAIN10_UNAVAILABLE, MAIN10_CPU_UNAVAILABLE,
+                                   HEVC_MAIN10_SW, detect_main10_encoder, validate_main10_rate,
                                    validate_8k_timing, validate_export_profile, validate_video_bitrate)
         from .export_timing import ExportTiming, check_optical_flow, frame_bounds
         try:
@@ -1132,12 +1142,17 @@ class RenderEngine:
                 raise ValueError('Optical flow is only available for export.')
             delivery = delivery_fit_filters(project, output_size, preview=preview)
             profile = validate_export_profile(project, export_profile, output_size=output_size)
+            main10 = profile in MAIN10_PROFILES
+            if main10:
+                validate_main10_rate(timing.rate(project))
+                if preview:
+                    raise ValueError('HEVC Main 10 is for export only. Preview uses H.264 8-bit.')
             validate_8k_timing(project, output_size, timing, video_bitrate_kbps)
             timing.validate_optical_flow(project, profile.key, output_size)
             validate_video_bitrate(profile.key, video_bitrate_kbps, preview=preview)
             if frame_window is not None:
                 frame_bounds(project, frame_window)
-                if profile.high_bit:
+                if profile is PRORES_10BIT:
                     raise ValueError(PRORES_RANGE_ERROR)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
@@ -1151,6 +1166,8 @@ class RenderEngine:
         if preview and software_mp4 is not None:
             raise RenderError(f'{software_mp4.label} is for export only; timeline preview stays H.264.')
         if output.suffix.lower() not in profile.suffixes:
+            if main10:
+                raise RenderError('HEVC Main 10 export filename must end in .mp4.')
             if software_mp4 is not None:
                 raise RenderError(f'{software_mp4.label} export filename must end in .mp4.')
             raise RenderError('ProRes 10-bit SDR export filename must end in .mov.' if profile.high_bit
@@ -1195,7 +1212,16 @@ class RenderEngine:
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
         if profile.high_bit:
-            self._ensure_highbit_encoder()
+            if main10:
+                from .main10 import codec_args, output_filters, verified
+                software = profile is HEVC_MAIN10_SW
+                size = output_size or (project.width, project.height)
+                encoder = detect_main10_encoder(ffmpeg_binary(), software=software, check_cancel=_cancel_check(cancel))
+                if encoder != ('libx265' if software else 'hevc_videotoolbox'):
+                    _cancel_check(cancel)()
+                    raise RenderError(MAIN10_CPU_UNAVAILABLE if software else MAIN10_UNAVAILABLE)
+            else:
+                self._ensure_highbit_encoder()
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
             inputs, graph, duration = self._compile(project, cancel=cancel, progress=progress,
@@ -1228,12 +1254,15 @@ class RenderEngine:
             # Audio is already sample-trimmed at the timeline rate. A global
             # time/frames stop can cut its tail or suppress the final CFR bin.
             stop = ['-movie_timescale', '48000']
-        elif is_8k or delivery_window is not None:
+        elif main10 or is_8k or delivery_window is not None:
             stop = ['-movie_timescale', '48000']
         elif rate.denominator != 1:
             # A millisecond movie timebase can floor a fractional-rate
             # timeline's audio edit list and discard valid tail samples.
             stop += ['-movie_timescale', '48000']
+        if main10:
+            graph += f';{video_map}{output_filters(software)}[vmain10]'
+            video_map = '[vmain10]'
         file_graph = ((timing.optical_flow and len(graph) > 12_000)
                       or bool(getattr(project, 'captions', []))
                       or any(c.motion_keyframes or c.audio_gain_keyframes for c in project.clips))
@@ -1244,7 +1273,9 @@ class RenderEngine:
                 progress_path = pf.name
             try:
                 with tempfile.TemporaryFile(mode='w+b') as log, subprocess.EncoderJob() as job:
-                    if profile.high_bit:
+                    if main10:
+                        video_codec = codec_args(software, size, rate)
+                    elif profile is PRORES_10BIT:
                         video_codec = ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0',
                                        '-pix_fmt', 'yuv422p10le']
                     elif profile.hardware:
@@ -1280,7 +1311,8 @@ class RenderEngine:
                     audio_map = '[arange]' if delivery_window is not None else '[aout]'
                     suffix = ['-map', video_map, '-map', audio_map,
                                '-r', f'{rate.numerator}/{rate.denominator}', '-fps_mode', 'cfr', *video_codec, '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
-                               '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', *stop, '-movflags', '+faststart',
+                               '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', *stop,
+                               '-movflags', '+faststart+write_colr' if main10 else '+faststart',
                                '-progress', progress_path, '-nostats', temporary]
                     command = render_command(prefix, inputs, graph, suffix, self._cache_dir.name,
                                              self._cache_lock, force_file=file_graph)
@@ -1303,16 +1335,26 @@ class RenderEngine:
                         raise RenderError(log.read().decode(errors='replace')[-6000:])
                 if cancel is not None and cancel.is_set():
                     raise RenderCancelled('Render cancelled.')
-                if profile.high_bit:
+                if main10:
+                    count = timing.frame_count(project, frame_window=delivery_window)
+                    try:
+                        if not verified(temporary, size, count, audio=True, check_cancel=_cancel_check(cancel),
+                                        timeout=min(12, self.timeout)):
+                            raise ValueError
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        raise RenderError('HEVC Main 10 output verification failed. No export was published.') from exc
+                elif profile is PRORES_10BIT:
                     self._verify_highbit_output(temporary)
                 elif software_mp4 is not None:
                     size = (project.width, project.height) if output_size is None else output_size
                     self._verify_software_mp4(temporary, size, timing.frame_count(
                         project, frame_window=delivery_window), profile)
+                check_delivery = _cancel_check(cancel) if main10 else None
                 if output_size is not None:
-                    self._verify_delivery_size(temporary, output_size)
-                if change_rate or is_8k or delivery_window is not None:
-                    self._verify_delivery_timing(temporary, project, timing, frame_window=delivery_window)
+                    self._verify_delivery_size(temporary, output_size, check_cancel=check_delivery)
+                if main10 or change_rate or is_8k or delivery_window is not None:
+                    self._verify_delivery_timing(temporary, project, timing, frame_window=delivery_window,
+                                                 exact=main10, check_cancel=check_delivery)
                 if isinstance(cancel, ExportCancellation):
                     cancel.begin_publication()
                 else:
@@ -1336,27 +1378,34 @@ class RenderEngine:
         finally:
             _remove_render_temporary(temporary, 'staged')
 
-    def _verify_delivery_size(self, path, size):
+    def _delivery_probe(self, args, check_cancel):
+        options = dict(capture_output=True, check=True, timeout=min(self.timeout, 10))
+        if check_cancel is None:
+            return subprocess.run(args, **options)
+        result = subprocess.run_cancellable(args, check_cancel=check_cancel, **options)
+        if result.stderr:
+            raise ValueError
+        return result
+
+    def _verify_delivery_size(self, path, size, *, check_cancel=None):
         try:
-            result = subprocess.run([
+            result = self._delivery_probe([
                 ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file,pipe',
                 '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio',
-                '-of', 'json', str(path)], capture_output=True, check=True,
-                timeout=min(self.timeout, 10))
+                '-of', 'json', str(path)], check_cancel)
             video, = json.loads(result.stdout)['streams']
             if (video['width'], video['height']) != size or video.get('sample_aspect_ratio') != '1:1':
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as exc:
             raise RenderError('Could not verify the selected export size and square pixels.') from exc
 
-    def _verify_delivery_timing(self, path, project, timing, *, frame_window=None):
+    def _verify_delivery_timing(self, path, project, timing, *, frame_window=None, exact=False, check_cancel=None):
         from .export_timing import audio_bounds
         try:
-            result = subprocess.run([
+            result = self._delivery_probe([
                 ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file,pipe',
                 '-show_entries', 'stream=codec_type,nb_frames,avg_frame_rate,start_pts,duration_ts,time_base,sample_rate',
-                '-of', 'json', str(path)], capture_output=True, check=True,
-                timeout=min(self.timeout, 10))
+                '-of', 'json', str(path)], check_cancel)
             video, audio = json.loads(result.stdout)['streams']
             count, rate = timing.frame_count(project, frame_window=frame_window), timing.rate(project)
             video_tick, audio_tick = Fraction(video['time_base']), Fraction(audio['time_base'])
@@ -1368,9 +1417,9 @@ class RenderEngine:
             if (video['codec_type'] != 'video' or audio['codec_type'] != 'audio'
                     or int(video['nb_frames']) != count or Fraction(video['avg_frame_rate']) != rate
                     or int(video['start_pts']) != 0 or int(audio['start_pts']) != 0
-                    or abs(int(video['duration_ts']) * video_tick - count / rate) > video_tick
+                    or abs(int(video['duration_ts']) * video_tick - count / rate) > (0 if exact else video_tick)
                     or int(audio['sample_rate']) != 48000
-                    or audio_error > (0 if frame_window is not None else audio_tick)):
+                    or audio_error > (0 if exact or frame_window is not None else audio_tick)):
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError, ZeroDivisionError, subprocess.SubprocessError) as exc:
             raise RenderError('Could not verify the selected frame rate and audio duration.') from exc

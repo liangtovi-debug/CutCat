@@ -970,7 +970,7 @@ class CaptionPanelMixin:
         button.setStyleSheet(
             f'QPushButton {{ background: {hex_color}; color: {fg}; '
             'font-family: Consolas, monospace; font-weight: 600; border: 1px solid #3c3857; '
-            'border-radius: 6px; padding: 3px 8px; min-height: 22px; }}'
+            'border-radius: 6px; padding: 3px 8px; min-height: 22px; }'
         )
 
     def _pick_caption_color(self, *, outline: bool):

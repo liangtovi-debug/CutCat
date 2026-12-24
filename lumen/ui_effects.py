@@ -1478,7 +1478,7 @@ class EffectsPanelMixin:
         self.effect_color_button.setStyleSheet(
             f'QPushButton {{ background: {hex_color}; color: {text_color}; '
             'font-family: Consolas, monospace; font-weight: 600; border: 1px solid #3c3857; '
-            'border-radius: 6px; padding: 4px 8px; min-height: 22px; }}'
+            'border-radius: 6px; padding: 4px 8px; min-height: 22px; }'
         )
 
     def _stage_chroma_key_color(self, hex_color: str):

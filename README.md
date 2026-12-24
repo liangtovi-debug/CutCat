@@ -196,24 +196,34 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 1. 解压压缩包到本地目录；
 2. 双击 `LumenEdit-Draft.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
 
-### 方式二：从源码运行（Windows / macOS）
+### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
+
+推荐用 Python 3.12 和独立虚拟环境。Mac 需要 Xcode 命令行工具，Windows 需要 Visual Studio C++ 构建工具。请先进入包含当前 Mac 改动的干净检出目录。
+
+在 macOS 上执行以下命令。
 
 ```bash
-# 1. 克隆仓库
-git clone https://github.com/liangtovi-debug/CutCat.git
-cd CutCat
-
-# 2. 创建 Python 3.12 虚拟环境并安装依赖
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS:
-# source .venv/bin/activate
-python -m pip install -e .
-
-# 3. 确认本机已安装 FFmpeg 与 ffprobe，启动剪辑猫
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[test,build]'
+python scripts/provision_caption_runtime.py --build
+# 使用已安装的完整 FFmpeg 和 ffprobe，例如 Homebrew 的 ffmpeg@7
+export PATH="$(brew --prefix ffmpeg@7)/bin:$PATH"
+python scripts/provision_ffmpeg.py --report build/ffmpeg-provenance.json
 python -m lumen
 ```
+
+在 Windows PowerShell 上执行以下命令，另需准备 FFmpeg 和 ffprobe。
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -e ".[test,build]"
+python scripts/provision_caption_runtime.py --build
+python -m lumen
+```
+
+[Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 包含 Finder 的工具查找方式、字幕依赖、归档验证和当前限制。
 
 > **提示**：建议先使用备份素材体验；可选本地语音转写（Whisper）、离线 TTS（Kokoro）、本地大模型（Qwen / MiniLM）及进阶人像模型（478 点人脸网格 / 五官语义 / 身体姿态）均不自动联网下载，可在界面向导中按需导入本地文件并经 SHA-256 校验后使用。
 

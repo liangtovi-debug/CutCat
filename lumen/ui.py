@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QVBoxLayout,
     QHBoxLayout, QSplitter, QListWidget, QListWidgetItem, QComboBox, QDoubleSpinBox,
     QSpinBox, QCheckBox, QFileDialog, QMessageBox, QFormLayout, QGroupBox,
-    QScrollArea, QSlider, QProgressBar, QTabWidget, QToolBar, QInputDialog,
+    QScrollArea, QSlider, QProgressBar, QTabWidget, QToolBar, QInputDialog, QDialog,
     QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QAbstractItemView,
     QFrame, QStylePainter, QStyleOptionButton, QStyle,
 )
@@ -140,16 +140,32 @@ def exact_speed_text(value) -> str:
 
 def _default_caption_font_family() -> str:
     """Pick an installed local SFNT caption font so new Windows/macOS projects export cleanly."""
-    import sys
     from .caption_render import font_identity, CaptionRenderError
     candidates = (
         ('Microsoft YaHei', 'Arial', 'DejaVu Sans') if sys.platform == 'win32'
-        else ('PingFang SC', 'Helvetica', 'DejaVu Sans') if sys.platform == 'darwin'
+        else ('Arial Unicode MS', 'PingFang SC', 'Noto Sans CJK SC', 'Songti SC',
+              'Helvetica', 'DejaVu Sans') if sys.platform == 'darwin'
         else ('DejaVu Sans', 'Noto Sans CJK SC', 'Arial')
     )
     for candidate in candidates:
         try:
-            font_identity(CaptionStyle(font_family=candidate))
+            style = CaptionStyle(font_family=candidate)
+            face = font_identity(style)
+            if sys.platform == 'darwin' and candidate not in ('Helvetica', 'DejaVu Sans'):
+                # Qt can substitute fonts on screen. Burn-in requires one real
+                # face that both the bounded preview and full export can use.
+                if face != font_identity(style, check=lambda: None):
+                    continue
+                from fontTools.ttLib import TTFont, TTLibError
+                from .caption_render import _guarded_font_file
+                try:
+                    with _guarded_font_file(face[0], lambda: None, expected_identity=face) as data:
+                        with TTFont(data, fontNumber=face[-1], lazy=True) as font:
+                            cmap = font.getBestCmap() or {}
+                            if any(ord(ch) not in cmap for ch in '剪辑猫字幕ABC123'):
+                                continue
+                except (OSError, KeyError, ValueError, TTLibError):
+                    continue
             return candidate
         except CaptionRenderError:
             continue
@@ -7682,7 +7698,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.finish_recovery_session()
         self.sound_audition.stop()
         self.invalidate_preview_frame(new_source=True, clear_reference=True)
-        self.player.stop(); self.player.setSource(QUrl()); self.editor = Editor(Project(name=name, width=w, height=h, fps_num=n, fps_den=d, auto_match_first_clip=is_auto)); self.project_path = None; self.selection = ''; self.dirty = False; self.revision += 1; self.preview_revision = -1; self.timeline.playhead = 0; self.refresh()
+        project = Project(name=name, width=w, height=h, fps_num=n, fps_den=d, auto_match_first_clip=is_auto)
+        if sys.platform == 'darwin':
+            project.caption_style.font_family = _default_caption_font_family()
+        self.player.stop(); self.player.setSource(QUrl()); self.editor = Editor(project); self.project_path = None; self.selection = ''; self.dirty = False; self.revision += 1; self.preview_revision = -1; self.timeline.playhead = 0; self.refresh()
         if not is_auto and h > w and hasattr(self, 'apply_layout_mode'):
             self.apply_layout_mode('portrait', persist=False)
         elif not is_auto and w > h and getattr(self, '_layout_mode', 'standard') == 'portrait':

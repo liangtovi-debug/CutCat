@@ -9,11 +9,19 @@ from lumen.color_output import ExportSettings
 from test_ui import app, window, populate
 
 
+def stub_whole_export(monkeypatch, window, settings):
+    def choose(project, parent, *, marked_range):
+        assert project is window.project and parent is window
+        assert marked_range is None
+        return settings
+    monkeypatch.setattr('lumen.ui.choose_export_settings', choose)
+
+
 @pytest.mark.parametrize('profile,suffix', [('h264_8bit','.mp4'), ('prores_422_hq_10bit','.mov')])
 def test_export_routes_profile_suffix_and_immutable_snapshot(window, tmp_path, monkeypatch, profile, suffix):
     w = window; populate(w, tmp_path)
     expected_grade = w.project.clips[0].grade.exposure
-    monkeypatch.setattr('lumen.ui.choose_export_settings', lambda *_: ExportSettings(profile))
+    stub_whole_export(monkeypatch, w, ExportSettings(profile))
     dialogs=[]
     def filename(*args):
         dialogs.append(args)
@@ -36,6 +44,7 @@ def test_export_routes_profile_suffix_and_immutable_snapshot(window, tmp_path, m
     result = jobs[0][1](threading.Event(),lambda _:None)
     assert result.suffix == suffix
     assert received[0][2]['export_profile']==profile
+    assert received[0][2]['frame_window'] is None
     assert received[0][0] is not w.project
     assert received[0][0].clips[0].grade.exposure == expected_grade
 
@@ -43,7 +52,7 @@ def test_export_routes_profile_suffix_and_immutable_snapshot(window, tmp_path, m
 def test_cancel_profile_never_opens_filename_or_starts_job(window,tmp_path,monkeypatch):
     w=window;populate(w,tmp_path)
     revision=w.revision
-    monkeypatch.setattr('lumen.ui.choose_export_settings',lambda *_:None)
+    stub_whole_export(monkeypatch, w, None)
     monkeypatch.setattr(QFileDialog,'getSaveFileName',lambda *_:pytest.fail('Cancelled profile cannot choose filename'))
     monkeypatch.setattr(w,'start_job',lambda *_:pytest.fail('Cancelled profile cannot start export'))
     w.export_dialog()
@@ -52,7 +61,7 @@ def test_cancel_profile_never_opens_filename_or_starts_job(window,tmp_path,monke
 
 def test_cancel_filename_never_starts_job(window,tmp_path,monkeypatch):
     w=window;populate(w,tmp_path)
-    monkeypatch.setattr('lumen.ui.choose_export_settings',lambda *_:ExportSettings('prores_422_hq_10bit'))
+    stub_whole_export(monkeypatch, w, ExportSettings('prores_422_hq_10bit'))
     monkeypatch.setattr(QFileDialog,'getSaveFileName',lambda *_:('',''))
     monkeypatch.setattr(w,'start_job',lambda *_:pytest.fail('Cancelled filename cannot start export'))
     w.export_dialog()

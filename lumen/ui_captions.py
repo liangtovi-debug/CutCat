@@ -1365,12 +1365,16 @@ class CaptionPanelMixin:
             if not media.has_audio: raise ValueError('This source has no audio stream to transcribe.')
             runtime_text, model_text = self.asr_runtime.text().strip(), self.asr_model.text().strip()
             language = self.asr_language.text().strip() or 'auto'
+            from .model_consumer import CLI, CaptionGuard, manual_runtime_snapshot, selected_pack, verify_selected
+            pack = selected_pack(self, check_disk=True)
             config = None
+            if pack and not runtime_text:
+                raise ValueError(CLI)
             if runtime_text or model_text:
                 if not (runtime_text and model_text):
                     raise ValueError('Choose both local transcription files, or clear both fields to use the installed model.')
                 runtime, model = Path(runtime_text).expanduser(), Path(model_text).expanduser()
-                if not runtime.is_file() or not model.is_file():
+                if not pack and (not runtime.is_file() or not model.is_file()):
                     raise ValueError('Choose an existing whisper.cpp runtime and model file first. Nothing is downloaded automatically.')
                 config = ASRConfig(runtime_path=runtime, model_path=model, language=language, threads=4)
             source_duration = self.project.media_frames(media)
@@ -1382,6 +1386,28 @@ class CaptionPanelMixin:
             selection_context = (self.selected_clip_ids, self.selection_generation)
             settings_key = (self.asr_runtime.text(), self.asr_model.text(),
                             self.asr_language.text(), self.asr_source.currentIndex())
+            if pack:
+                # An approved data file does not authorize an arbitrary executable.
+                # Prompt once per job, with a non-interpreted, complete path.
+                runtime_id = manual_runtime_snapshot(runtime)
+                question = QMessageBox(self)
+                question.setIcon(QMessageBox.Icon.Warning)
+                question.setTextFormat(Qt.TextFormat.PlainText)
+                question.setWindowTitle(tr('Trust this speech runtime for one transcription?'))
+                question.setText(tr('CutCat has not verified this program or its libraries. It will run with your permissions and access the extracted audio. Continue only if you trust the source.'))
+                question.setInformativeText(str(runtime))
+                question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+                question.setDefaultButton(QMessageBox.StandardButton.No)
+                answer = question.exec()
+                question.deleteLater()
+                if (answer != QMessageBox.StandardButton.Yes or self.closing or getattr(self, 'asr_job', None)
+                        or settings_key != (self.asr_runtime.text(), self.asr_model.text(),
+                                            self.asr_language.text(), self.asr_source.currentIndex())
+                        or project_context != (self.editor, self.project, self.revision)
+                        or tab_epoch != self._preview_tab_epoch or not self._preview_tab_is_current()
+                        or (clip is not None and selection_context != (self.selected_clip_ids, self.selection_generation))
+                        or (clip is None and bin_generation != self._asr_bin_generation)):
+                    return
             def operation(cancel, progress):
                 bounds = ({'source_start': clip.source_in / fps,
                            'source_end': clip.source_out / fps} if clip else {})
@@ -1389,6 +1415,10 @@ class CaptionPanelMixin:
                 if resolved is None:
                     from .asr_builtin import packaged_asr_config
                     resolved = replace(packaged_asr_config(cancel), language=language)
+                elif pack:
+                    guard = CaptionGuard(runtime, runtime_id, model, verify_selected(model, cancel))
+                    guard.check()
+                    resolved = replace(config, caption_guard=guard)
                 segments = transcribe(source, resolved, progress=progress, cancel=cancel, **bounds)
                 collapsed = []
                 captions = segments_to_captions(segments, fps, time_map=clip.timing if clip else None,

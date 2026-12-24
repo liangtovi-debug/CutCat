@@ -1,6 +1,8 @@
 """Wave 4 tests: Visual Color Node Strip + Offline Brand Kit + Open-Source Model Hub + FFmpeg Setup Diagnostics."""
 from __future__ import annotations
 
+from hashlib import sha256
+
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -47,7 +49,10 @@ def test_model_hub_import_and_sha256_verification(tmp_path):
     fake_model.write_bytes(b'CUTCAT_MODEL_TEST_PAYLOAD' * 128)
     dest, sha = import_local_model(spec, fake_model, root=tmp_path)
     assert len(sha) == 64
-    assert installed_model_file(spec, root=tmp_path) == dest
+    assert dest.read_bytes() == fake_model.read_bytes()
+    assert sha == sha256(fake_model.read_bytes()).hexdigest()
+    # A locally calculated digest cannot authenticate an arbitrary file.
+    assert installed_model_file(spec, root=tmp_path) is None
 
 
 def test_ffmpeg_environment_inspect_and_custom_config_persistence(tmp_path):

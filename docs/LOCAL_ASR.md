@@ -1,11 +1,45 @@
 # Local speech recognition
 
 Lumen can use a **user-selected, trusted whisper.cpp CLI executable** and a
-**user-selected Whisper GGML model file**. Nothing is downloaded by the app.
+**user-selected Whisper GGML model file**. Model downloads require a separate user action in Settings.
 No recording, audio extraction, transcript, or media file is uploaded. Runtime
 selection is executable-code selection: obtain it from the official project and
 check its provenance. A malicious selected executable can act with your account's
 permissions; Lumen is not a security sandbox for that executable.
+
+## Mac model library
+
+In Settings choose **Download local AI models in one click** or **Open-Source
+Model Manager**. Select a local folder, including a mounted external disk.
+The suggested file depends on memory, CPU count and free space. The space
+check reserves twice the model size plus 8 GiB on the Mac startup data disk
+or 256 MiB on another disk. These are storage and hardware heuristics.
+
+The two multilingual MIT model files come from the whisper.cpp publisher.
+The links below identify immutable releases. The program checks the complete
+byte count and SHA-256 during storage and again before transcription.
+
+| Release | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [Base Q5_1](https://huggingface.co/ggerganov/whisper.cpp/blob/f281eb45af861ab5e5297d23694b7d46e090c02c/ggml-base-q5_1.bin) | 59,707,625 | 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 |
+| [Small Q5_1](https://huggingface.co/ggerganov/whisper.cpp/blob/0b364b566045a405be7225ee1e415a073e04da77/ggml-small-q5_1.bin) | 190,085,487 | ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb |
+
+Confirm **Download model** or **Import file**. Existing files remain in place.
+After reopening the library, select **Verify again** to recheck an existing file.
+A verified model can be selected with **Use for subtitles**. This updates the
+automatic subtitle model path only. Keep external storage connected.
+On exFAT a newly created destination may be visible during the exclusive copy.
+An interrupted copy may need manual inspection after a crash or drive removal.
+
+Mac model downloads contain data only. Use Component Diagnostics to point to
+a separately trusted [whisper-cli](https://github.com/ggml-org/whisper.cpp).
+The app requests consent for each manual CLI invocation with a managed selection.
+The executable and its libraries remain the user's trust decision.
+The verified Windows x64 installer is separate. Voice commands and automatic
+movie planning still require their own supported runtime setup.
+Other types are stored as unverified files. Check each file's source and
+license independently before manual use. Legacy manual selections remain
+manual, including after explicitly saving a different model path.
 
 ## 2026-10-17 local revalidation
 

@@ -5,6 +5,11 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Use the original selected model path without aliases or links.': '请使用最初选择的模型路径，不要使用别名或链接。',
+    'Component settings changed. Reopen setup and try again.': '组件设置已变更，请重新打开设置后再试。',
+    'Cannot verify the selected subtitle model. Check the drive and verify the model again.': '无法核验所选字幕模型。请检查存储盘并重新核验该模型。',
+    'Choose a trusted local whisper.cpp executable in Local AI component setup.': '请在“本地 AI 组件设置”中选择可信的本地 whisper.cpp 可执行程序。',
+    'Cannot safely update local component settings. Check the existing file and its folder.': '无法安全更新本地组件设置。请检查原设置文件及其所在目录。',
     'Not enough continuous audio on both sides of this cut. Trim the sources or shorten the crossfade.': '切点一侧或两侧的连续音频余量不足。请多留出素材余量或缩短淡化时长。',
     'Remove the conflicting manual fade before applying this audio crossfade.': '切点附近已有手动淡化。请先移除冲突的手动淡化。',
     'Unmute both clips before adding an audio crossfade.': '添加交叉淡化前请取消两段音频的静音。',

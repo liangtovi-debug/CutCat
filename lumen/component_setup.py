@@ -16,6 +16,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import unicodedata
 from typing import Mapping
 
 from .file_identity import is_plain_file, path_matches_descriptor, same_file_state
@@ -224,33 +225,94 @@ def _preferences(settings):
     return result
 
 
-def load_preferences(path):
-    """Read a bounded, versioned application-local preference file."""
+def same_model_path(saved, requested, *, check_disk=False):
+    """Changing path spelling must not silently remove a managed model pin."""
+    if not saved or not requested:
+        return False
+
+    def spelling(raw):
+        path = os.path.normpath(os.path.expanduser(raw.strip()))
+        if sys.platform == 'darwin':
+            return unicodedata.normalize('NFD', path).casefold()
+        return os.path.normcase(path)
+
+    if spelling(saved) == spelling(requested):
+        return True
+    if check_disk:
+        try:
+            return _path(saved).samefile(_path(requested))
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def _unique_mapping(items):
+    mapping = dict(items)
+    if len(items) != len(mapping):
+        raise ValueError('Invalid component preferences format.')
+    return mapping
+
+
+def preference_document(path):
+    """Read the complete bounded document, retaining older or future keys."""
     path = _path(path)
     try:
-        # Reading at most 64 KiB also rejects special files before opening.
-        prefix, _ = _read_file(path, MAX_PREFERENCES_BYTES, prefix_limit=MAX_PREFERENCES_BYTES)
-        if path.stat().st_size > len(prefix):
-            raise ValueError('Component preferences exceed the size limit.')
-        try:
-            data = json.loads(prefix)
-        except RecursionError as exc:
-            raise ValueError('Invalid component preferences format.') from exc
-        if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('settings'), dict):
-            raise ValueError('Invalid component preferences format.')
-        return _preferences(data['settings'])
+        path.lstat()
     except FileNotFoundError:
         return {}
+    prefix, _ = _read_file(path, MAX_PREFERENCES_BYTES, prefix_limit=MAX_PREFERENCES_BYTES)
+    try:
+        data = json.loads(prefix, object_pairs_hook=_unique_mapping)
+    except RecursionError as exc:
+        raise ValueError('Invalid component preferences format.') from exc
+    if (not isinstance(data, dict) or type(data.get('version')) is not int
+            or data['version'] != 1 or not isinstance(data.get('settings'), dict)):
+        raise ValueError('Invalid component preferences format.')
+    _preferences(data['settings'])
+    if 'subtitle_pack_sha256' in data:
+        from .asr_builtin import _MODELS
+        model = Path(data['settings'].get('asr_model', ''))
+        if (not model.is_absolute() or model.name not in _MODELS
+                or data['subtitle_pack_sha256'] != _MODELS[model.name]):
+            raise ValueError('Invalid component preferences format.')
+    return data
 
 
-def save_preferences(path, settings):
-    """Atomically persist paths only. Does not alter feature runtime settings."""
+def load_preferences(path):
+    """Return only allowlisted component settings to the UI."""
+    document = preference_document(path)
+    return _preferences(document['settings']) if document else {}
+
+
+def save_preferences(path, settings, *, subtitle_pin=None, expected=None):
+    """Atomically persist paths and preserve stored settings this edit does not own."""
     path = _path(path)
-    data = json.dumps({'version': 1, 'settings': _preferences(settings)}, ensure_ascii=True).encode('utf-8')
+    original = preference_document(path)
+    if expected is not None and original != expected:
+        raise ValueError('Component settings changed. Reopen setup and try again.')
+    previous = original.get('settings', {})
+    fields = _preferences(settings)
+    if subtitle_pin is not None:
+        from .asr_builtin import _MODELS
+        model = Path(fields['asr_model'])
+        if not model.is_absolute() or _MODELS.get(model.name) != subtitle_pin:
+            raise ValueError('Invalid component preferences format.')
+        # Never commit transient edits in other panels when selecting a model.
+        document = {**original, 'version': 1, 'subtitle_pack_sha256': subtitle_pin,
+                    'settings': {**previous, 'asr_model': fields['asr_model']}}
+    else:
+        document = {**original, 'version': 1, 'settings': {**previous, **fields}}
+        if 'subtitle_pack_sha256' in original and fields['asr_model'] != previous['asr_model']:
+            if same_model_path(previous['asr_model'], fields['asr_model'], check_disk=True):
+                raise ValueError('Use the original selected model path without aliases or links.')
+            document.pop('subtitle_pack_sha256', None)
+    data = json.dumps(document, ensure_ascii=True, allow_nan=False).encode('utf-8')
     if len(data) > MAX_PREFERENCES_BYTES:
         raise ValueError('Component preferences exceed the size limit.')
+    if path.parent.resolve() != path.parent:
+        raise ValueError('Preference file must not be a symbolic link.')
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
+    if path.is_symlink() or path.parent.resolve(strict=True) != path.parent:
         raise ValueError('Preference file must not be a symbolic link.')
     fd, temporary = tempfile.mkstemp(prefix='.component-setup-', dir=path.parent)
     try:
@@ -258,6 +320,8 @@ def save_preferences(path, settings):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        if path.parent.resolve(strict=True) != path.parent or preference_document(path) != original:
+            raise ValueError('Component settings changed. Reopen setup and try again.')
         os.replace(temporary, path)
     finally:
         try:

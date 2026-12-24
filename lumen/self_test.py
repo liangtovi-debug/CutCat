@@ -265,8 +265,10 @@ def _self_test_window(folder):
     from .ui import MainWindow
     # Qt's default application-data directory is not a smoke-test sandbox.
     # Keep synthetic recovery state alongside the isolated preferences.
+    settings = QSettings(str(folder / 'ui-settings.ini'), QSettings.Format.IniFormat)
+    settings.setValue('updates/check_on_start', False)
     return MainWindow(
-        workspace_settings=QSettings(str(folder / 'ui-settings.ini'), QSettings.Format.IniFormat),
+        workspace_settings=settings,
         recovery_root=folder / 'recovery',
     )
 
@@ -425,6 +427,7 @@ def _run(folder):
         from .model import Editor
         window = _self_test_window(folder)
         screenshots = []
+        hub_smoke = None
         try:
             window.editor = Editor(project); window.refresh(); window.select_clip('clip')
             window.resize(1920, 1080); window.show()
@@ -540,6 +543,9 @@ def _run(folder):
                 window, stabilized_project, stabilized_preview, folder, screenshots))
             restoration_report.update(capture_restoration_ui(
                 window, restored_project, restored_preview, folder, screenshots))
+            if os.environ.get('CUTCAT_REQUIRE_MODEL_SMOKE') == '1':
+                from .model_hub_smoke import run_model_checks
+                hub_smoke = run_model_checks(window, folder)
         finally:
             window.dirty = False; window.close(); app.processEvents()
         from .audio_timing import ensure_retime_audio_capability
@@ -563,6 +569,8 @@ def _run(folder):
                   'restoration_runtime_checks': restoration_report,
                   'color_pipeline_runtime_checks': color_report,
                   'physical_audio_output_tested': False, 'model_inference_tested': False}
+        if hub_smoke is not None:
+            result['model_hub_smoke'] = hub_smoke
         from .beta5_smoke import verify_beta5
         result['beta5'] = verify_beta5(folder, scene)
         result['model_inference_tested'] = result['beta5']['modnet_inference']

@@ -1,6 +1,7 @@
 """Packaged local speech recognition. No PATH lookup or automatic downloads."""
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 from .asr import ASRCancelled, ASRConfig, ASRError, _cancelled
@@ -28,7 +29,32 @@ MISSING = 'No verified local subtitle model is installed. On Windows x64 use Set
 INVALID = 'The local subtitle component could not be verified. No transcription was started.'
 
 
+def _darwin_info(key):
+    import ctypes
+    # Read numeric data from this kernel, never a PATH-selected executable.
+    try:
+        query = ctypes.CDLL(None).sysctlbyname
+        query.argtypes = (ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                          ctypes.c_void_p, ctypes.c_size_t)
+        data = ctypes.create_string_buffer(256)
+        length = ctypes.c_size_t(len(data))
+        if query(key, data, ctypes.byref(length), None, 0) == 0:
+            return data.raw[:length.value]
+    except (AttributeError, OSError):
+        pass
+    return b''
+
+
+def processor_name():
+    if sys.platform == 'darwin':
+        return _darwin_info(b'machdep.cpu.brand_string').rstrip(b'\0').decode('utf-8', 'replace')
+    return ''
+
+
 def physical_memory_bytes():
+    if sys.platform == 'darwin':
+        data = _darwin_info(b'hw.memsize')
+        return int.from_bytes(data, sys.byteorder) if len(data) == 8 else 0
     if os.name != 'nt':
         return 0
     import ctypes

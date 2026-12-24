@@ -73,8 +73,10 @@ def tls_pair(tmp_path_factory):
         pytest.skip('disposable TLS fixture needs OpenSSL CLI and Qt TLS support')
     root = tmp_path_factory.mktemp('catalog-cert')
     cert, key = root/'localhost.pem', root/'localhost-key.pem'
+    # Give the disposable localhost identity an explicit TLS server purpose.
     subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256',
                     '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+                    '-addext', 'extendedKeyUsage=serverAuth',
                     '-keyout', str(key), '-out', str(cert)], capture_output=True, check=True, timeout=15)
     return cert, key
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import os
@@ -85,7 +86,7 @@ class TrustedRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url, target, size, sha, *, cancel, progress):
+def fetch(url, target, size, sha, *, cancel, progress, output_stream=None):
     if not _https_host(url):
         raise ASRError('An unexpected download address was blocked.')
     opener = build_opener(TrustedRedirects())
@@ -94,7 +95,10 @@ def fetch(url, target, size, sha, *, cancel, progress):
     digest = hashlib.sha256()
     deadline = time.monotonic() + 20 * 60
     _cancelled(cancel)
-    with opener.open(request, timeout=15) as source, target.open('xb') as output:
+    # The library manager owns its staged descriptor through rollback.
+    # The Windows pack installer still exclusively creates its own target.
+    with (opener.open(request, timeout=15) as source,
+          (target.open('xb') if output_stream is None else nullcontext(output_stream)) as output):
         while True:
             _cancelled(cancel)
             if time.monotonic() > deadline:

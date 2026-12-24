@@ -137,7 +137,7 @@ def decoder_identity(cancel, error_type, cancelled_type):
 
 
 def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
-                        error_type, cancelled_type):
+                        error_type, cancelled_type, *, bounded_input=False):
     """Measure the actual unpadded decoder geometry without guessing SAR/rotation.
 
     FFmpeg resolves its own autorotation, scale-expression truncation and aspect
@@ -145,6 +145,11 @@ def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
     its pixel payload is discarded and is never used as a restoration input.
     Both the probe and the delivered decoder use the identical spatial chain.
     """
+    restrictions = []
+    if bounded_input:
+        from .source_viewer import MAX_SOURCE_PIXELS, SAFE_INPUT_FORMATS
+        restrictions = ['-format_whitelist', SAFE_INPUT_FORMATS, '-max_pixels', str(MAX_SOURCE_PIXELS),
+                        '-filter_threads', '1']
     began = time.monotonic()
     process = None
     with tempfile.TemporaryFile() as result, tempfile.TemporaryFile() as log:
@@ -153,7 +158,8 @@ def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
                 raise cancelled_type('Render cancelled.')
             process = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1',
-                '-protocol_whitelist', 'file,pipe', '-i', str(source), '-map', '0:V:0', '-an',
+                '-protocol_whitelist', 'file,pipe',
+                *restrictions, '-i', str(source), '-map', '0:V:0', '-an',
                 '-vf', ','.join(spatial_filters), '-frames:v', '1', '-c:v', 'rawvideo',
                 '-threads', '1', '-pix_fmt', 'rgb48le', '-f', 'framecrc', 'pipe:1'],
                 stdout=result, stderr=log)

@@ -5,6 +5,14 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Cannot convert the overlay frame.': '无法转换叠加画面。',
+    'Invalid Auto-Reframe result. Analyze the selected clip again.': '重构图结果无效，请重新分析所选片段。',
+    'Select one original video clip for Auto-Reframe.': '请选择一个原始视频片段进行重构图。',
+    'Existing motion or picture-in-picture framing is protected. Choose a clip without these edits.': '已保护现有运动或画中画构图。请选择不含这些编辑的片段。',
+    'Auto-Reframe cannot combine with transitions, stabilization, interpolation, masks, keying, blending, fisheye or mirror split.': '暂不支持为带转场、防抖、补帧、蒙版、抠像、混合模式、鱼眼或镜像分屏的片段重构图。',
+    'Filling this canvas requires more than 4× zoom. Choose a different aspect ratio or rotation.': '填满画布需要超过 4 倍缩放。请选择其他画幅比例或旋转角度。',
+    'Auto-Reframe could not decode the requested frames. Check the source or shorten the clip.': '重构图无法完整解码所需画面，请检查素材或缩短片段。',
+    'Source changed during Auto-Reframe. Analyze the clip again.': '重构图期间素材已变化，请重新分析片段。',
     'The creative LUT changed while it was being read.': '读取风格 LUT 时文件发生了变化。',
     'Cannot read creative LUT file.': '无法读取风格 LUT 文件。',
     'A creative LUT must be a regular file.': '风格 LUT 必须是常规文件。',

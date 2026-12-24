@@ -2617,11 +2617,15 @@ class Editor:
             return candidate
         return self._commit(change)
 
-    def set_canvas_size(self, width: int, height: int) -> None:
+    @staticmethod
+    def _validate_canvas_size(width: int, height: int) -> None:
         if (type(width) is not int or type(height) is not int
                 or width < 2 or height < 2 or width % 2 or height % 2
                 or width > 7680 or height > 7680):
             raise ValueError("Canvas width and height must be even integers between 2 and 7680")
+
+    def set_canvas_size(self, width: int, height: int) -> None:
+        self._validate_canvas_size(width, height)
         if (self.project.width, self.project.height) == (width, height) and not self.project.auto_match_first_clip:
             return
         def change():
@@ -2630,6 +2634,83 @@ class Editor:
             self.project.auto_match_first_clip = False
             self.project.validate()
         self._commit(change)
+
+    def check_auto_reframe(self, clip_id: str, width: int, height: int) -> None:
+        """Preflight both before decoding and at the transaction boundary."""
+        self._assert_owner()
+        self._validate_canvas_size(width, height)
+        clip = self._clip(clip_id)
+        media = next(m for m in self.project.media if m.id == clip.media_id)
+        if (not self.project.is_video_track(clip.track) or not media.has_video
+                or media.compound_id or not media.width or not media.height):
+            raise ValueError("Select one original video clip for Auto-Reframe.")
+        if self.project.is_track_edit_locked(clip.track):
+            raise ValueError("Track is edit-locked. Unlock the track before editing it.")
+        if ((width, height) != (self.project.width, self.project.height)
+                and any(self.project.is_track_edit_locked(c.track) for c in self.project.clips)):
+            raise ValueError("Unlock populated tracks before changing project dimensions or frame rate")
+        if (clip.motion_keyframes or clip.transform.x or clip.transform.y
+                or clip.transform.scale != 1 or clip.composite.split_side
+                or clip.composite.transparent_outside_transform):
+            raise ValueError("Existing motion or picture-in-picture framing is protected. Choose a clip without these edits.")
+        # These operations change the visible foreground before the transform.
+        # Do not track the untouched decoder frame on their behalf.
+        from .foreground_matting import cutout_spans
+        if (clip.stabilization.enabled or clip.frame_interpolation != "none"
+                or clip.composite.blend_mode != "normal" or clip.mask.is_active()
+                or clip.spatial_key.is_active() or cutout_spans(self.project, clip)
+                or any(e.enabled and e.amount > 0 and (e.kind.startswith("chroma_key")
+                       or e.kind in ("mirror_split", "fisheye_lens")) for e in clip.effects)
+                or any(clip_id in (t.left_clip_id, t.right_clip_id) for t in self.project.video_transitions)):
+            raise ValueError("Auto-Reframe cannot combine with transitions, stabilization, interpolation, masks, keying, blending, fisheye or mirror split.")
+        if clip.duration > 18000:
+            raise ValueError("Track up to 18000 frames at once.")
+
+    def apply_auto_reframe(self, clip_id: str, keys: list[ClipMotionKeyframe],
+                           width: int, height: int, *, on_changed=None) -> bool:
+        """Publish only canvas and selected motion, including one Undo record."""
+        self.check_auto_reframe(clip_id, width, height)
+        validate_motion_keyframes(keys)
+        clip = self._clip(clip_id)
+        error = "Invalid Auto-Reframe result. Analyze the selected clip again."
+        if (not keys or keys[0].frame != 0 or keys[-1].frame != clip.duration - 1
+                or any(k.opacity != clip.composite.opacity or k.scale < 1
+                       or k.scale != keys[0].scale for k in keys)):
+            raise ValueError(error)
+
+        # Work on a detached project even when the last validation/GUI update
+        # fails. Do not leave a partially edited object with another owner.
+        current = self.project
+        candidate = deepcopy(current)
+        if (candidate.width, candidate.height) != (width, height):
+            candidate.width, candidate.height = width, height
+            candidate.auto_match_first_clip = False
+        selected = next(c for c in candidate.clips if c.id == clip_id)
+        selected.motion_keyframes = deepcopy(keys)
+
+        def change():
+            self._project = deepcopy(candidate)
+
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            revision, undo_size, redo = self.revision, len(self._undo), self._redo.copy()
+            try:
+                self._commit(change)
+                self.__transaction_active = True
+                if on_changed is not None:
+                    on_changed()
+                if self.project != candidate or self.revision != revision + 1:
+                    raise ValueError(error)
+            except BaseException:
+                self._project = current
+                del self._undo[undo_size:]
+                self._redo[:] = redo
+                self.revision = revision
+                raise
+            finally:
+                self.__transaction_active = False
+        return True
 
     def apply_movie_draft(self, draft: Project, *, on_changed=None) -> None:
         """Replace the timeline with one generated movie, preserving this session.

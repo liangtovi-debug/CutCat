@@ -1,5 +1,6 @@
 """HDR hard-cut master workflow."""
 ERROR_ZH_CN = {
+    'For HDR karaoke, turn off the caption box and shadow or export in SDR.': 'HDR 逐字高亮需要关闭字幕背景框和阴影，也可改用 SDR 导出。',
     'HDR mastering and content-light metadata must be complete, valid and identical on all source frames and clips.': 'HDR 母版显示与内容亮度元数据必须完整有效，所有素材和每一帧的数值都要一致。',
     'Static HDR metadata requires unrotated HEVC Main 10 source cuts without subtitles or an output trim.': '保留静态 HDR 元数据只支持未旋转的 HEVC Main 10 原色硬切，请移除字幕并关闭导出调色。',
     'Dolby Vision, dynamic HDR and unrecognized HDR metadata cannot be preserved by this export.': '当前导出无法保留杜比视界、动态 HDR 或未识别的 HDR 元数据，已停止导出。',

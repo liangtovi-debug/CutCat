@@ -434,9 +434,10 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
                 from .caption_render import caption_filters
                 limited = deepcopy(project)
                 limited.captions = list(captions)
-                filters = caption_filters(limited, directory, check=guard.is_set)
-                filters = [f.replace('gte(n,', f'gte({timeline_frame},').replace('lt(n,', f'lt({timeline_frame},')
-                           for f in filters]
+                # The one-frame graph sees n=0. Rebase the cue clock itself
+                # so position, highlight and enable all use the same frame.
+                filters = caption_filters(limited, directory, check=guard.is_set,
+                                          frame_offset=timeline_frame)
                 graph += [f'[{video}]' + ','.join(filters) + '[captioned]']
                 video = 'captioned'
             graph += [f'[{video}]trim=end_frame=1,setpts=PTS-STARTPTS,format=yuv420p,'

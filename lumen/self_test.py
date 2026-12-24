@@ -427,6 +427,7 @@ def _run(folder):
         from .model import Editor
         window = _self_test_window(folder)
         screenshots = []
+        galleries = {} if os.environ.get('CUTCAT_REQUIRE_KARAOKE_SMOKE') == '1' else None
         hub_smoke = None
         try:
             window.editor = Editor(project); window.refresh(); window.select_clip('clip')
@@ -448,6 +449,9 @@ def _run(folder):
             for locale in ('zh-CN', 'en'):
                 window.set_ui_language(locale, persist=False)
                 for _ in range(5): app.processEvents()
+                if galleries is not None:
+                    from .karaoke_smoke import gallery_snapshot
+                    galleries[locale] = gallery_snapshot(window, locale)
                 if locale == 'zh-CN' and not qt_translation_loaded():
                     raise RuntimeError('Frozen standard-dialog Chinese translation was not loaded')
                 if not window.windowTitle().endswith(display_name(locale)):
@@ -571,6 +575,10 @@ def _run(folder):
                   'physical_audio_output_tested': False, 'model_inference_tested': False}
         if hub_smoke is not None:
             result['model_hub_smoke'] = hub_smoke
+        if galleries is not None:
+            from .karaoke_smoke import karaoke_checks
+            result['caption_galleries'] = galleries
+            result['karaoke'] = karaoke_checks(folder, project.caption_style)
         if os.environ.get('CUTCAT_REQUIRE_SCOPE_SMOKE') == '1':
             from .scope_smoke import scope_checks
             result['scope_deck'] = scope_checks(folder)

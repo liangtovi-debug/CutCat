@@ -7103,6 +7103,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         # They must not move a just-requested seek back to the previous frame.
         if self._pending_seek_frame is not None:
             return
+        # Qt's coarse millisecond clock can lag *or* lead QVideoSink, even
+        # after pause. Once an image is accepted it owns the stepping clock.
+        if self.reference_capture_available():
+            return
         frame = min(max(0, self.project.duration_frames - 1), round(milliseconds * float(self.project.fps) / 1000))
         self.display_playhead(frame)
 
@@ -7253,6 +7257,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self._pending_seek_frame = None
         self._last_accepted_frame = provenance.timeline_frame
         self.video.set_image(image, provenance)
+        # Use the validated image PTS, including the final frame before
+        # pause. display_playhead never queues a new decoder seek.
+        if self.timeline.playhead != provenance.timeline_frame:
+            self.display_playhead(provenance.timeline_frame)
         self.update_reference_controls()
 
     def start_job(self, label, operation, success, kind, *, before_start=None, is_current=None):

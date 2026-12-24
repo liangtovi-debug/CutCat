@@ -620,7 +620,11 @@ def test_main_range_header_preserves_scopes_and_comparison_text_at_minimum_windo
     w.main_split.setSizes([210, 450, 320])
     pump(app, .2)
     assert (w.width(), w.height()) == (1000, 700)
-    assert w.range_preview_button.geometry().top() == w.preview_mode_choice.geometry().top()
+    # The two toolbar groups have different parents. Measure both in window coordinates.
+    def bounds(control):
+        return QRect(control.mapTo(w, QPoint(0, 0)), control.size())
+
+    assert bounds(w.range_preview_button).top() == bounds(w.preview_mode_choice).top()
     assert w.range_preview_button.visibleRegion().boundingRect() == w.range_preview_button.rect()
     assert w.video.visibleRegion().boundingRect() == w.video.rect()
     assert all(child.visibleRegion().boundingRect() == child.rect()
@@ -630,7 +634,9 @@ def test_main_range_header_preserves_scopes_and_comparison_text_at_minimum_windo
     siblings = (w.range_preview_button, w.play_button, w.preview_button,
                 w.final_frame_preview_button, w.reference_controls)
     assert combo.visibleRegion().boundingRect() == combo.rect()
-    assert all(not combo.geometry().intersects(widget.geometry()) for widget in siblings)
+    for widget in siblings:
+        assert widget.isVisible() and w.rect().contains(bounds(widget))
+        assert not bounds(combo).intersects(bounds(widget)), (bounds(combo), bounds(widget))
     assert combo.parentWidget().childAt(combo.geometry().topRight() + QPoint(-7, 12)) is combo
     option = QStyleOptionComboBox(); combo.initStyleOption(option)
     contents = combo.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,

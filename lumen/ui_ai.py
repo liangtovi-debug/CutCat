@@ -4,7 +4,7 @@ from dataclasses import asdict
 import difflib
 import json
 from pathlib import Path
-from PySide6.QtCore import QMetaObject, QObject, QStandardPaths, Qt, Signal, Slot
+from PySide6.QtCore import QMetaObject, QObject, QStandardPaths, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFileDialog,QFormLayout,QGridLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QSizePolicy,QVBoxLayout,QWidget)
 from .ai_config_store import (
     default_ai_config_path, load_api_session, load_mcp_preferences,
@@ -104,6 +104,42 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             except Exception:
                 pass
         return default_ai_config_path()
+
+    def _ai_width_requested(self, *_):
+        if not self._ai_width_timer.isActive():
+            self._ai_width_timer.start()
+
+    def _ai_width_dragged(self, *_):
+        if self.active_asset_panel() is self.ai_panel:
+            # Do not undo a deliberate adjustment or fight an ongoing drag.
+            self._ai_width_manual = True
+            self._ai_width_loan = None
+
+    def _fit_ai_review(self):
+        if self.closing:
+            return
+        split, scroll = self.main_split, self.ai_panel
+        sizes = split.sizes()
+        active = self.active_asset_panel() is scroll
+        if not active:
+            self._ai_width_manual = False
+            if self._ai_width_loan and sizes == self._ai_width_loan[1]:
+                split.setSizes(self._ai_width_loan[0])
+            self._ai_width_loan = None
+            return
+        if (self._ai_width_manual or not scroll.isVisible() or len(sizes) != 3
+                or not all(sizes) or self.left_asset_stack.maximumWidth() == self.left_asset_stack.minimumWidth()):
+            return
+        # The rail and scrollbar consume part of the left pane. Use the
+        # actual viewport and translated layout, not the overall tab width.
+        extra = scroll.widget().minimumSizeHint().width() - scroll.viewport().width()
+        left, viewer, right = sizes
+        floor = max(self.viewer_card.minimumWidth(), self.viewer_card.minimumSizeHint().width())
+        if extra <= 0 or viewer - extra < floor:
+            return  # Keep native scrolling if the viewer needs that space.
+        initial = self._ai_width_loan[0] if self._ai_width_loan and self._ai_width_loan[1] == sizes else sizes
+        split.setSizes([left + extra, viewer - extra, right])
+        self._ai_width_loan = (initial, split.sizes())
 
     def build_ai_panel(self):
         from .api_settings import ApiSettingsSession
@@ -291,16 +327,12 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         sform=QFormLayout(search); sform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.ai_query=QLineEdit(); self.ai_query.setPlaceholderText(tr('Find a topic, even with different words')); self.ai_query.setToolTip(search_tip)
         sform.addRow(self.ai_query)
-        s_btns = QHBoxLayout(); s_btns.setSpacing(4)
         self.ai_index_button=self._button(tr('Build / refresh subtitle index'),self.build_semantic_index)
         self.ai_index_button.setToolTip(tr('Index saved subtitles locally with MiniLM so you can search by meaning.'))
         self.ai_search_button=self._button(tr('Search saved subtitles'),self.search_subtitles,True)
         self.ai_search_button.setToolTip(search_tip)
-        for btn in (self.ai_index_button, self.ai_search_button):
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        s_btns.addWidget(self.ai_index_button, 1); s_btns.addWidget(self.ai_search_button, 1)
-        sform.addRow(s_btns)
+        sform.addRow(self.ai_index_button)
+        sform.addRow(self.ai_search_button)
         self.ai_search_status=QLabel(tr('No index yet. Results always point to real saved subtitles.'))
         self.ai_search_status.setWordWrap(True); self.ai_search_status.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
         self.ai_search_status.setToolTip(search_tip)
@@ -338,16 +370,12 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.ai_warning.setWordWrap(True); self.ai_warning.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
         self.ai_warning.setToolTip(proof_tip)
         pform.addRow(self.ai_warning)
-        p_btns = QHBoxLayout(); p_btns.setSpacing(4)
         self.ai_revision_button=self._button(tr('Preview revised text'),self.preview_ai_revision)
         self.ai_apply_button=self._button(tr('Apply reviewed text only'),self.apply_ai_suggestion)
-        for btn in (self.ai_revision_button, self.ai_apply_button):
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.ai_revision_button.setToolTip(tr('Stage your edited text as a reviewable proposal before applying.'))
         self.ai_apply_button.setToolTip(tr('Replace only subtitle text; ID, timing and language stay unchanged (single Undo).'))
-        p_btns.addWidget(self.ai_revision_button, 1); p_btns.addWidget(self.ai_apply_button, 1)
-        pform.addRow(p_btns)
+        pform.addRow(self.ai_revision_button)
+        pform.addRow(self.ai_apply_button)
         reject_btn = self._button(tr('Reject / cancel subtitle suggestion'),self.cancel_controlled_edits)
         reject_btn.setToolTip(tr('Discard the current unapplied subtitle suggestion without touching the project.'))
         pform.addRow(reject_btn)
@@ -377,6 +405,15 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         # Only primary window (not secondary draft/compound tabs) auto-starts the localhost MCP server.
         if mcp_enabled and not getattr(self, '_protected_draft_projects', ()):
             self.mcp_server_toggle.setChecked(True)
+        # A queued pass measures the final layout after a stack or locale change.
+        self._ai_width_loan = None
+        self._ai_width_manual = False
+        self._ai_width_timer = QTimer(scroll)
+        self._ai_width_timer.setSingleShot(True)
+        self._ai_width_timer.timeout.connect(self._fit_ai_review)
+        self.left_asset_stack.currentChanged.connect(self._ai_width_requested)
+        scroll.horizontalScrollBar().rangeChanged.connect(self._ai_width_requested)
+        self.main_split.splitterMoved.connect(self._ai_width_dragged)
         return scroll
 
     def _refresh_agent_and_mcp_status(self, *_):

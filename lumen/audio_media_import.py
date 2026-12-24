@@ -53,7 +53,10 @@ def _url_name(url: str, content_type: str = '') -> str:
     name = _safe_name(path_name, '')
     if Path(name).suffix.lower() in _AUDIO_EXTENSIONS | _VIDEO_EXTENSIONS:
         return name
-    ext = mimetypes.guess_extension((content_type or '').split(';', 1)[0].strip().lower()) or '.bin'
+    mime = (content_type or '').split(';', 1)[0].strip().lower()
+    # macOS may only register audio/x-wav. This is a filename hint;
+    # publication still requires probing the actual local media.
+    ext = '.wav' if mime in ('audio/wav', 'audio/x-wav') else mimetypes.guess_extension(mime) or '.bin'
     if ext == '.oga':
         ext = '.ogg'
     if ext not in _AUDIO_EXTENSIONS | _VIDEO_EXTENSIONS:

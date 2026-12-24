@@ -179,13 +179,16 @@ def _settings(project):
                 asdict(item.speech_provenance) if item.speech_provenance else None,
                 asdict(item.sound_provenance) if item.sound_provenance else None)
                for key, item in sorted(media.items()) if key in {clip.media_id for clip in clips}]
-    return {'fps': [project.fps_num, project.fps_den], 'end': project.duration_frames,
-            'master_gain_db': float(project.master_gain_db),
-            'audio_strips': {key: asdict(strip) for key, strip in project.audio_strips.items()},
-            'clips': rows, 'media': entries, 'timing_algorithm': AUDIO_TIMING_ALGORITHM,
-            'analysis_algorithm': ANALYSIS_ALGORITHM,
-            'mix_order_algorithm': AUDIO_MIX_ORDER_ALGORITHM,
-            'audio_gain_algorithm': AUDIO_GAIN_ALGORITHM_ID}, active
+    settings = {'fps': [project.fps_num, project.fps_den], 'end': project.duration_frames,
+                'master_gain_db': float(project.master_gain_db),
+                'audio_strips': {key: asdict(strip) for key, strip in project.audio_strips.items()},
+                'clips': rows, 'media': entries, 'timing_algorithm': AUDIO_TIMING_ALGORITHM,
+                'analysis_algorithm': ANALYSIS_ALGORITHM,
+                'mix_order_algorithm': AUDIO_MIX_ORDER_ALGORITHM,
+                'audio_gain_algorithm': AUDIO_GAIN_ALGORITHM_ID}
+    if project.audio_crossfades:
+        settings['audio_crossfades'] = [asdict(xf) for xf in project.audio_crossfades]
+    return settings, active
 
 
 def _hash_json(value):
@@ -659,6 +662,10 @@ def analyze_audio(project, cancel: Cancel = None, *, limits: AnalysisLimits | No
                     checked[key] = replace(item, path=str(target))
             finally:
                 _SNAPSHOT_LOCK.release()
+            if owned.audio_crossfades:
+                from .audio_crossfade import verify_overlap_sources
+                # Verify the very same private snapshots used for measurement.
+                verify_overlap_sources(owned, checked, check_cancel=budget.check)
             plan = compile_audio_mix(owned, checked)
             if plan.end_sample * 8 > limits.max_pcm_bytes:
                 raise AudioAnalysisError('The final audio mix exceeds its PCM size limit.')

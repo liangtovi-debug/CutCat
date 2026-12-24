@@ -141,6 +141,8 @@ def export_project_audio(
     if mp3:
         _require_mp3_export(binary, remaining=remaining)
     used_media = {m.id for _, m in audible}
+    from .audio_crossfade import publication_guard
+    verify_publication = publication_guard(project)
     verify_generated_sources(replace(project, clips=[c for c, _ in audible]), cancel)
     for mid in used_media:
         remaining()
@@ -161,6 +163,9 @@ def export_project_audio(
                                  decoded_video_end_den=fresh.decoded_video_end_den,
                                  duration=item.duration if exact_pcm else fresh.duration)
     replace(project, media=list(media_map.values())).validate()
+    if project.audio_crossfades:
+        from .audio_crossfade import verify_overlap_sources
+        verify_overlap_sources(project, media_map, check_cancel=remaining)
     mix = compile_audio_mix(project, media_map)
     if any(c.speed != 1 for c, _ in audible):
         ensure_retime_audio_capability(binary, min(remaining(), 30.0))
@@ -187,6 +192,8 @@ def export_project_audio(
         if res.returncode != 0 or not staged.is_file() or not staged.stat().st_size:
             err = res.stderr.decode('utf-8', errors='replace').strip()
             raise RuntimeError(f'Audio export failed: {err[-240:]}')
+        if verify_publication:
+            verify_publication()
         # Once publication wins, a later Cancel cannot erase its outcome
         # from the UI, including a collision reported by atomic publication.
         if isinstance(cancel, ExportCancellation):

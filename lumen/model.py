@@ -33,7 +33,7 @@ from .effect_track import (
     CompoundClipSpec, EffectTrackClip, MAX_COMPOUND_DEPTH, MAX_FX_TRACKS,
     validate_compounds, validate_effect_track_clips,
 )
-from .audio_crossfade import AudioCrossfade, validate_audio_crossfades
+from .audio_crossfade import AudioCrossfade, MUTED, has_overlap, validate_audio_crossfades
 from .sound_sources import SOURCE_FIELDS, validate_source_metadata
 from .clip_transform import ClipTransform, validate_transform, is_identity
 from .clip_composite import ClipComposite, validate_composite
@@ -110,6 +110,7 @@ MAX_PROJECT_BYTES = 32 * 1024 * 1024
 SOUNDTRACK_BEAT_VERSION = 44
 EMBEDDED_BEAT_VERSION = 45
 SOLO_VERSION = 46  # Only while reversible track solo is active.
+AUDIO_OVERLAP_VERSION = 48  # Prevent older readers silently playing a serial fade.
 SPLIT_SCREEN_VERSION = 47  # Only while a clip uses an explicit half-screen crop.
 MAX_CLIP_GROUPS = 10000
 MAX_CLIP_GROUP_MEMBERS = 20000
@@ -1331,6 +1332,9 @@ class Project:
             data.pop("compounds", None)
         if not self.audio_crossfades:
             data.pop("audio_crossfades", None)
+        elif not has_overlap(self):
+            for entry in data["audio_crossfades"]:
+                entry.pop("mode")
         if not self.muted_tracks:
             data.pop('muted_tracks')
             data.pop('track_clip_mutes')
@@ -1407,6 +1411,8 @@ class Project:
             version = SOLO_VERSION
         if any(clip.composite.split_side is not None for clip in self.clips):
             version = SPLIT_SCREEN_VERSION
+        if has_overlap(self):
+            version = AUDIO_OVERLAP_VERSION
         return {"format": FORMAT, "version": version, **data}
 
     def _validate_soundtrack_beats(self, *, allow_embedded=True) -> bool:
@@ -1435,7 +1441,7 @@ class Project:
         version = data.pop("version", None)
         if (data.pop("format", None) != FORMAT or type(version) is not int or
                 not (1 <= version <= VERSION or version in (SOUNDTRACK_BEAT_VERSION, EMBEDDED_BEAT_VERSION,
-                                                           SOLO_VERSION, SPLIT_SCREEN_VERSION))):
+                                                           SOLO_VERSION, SPLIT_SCREEN_VERSION, AUDIO_OVERLAP_VERSION))):
             raise ValueError("Unsupported project format or version")
         try:
             if version == SOLO_VERSION and (data.get('solo_track_id') is None or 'solo_original_mutes' not in data):
@@ -1736,6 +1742,12 @@ class Project:
             raw_xf = data.pop("audio_crossfades", [])
             if not isinstance(raw_xf, list):
                 raise ValueError("Audio crossfades must be a list")
+            if version == AUDIO_OVERLAP_VERSION and (
+                    not any(isinstance(x, dict) and x.get('mode') == 'overlap' for x in raw_xf)
+                    or any(not isinstance(x, dict) or 'mode' not in x for x in raw_xf)):
+                raise ValueError("Unsupported project format or version")
+            if version < AUDIO_OVERLAP_VERSION and any(isinstance(x, dict) and 'mode' in x for x in raw_xf):
+                raise ValueError("Unsupported project format or version")
             data["audio_crossfades"] = [AudioCrossfade.from_dict(item) for item in raw_xf]
             if "auto_match_first_clip" in data:
                 _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
@@ -2154,6 +2166,9 @@ class Editor:
                     self._sync_solo_edits(before, soundtrack_splits)
                 if self.project.audio_crossfades and self.project.audio_crossfades == before.audio_crossfades:
                     live = {c.id: c for c in self.project.clips}
+                    if any(live[key].speed != 1 for xf in before.audio_crossfades if xf.mode == 'overlap'
+                           for key in (xf.left_clip_id, xf.right_clip_id) if key in live):
+                        raise ValueError("Remove the audio crossfade before moving or trimming its clips")
                     self.project.audio_crossfades = [
                         xf for xf in self.project.audio_crossfades
                         if (xf.left_clip_id in live and xf.right_clip_id in live
@@ -2217,6 +2232,7 @@ class Editor:
         for name, references in (
                 ("clip_groups", lambda value: set(value.clip_ids)),
                 ("av_links", lambda value: set(value.clip_ids)),
+                ("audio_crossfades", lambda value: {value.left_clip_id, value.right_clip_id}),
                 ("video_transitions", lambda value: {value.left_clip_id, value.right_clip_id})):
             old = [value for value in getattr(before, name) if ids & references(value)]
             new = [value for value in getattr(after, name) if ids & references(value)]
@@ -5152,6 +5168,8 @@ class Editor:
             if left.track != right.track or left.end != right.start:
                 raise ValueError("Audio crossfade requires directly adjacent clips on the same track")
             self.guard_track_editable(left.track)
+            if left.muted or right.muted:
+                raise ValueError(MUTED)
             self.project.audio_crossfades = [
                 xf for xf in self.project.audio_crossfades
                 if not (xf.left_clip_id == left.id and xf.right_clip_id == right.id)
@@ -5161,12 +5179,42 @@ class Editor:
                 track=left.track,
                 left_clip_id=left.id,
                 right_clip_id=right.id,
-                duration_frames=int(duration_frames),
-                curve=str(curve),
+                duration_frames=duration_frames,
+                curve=curve, mode="overlap",
             )
             self.project.audio_crossfades.append(xf)
             return xf
         return self._commit(change)
+
+    def publish_audio_crossfade(self, candidate, *, on_changed):
+        """Commit only the checked edit. Restore history if the UI cannot refresh."""
+        self._assert_owner()
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            current = self.project
+            revision, undo_size, redo = self.revision, len(self._undo), self._redo.copy()
+            def change():
+                for xf in (*current.audio_crossfades, *candidate.audio_crossfades):
+                    if xf not in current.audio_crossfades or xf not in candidate.audio_crossfades:
+                        self.guard_track_editable(xf.track)
+                self._project = replace(deepcopy(current), audio_crossfades=list(candidate.audio_crossfades))
+            try:
+                self._commit(change)
+                if self.project != candidate or self.revision != revision + 1:
+                    raise ValueError("Audio crossfade edit is stale.")
+                self.__transaction_active = True
+                on_changed()
+                if self.project != candidate:
+                    raise ValueError("Audio crossfade edit is stale.")
+            except BaseException:
+                self._project = current
+                self.revision = revision
+                del self._undo[undo_size:]
+                self._redo[:] = redo
+                raise
+            finally:
+                self.__transaction_active = False
 
     def remove_audio_crossfade(self, crossfade_id: str) -> None:
         """Remove an audio crossfade in one Undo step."""

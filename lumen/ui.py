@@ -1453,16 +1453,23 @@ class Timeline(QWidget):
                 if lc is None:
                     continue
                 cut_x = 88 + lc.end * self.scale
-                half_w = max(8.0, min(28.0, xf.duration_frames * self.scale * 0.5))
+                if xf.mode == 'legacy':
+                    half_w = max(12.0 + p.fontMetrics().horizontalAdvance(tr('Old')) / 2, 16.)
+                else:
+                    half_w = max(8.0, min(28.0, xf.duration_frames * self.scale * 0.5))
                 ry = self.video_tracks_top() + self.project.track_row_index(xf.track) * self.track_stride
                 lh = self.track_stride - 10
                 xr = QRectF(cut_x - half_w, ry + 3, half_w * 2, max(12, lh - 6))
                 p.save()
-                p.setBrush(QColor(20, 184, 166, 95))
-                p.setPen(QPen(QColor('#2DD4BF'), 1.2))
+                legacy = xf.mode == 'legacy'
+                p.setBrush(QColor(194, 132, 33, 95) if legacy else QColor(20, 184, 166, 95))
+                p.setPen(QPen(QColor('#FBBF24' if legacy else '#2DD4BF'), 1.2))
                 p.drawRoundedRect(xr, 4, 4)
-                p.drawLine(xr.topLeft() + self._point(2, 2), xr.bottomRight() - self._point(2, 2))
-                p.drawLine(xr.bottomLeft() + self._point(2, -2), xr.topRight() + self._point(-2, 2))
+                if legacy:
+                    p.drawText(xr, Qt.AlignmentFlag.AlignCenter, tr('Old'))
+                else:
+                    p.drawLine(xr.topLeft() + self._point(2, 2), xr.bottomRight() - self._point(2, 2))
+                    p.drawLine(xr.bottomLeft() + self._point(2, -2), xr.topRight() + self._point(-2, 2))
                 p.restore()
         paint_transitions(self, p)
         if self.project.captions:
@@ -3178,26 +3185,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         open_adjustment_layer_dialog(self, ec_id)
 
     def add_audio_crossfade_ui(self):
-        from .audio_crossfade import find_adjacent_audio_cut
-        sel = self.selected_clip()
-        track_hint = sel.track if sel is not None else None
-        pair = find_adjacent_audio_cut(self.project, self.timeline.playhead, track=track_hint, tolerance=24)
-        if pair is None:
-            pair = find_adjacent_audio_cut(self.project, self.timeline.playhead, track=None, tolerance=60)
-        if pair is None:
-            QMessageBox.information(
-                self, tr('Audio Crossfade'),
-                tr('Place two clips directly adjacent on the same track and move the playhead near their cut point.'),
-            )
-            return
-        left, right = pair
-        dur = min(12, left.duration, right.duration)
-        xf = self.edit(lambda: self.editor.add_audio_crossfade(left.id, right.id, duration_frames=dur, curve='qsin'))
-        if xf is not None:
-            self.statusBar().showMessage(
-                tr('Added equal-power audio crossfade ({frames} frames) across the cut.', frames=xf.duration_frames),
-                4000,
-            )
+        from .ui_audio_crossfade import choose_crossfade
+        choose_crossfade(self)
 
     def open_voiceover_ui(self):
         from .ui_voiceover import open_voiceover_dialog

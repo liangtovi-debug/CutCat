@@ -21,7 +21,7 @@ import time
 from .color_picker_source import _source_identity, _grade_lut_identity, _run
 from .final_frame_preview import project_signature, _self_contained_source
 from .media import ffmpeg_binary, ffprobe_binary
-from .render import RenderEngine, RenderError, RenderCancelled, _n
+from .render import RenderEngine, RenderError, RenderCancelled, _aac_output_clock
 from .timing import sample_boundary
 
 MAX_SECONDS = 10
@@ -121,12 +121,13 @@ def validate_range(project, start_frame, end_frame, *, monitor_still=False):
     from .video_transition import plan_video_transitions
     if any(p.start < end_frame and p.end > start_frame for p in plan_video_transitions(project)):
         raise RangePreviewError('Range preview does not support an active video transition. ' + FALLBACK)
-    clips = tuple(c for c in project.clips if c.start < end_frame and c.end > start_frame)
+    from .audio_crossfade import participants
+    clips = participants(project, start_frame, end_frame)
     if len(clips) > 32:
         raise RangePreviewError('Range preview supports at most 32 intersecting clips. ' + FALLBACK)
     media = {m.id: m for m in project.media}
     for clip in clips:
-        if project.is_audio_track(clip.track):
+        if project.is_audio_track(clip.track) or clip.end <= start_frame or clip.start >= end_frame:
             continue
         if clip.stabilization.enabled and clip.stabilization.strength > 0:
             raise RangePreviewError('Range preview does not support active stabilization. ' + FALLBACK)
@@ -151,12 +152,12 @@ def _dependencies(project, start, end, guard):
         if identity not in seen:
             seen[identity] = _self_contained_source(identity[0], guard, guard.deadline)
         dependencies.append(('source', clip.id, identity, seen[identity]))
-        if project.is_video_track(clip.track):
+        if project.is_video_track(clip.track) and clip.end > start and clip.start < end:
             dependencies.append(('lut', clip.id, _grade_lut_identity(clip.grade, guard, guard.deadline)))
     from .render import active_lut_paths
     from .model import Grade
     measured = {c.grade.lut_path for c in clips if project.is_video_track(c.track)
-                and c.grade.enabled and c.grade.lut_strength > 0}
+                and c.end > start and c.start < end and c.grade.enabled and c.grade.lut_strength > 0}
     for path in active_lut_paths(project, frame_window=(start, end)):
         if path not in measured:
             guard.check()
@@ -280,7 +281,8 @@ def _encode(engine, project, start, end, output, guard):
                '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
                '-threads', '1', '-color_primaries', 'bt709', '-color_trc', 'bt709',
                '-colorspace', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-b:a', '192k',
-               '-ar', '48000', '-ac', '2', '-t', _n(duration), '-movflags', '+faststart', str(output)]
+               '-ar', '48000', '-ac', '2', *_aac_output_clock(project, (start, end), duration),
+               '-movflags', '+faststart', str(output)]
     command = render_command(prefix, inputs, graph, suffix, engine._cache_dir.name,
                              engine._cache_lock, force_file=True)
     _run(command, 65536, guard, guard.deadline)
@@ -338,7 +340,7 @@ def capture_range_preview(project, start_frame, end_frame, cancel=None, timeout=
             raise RangePreviewError('Range preview exceeded its 1 GiB session-cache budget. ' + FALLBACK)
         frames = end_frame - start_frame
         work = RangePreviewWork(tuple(c.id for c in clips),
-            sum(min(c.end, end_frame) - max(c.start, start_frame) for c in clips
+            sum(max(0, min(c.end, end_frame) - max(c.start, start_frame)) for c in clips
                 if detached.is_video_track(c.track) and next(m for m in detached.media if m.id == c.media_id).has_video),
             frames if any(o.enabled and o.start < end_frame and o.end > start_frame for o in detached.overlays) else 0,
             frames, sample_boundary(end_frame, detached.fps, 48000) - sample_boundary(start_frame, detached.fps, 48000),

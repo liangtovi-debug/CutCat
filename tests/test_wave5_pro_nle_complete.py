@@ -89,6 +89,13 @@ def test_audio_crossfade_model_mix_and_autoprune():
     c2 = ed.add_clip(m.id, 2, 36)
     ed.update_clip(c2.id, duration=36)
 
+    # A clip starting at source zero has no incoming head for a centred mix.
+    before = ed.project.to_dict()
+    with pytest.raises(ValueError, match='continuous audio'):
+        ed.add_audio_crossfade(c1.id, c2.id, duration_frames=12, curve='qsin')
+    assert before == ed.project.to_dict()
+    ed.update_clip(c2.id, source_in=6, duration=36)
+
     found = find_adjacent_audio_cut(ed.project, 35, track=2)
     assert found is not None and found[0].id == c1.id and found[1].id == c2.id
 

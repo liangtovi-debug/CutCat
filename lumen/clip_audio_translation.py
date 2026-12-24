@@ -24,12 +24,18 @@ def local_audio_contract(clip: Clip, project: Project, *, operation: str):
     from .audio_mix import AudioMixBuilder
     from .audio_timing import compile_audio_timing
 
+    fades = [xf for xf in project.audio_crossfades if clip.id in (xf.left_clip_id, xf.right_clip_id)]
+    # A single-clip proof cannot certify the joint sample window, even if
+    # the endpoint is temporarily muted. Keep unrelated edits available.
+    if any(xf.mode == 'overlap' for xf in fades):
+        raise ValueError('Remove the audio crossfade before moving or trimming its clips')
     media = next(item for item in project.media if item.id == clip.media_id)
     if not clip_emits_source_audio(clip, media):
         return None
     plan = compile_audio_timing(clip, project.fps, media.audio_offset)
     context = copy(project)
     context.clips = [clip]
+    context.audio_crossfades = fades
     fragment = AudioMixBuilder(context).clip_fragment(0, media, input_index=0)
     local = None
     if fragment is not None:

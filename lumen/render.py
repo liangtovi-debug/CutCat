@@ -143,6 +143,20 @@ def _n(value):
     return format(value, '.12g')
 
 
+def _aac_output_clock(project, frame_window, duration):
+    # MP4/MOV edit lists use movie ticks. Milliseconds can discard valid
+    # AAC tail samples even at integer rates (e.g. 16 frames at 24 fps).
+    clock = ['-movie_timescale', '48000']
+    if duration is None:
+        return clock
+    # The graph trims PCM at absolute project sample boundaries. The global
+    # stop must cover both streams: rounding just the local video duration
+    # can cut one more sample, e.g. [4, 6) at 30000/1001 spans 3204, not 3203.
+    from .export_timing import audio_bounds
+    first, end = audio_bounds(project, frame_window)
+    return ['-t', _n(max(duration, (end - first) / 48000)), *clock]
+
+
 def _composite_filter_threads(project):
     """Bound only the verified animated graph; complex/legacy paths stay scalar.
 
@@ -644,6 +658,10 @@ class RenderEngine:
             from .audio_mix import AudioMixBuilder
             audio_mix = AudioMixBuilder(project)
         self._verify_generated_sources(participating, cancel)
+        sound_only = set()
+        if frame_window is not None:
+            sound_only = {c.id for c in audio_mix.clips if c.end <= range_start or c.start >= range_end}
+            participating = replace(participating, clips=[c for c in participating.clips if c.id not in sound_only])
         assets = self._verify_overlay_sources(participating, cancel)
         if project.width % 2 or project.height % 2:
             raise RenderError('SDR export requires even width and height.' if profile.high_bit else 'H.264 4:2:0 export requires even width and height.')
@@ -728,6 +746,8 @@ class RenderEngine:
         stabilized_source_snapshots = {}
         for clip in clips:
             check_cancel()
+            if clip.id in sound_only:
+                continue
             if (project.is_video_track(clip.track) and clip.grade.input_encoding == 'apple_log_bt2020' and
                     clip.stabilization.enabled and clip.stabilization.strength > 0):
                 raise RenderError('Experimental Apple Log input does not support active stabilization.')
@@ -767,6 +787,13 @@ class RenderEngine:
             # Reject known audio history bounds before expensive video grading.
             for index, clip in enumerate(clips):
                 audio_mix.clip_fragment(index, checked[clip.media_id])
+        if project.audio_crossfades:
+            from .audio_crossfade import verify_overlap_sources
+            try:
+                verify_overlap_sources(project, checked, clips=clips,
+                                       check_cancel=getattr(self, '_range_check', check_cancel))
+            except ValueError as exc:
+                raise RenderError(str(exc)) from exc
         if any(c.speed != 1 and clip_emits_source_audio(c, checked[c.media_id]) for c in clips):
             try:
                 if frame_window is not None and hasattr(self, '_range_audio_capability'):
@@ -781,7 +808,7 @@ class RenderEngine:
         for index, clip in enumerate(clips):
             check_cancel()
             m = checked[clip.media_id]
-            if project.is_video_track(clip.track) and m.has_video:
+            if clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
                 graded_inputs[index] = len(clips) + len(graded_inputs)
                 prepared = stabilized_clips.get(clip.id)
                 segment = (self._graded_segment(m, clip, project, cancel,
@@ -803,7 +830,7 @@ class RenderEngine:
             check_cancel()
             m = checked[clip.media_id]
             start, source, length = clip.start / fps, clip.source_in / fps, clip.duration / fps
-            if project.is_video_track(clip.track) and m.has_video:
+            if clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
                 gate = f'gte(n,{clip.start - range_start})*lt(n,{clip.start + clip.duration - range_start})'
                 local_start = max(0, range_start - clip.start)
                 placement = max(clip.start, range_start) - range_start
@@ -1200,6 +1227,11 @@ class RenderEngine:
                 raise RenderError(str(exc)) from exc
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
+        from .audio_crossfade import publication_guard
+        try:
+            verify_publication = publication_guard(project, frame_window=frame_window if preview else None)
+        except ValueError as exc:
+            raise RenderError(str(exc)) from exc
         delivery_args = {'delivery_filters': delivery} if delivery else {}
         delivery_window = None if preview else frame_window
         if frame_window is not None:
@@ -1247,20 +1279,13 @@ class RenderEngine:
         rate = timing.rate(project)
         change_rate = rate != project.fps
         video_map = '[vout]'
-        stop = ['-t', _n(duration)]
-        if change_rate:
-            if not flow_before_overlays:
-                graph += timing.filter_graph(project, frame_window=delivery_window)
-                video_map = '[vrate]'
-            # Audio is already sample-trimmed at the timeline rate. A global
-            # time/frames stop can cut its tail or suppress the final CFR bin.
-            stop = ['-movie_timescale', '48000']
-        elif main10 or is_8k or delivery_window is not None:
-            stop = ['-movie_timescale', '48000']
-        elif rate.denominator != 1:
-            # A millisecond movie timebase can floor a fractional-rate
-            # timeline's audio edit list and discard valid tail samples.
-            stop += ['-movie_timescale', '48000']
+        if change_rate and not flow_before_overlays:
+            graph += timing.filter_graph(project, frame_window=delivery_window)
+            video_map = '[vrate]'
+        # A global stop can clip tails or suppress the last CFR bin on
+        # rate conversions and deliveries already bounded by the graph.
+        limit = None if change_rate or main10 or is_8k or delivery_window is not None else duration
+        stop = _aac_output_clock(project, frame_window, limit)
         if main10:
             graph += f';{video_map}{output_filters(software)}[vmain10]'
             video_map = '[vmain10]'
@@ -1361,6 +1386,11 @@ class RenderEngine:
                 if main10 or change_rate or is_8k or delivery_window is not None:
                     self._verify_delivery_timing(temporary, project, timing, frame_window=delivery_window,
                                                  exact=main10, check_cancel=check_delivery)
+                if verify_publication:
+                    try:
+                        verify_publication()
+                    except ValueError as exc:
+                        raise RenderError(str(exc)) from exc
                 if isinstance(cancel, ExportCancellation):
                     cancel.begin_publication()
                 else:

@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Mapping, TYPE_CHECKING
 
-from .audio_mix import AudioMixBuilder, AudioMixClip, CompiledAudioMix, ordered_clips
+from .audio_mix import AudioMixBuilder, AudioMixClip, CompiledAudioMix
+from .audio_crossfade import participants
 from .timing import sample_boundary
 
 if TYPE_CHECKING:
@@ -45,8 +46,8 @@ class RangeAudioWork:
 class RangeAudioMixBuilder(AudioMixBuilder):
     """AudioMixBuilder-compatible fragments with original clocks and a window.
 
-    ``clips`` includes only records intersecting the requested frame interval,
-    in the legacy picture/input order. Their values and the project are never
+    ``clips`` includes the requested interval and any audible neighbouring
+    handles in legacy picture/input order. Their values and the project are never
     modified. Input labels remain indexed by this tuple; callers may remap only
     the actual FFmpeg input with ``input_index``. ``end_sample`` is the RANGE
     output length, whereas range_start/end_sample are global boundaries.
@@ -66,8 +67,8 @@ class RangeAudioMixBuilder(AudioMixBuilder):
         if Fraction(end_frame - start_frame, 1) / fps > MAX_RANGE_SECONDS:
             raise RangeAudioMixError('Range preview supports at most 10 seconds. ' + FALLBACK)
         super().__init__(project)
-        self.clips = tuple(clip for clip in ordered_clips(project)
-                           if clip.start < end_frame and clip.end > start_frame)
+        selected = {c.id for c in participants(project, start_frame, end_frame)}
+        self.clips = tuple(clip for clip in self.clips if clip.id in selected)
         self.start_frame, self.end_frame = start_frame, end_frame
         self.range_start_sample = sample_boundary(start_frame, fps, 48000)
         self.range_end_sample = sample_boundary(end_frame, fps, 48000)

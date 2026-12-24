@@ -277,7 +277,9 @@ def quick_spans(project, frame, *, one_frame=False):
     """
     fps = project.fps
     if (type(frame) is not int or frame < 0 or not 1 <= fps <= 60
-            or project.video_transitions or project.master_gain_db or project.audio_strips):
+            or project.video_transitions or project.master_gain_db or project.audio_strips
+            # Raw concatenation ignores both legacy fades and overlapping audio.
+            or (not one_frame and project.audio_crossfades)):
         return ()
     limit = frame + (1 if one_frame else int(QUICK_PREVIEW_SECONDS * fps))
     clips = sorted((c for c in project.clips if c.start < limit and c.end > frame),
@@ -478,6 +480,7 @@ def _restoration_intersects(project, start, end):
 def _music_proxy_requires_composite(project, spans, start, end):
     """Only use the raw music route when it can retain the window's edits."""
     if (project.master_gain_db or project.audio_strips or project.video_transitions
+            or project.audio_crossfades
             or _restoration_intersects(project, start, end)
             or any(c.start < end and start < c.end for c in project.captions)
             or any(o.enabled and o.start < end and start < o.end for o in project.overlays)

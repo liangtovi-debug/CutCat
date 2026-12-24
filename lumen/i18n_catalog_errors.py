@@ -5,6 +5,20 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Not enough continuous audio on both sides of this cut. Trim the sources or shorten the crossfade.': '切点一侧或两侧的连续音频余量不足。请多留出素材余量或缩短淡化时长。',
+    'Remove the conflicting manual fade before applying this audio crossfade.': '切点附近已有手动淡化。请先移除冲突的手动淡化。',
+    'Unmute both clips before adding an audio crossfade.': '添加交叉淡化前请取消两段音频的静音。',
+    'Crossfade needs two original, normal-speed audio clips without voice presets.': '请选择两个有原声、正常速度且未启用声音预设的原始片段。',
+    'Audio crossfades cannot overlap each other.': '相邻的两段交叉淡化不能重叠。',
+    'Remove the adjacent legacy fade before adding an overlap.': '请先移除相邻的旧版淡化，再添加双源重叠。',
+    'Audio crossfade cancelled.': '已取消音频交叉淡化。',
+    'Audio crossfade source verification timed out.': '音频余量检查超时。',
+    'Audio crossfade edit is stale.': '工程已更改，请重新选择切点。',
+    'Cannot verify both local audio sources.': '无法核验切点两侧的本地音频素材。',
+    'Audio source changed. Re-import the source before applying this crossfade.': '音频素材已变更。请重新导入后再添加交叉淡化。',
+    'Copy clips cannot include an audio crossfade endpoint; remove the crossfade first': '复制的片段含音频交叉淡化端点。请先移除交叉淡化。',
+    'Remove the audio crossfade before moving or trimming its clips': '在移动或修剪相关片段前，请先移除音频交叉淡化。',
+    'Unknown audio crossfade mode': '无法识别音频交叉淡化模式。',
     'Cannot convert the overlay frame.': '无法转换叠加画面。',
     'Invalid Auto-Reframe result. Analyze the selected clip again.': '重构图结果无效，请重新分析所选片段。',
     'Select one original video clip for Auto-Reframe.': '请选择一个原始视频片段进行重构图。',

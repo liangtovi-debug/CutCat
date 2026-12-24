@@ -5,6 +5,30 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Split-screen PNG requires an even number of pixels along the split axis.':
+        '导出分屏 PNG 时，左右分屏的画布宽度或上下分屏的画布高度须为偶数。',
+    'Choose a local PNG folder without links.': '请选择不含符号链接的本地 PNG 文件夹。',
+    'PNG sequence folder changed or disconnected.': 'PNG 序列帧文件夹已更改或断开连接。',
+    'Not enough disk space for the PNG sequence.': '所选磁盘空间不足，无法保存 PNG 序列帧。',
+    'PNG sequence frame data or count is invalid.': 'PNG 图像数据或帧数不符合预期，已停止导出。',
+    'Could not save the PNG sequence. Check the folder and permissions.': '无法保存 PNG 序列帧。请检查文件夹及写入权限。',
+    'PNG filename prefix is too long. Choose a shorter prefix.': '文件名前缀过长，请使用较短的 PNG 前缀。',
+    'RGB PNG supports blur, vignette, negative, monochrome, saturation and sepia. Disable unsupported effects, masks, keys, interpolation or blend modes.':
+        'RGB PNG 支持模糊、暗角、负片、黑白、饱和度和棕褐色。请关闭不支持的效果、蒙版、抠像、插帧或混合模式。',
+    'Not enough space for the RGB render cache. Shorten the range or free space on the temporary disk.':
+        'RGB 渲染缓存空间不足。请缩短所选区间或清理临时磁盘。',
+    'A picture source or LUT changed during PNG export.': '导出 PNG 期间源画面或 LUT 已更改。',
+    'PNG export requires supported SDR input or explicitly interpreted Apple Log 1. Convert other sources first.':
+        'PNG 导出需要支持的 SDR 素材或明确指定的 Apple Log 1。请先转换其他素材。',
+    'The RGB16 composite failed. Check the source frames and FFmpeg filter support.':
+        '16 位 RGB 合成失败。请检查源画面与 FFmpeg 滤镜支持。',
+    'Choose 8 or 16 bits per channel for PNG export.': 'PNG 导出请选择每通道 8 位或 16 位。',
+    'RGB PNG supports canvases up to 16,777,216 pixels and 7680 pixels per side.':
+        'RGB PNG 画布上限为 16,777,216 像素，且单边不超过 7680 像素。',
+    'Expand compound clips before exporting an RGB PNG sequence.': '请先展开复合片段，再导出 RGB PNG 序列帧。',
+    'Disable stabilization before exporting an RGB PNG sequence.': '请先关闭防抖，再导出 RGB PNG 序列帧。',
+    'A video transition with tracked beauty cannot be rendered as an RGB PNG sequence.':
+        '涉及跟踪美颜的视频转场暂不支持 RGB PNG 序列帧导出。',
     'Use the original selected model path without aliases or links.': '请使用最初选择的模型路径，不要使用别名或链接。',
     'Component settings changed. Reopen setup and try again.': '组件设置已变更，请重新打开设置后再试。',
     'Cannot verify the selected subtitle model. Check the drive and verify the model again.': '无法核验所选字幕模型。请检查存储盘并重新核验该模型。',

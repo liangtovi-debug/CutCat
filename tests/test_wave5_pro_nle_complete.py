@@ -158,7 +158,8 @@ def test_adjustment_layer_range_export_gif_png_and_chapters(tmp_path):
 
     # Real PNG sequence export over marked range
     png_dir, count = export_png_sequence(ed.project, tmp_path / 'frames', prefix='shot_', frame_window=(0, 8))
-    assert count >= 6 and (png_dir / 'shot_000001.png').is_file()
+    assert count == 8
+    assert sorted(p.name for p in png_dir.glob('shot_*.png')) == [f'shot_{i:06d}.png' for i in range(1, 9)]
 
     # Chapters export + lossless FFmpeg MP4 chapter metadata embedding
     ed.add_timeline_marker('Hook', 6)

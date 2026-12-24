@@ -571,6 +571,9 @@ def _run(folder):
                   'physical_audio_output_tested': False, 'model_inference_tested': False}
         if hub_smoke is not None:
             result['model_hub_smoke'] = hub_smoke
+        if os.environ.get('CUTCAT_REQUIRE_PNG_SMOKE') == '1':
+            from .png_smoke import png_checks
+            result['png_sequence'] = png_checks(folder)
         from .beta5_smoke import verify_beta5
         result['beta5'] = verify_beta5(folder, scene)
         result['model_inference_tested'] = result['beta5']['modnet_inference']

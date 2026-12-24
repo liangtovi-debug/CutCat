@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 import re
 import sys
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
-from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QVBoxLayout
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QStyle, QStyleOptionComboBox, QVBoxLayout
 
 from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, HEVC_HW_8BIT, PRORES_10BIT,
                            AV1_TARGET_BITRATE_DISABLED, BITRATE_ERROR, BITRATE_PROFILES, CUSTOM_SIZE_ERROR,
@@ -113,7 +113,7 @@ class ExportProfileDialog(QDialog):
 
         scroll = self._profile_scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         content = QWidget()
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 0, 6, 0)
@@ -225,10 +225,7 @@ class ExportProfileDialog(QDialog):
             self.optical_flow_choice.toggled.connect(self._remember_optical_flow)
             locale_events.changed.connect(self._update_optical_flow)
         locale_events.changed.connect(self._refresh_error)
-        if self.range_only_choice is not None:
-            # A translated In/Out label can be wider than the compact chooser.
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            locale_events.changed.connect(self._fit_marked_controls)
+        locale_events.changed.connect(self._fit_profile_controls)
         self._profile_changed()
         apply_ui_layout_tokens(self)
 
@@ -454,12 +451,24 @@ class ExportProfileDialog(QDialog):
         self._finished = True
         super().reject()
 
-    def _fit_marked_controls(self, *_):
-        if self.range_only_choice is None:
-            return
+    def _fit_profile_controls(self, *_):
+        # The compact inspector policy ignores combo size hints. Reserve the
+        # widest translated delivery option and its native arrow here, including
+        # the initial content hint Cocoa may have cached before layout styling.
+        combo = self.profile_choice
+        option = QStyleOptionComboBox()
+        combo.initStyleOption(option)
+        metrics = combo.fontMetrics()
+        longest = max(metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
+        styled = combo.style().sizeFromContents(QStyle.ContentsType.CT_ComboBox, option,
+                                                QSize(longest, metrics.height()), combo)
+        group = combo.parentWidget()
         scroll = self._profile_scroll
+        insets = (group.contentsMargins() + group.layout().contentsMargins()
+                  + scroll.widget().layout().contentsMargins())
+        required = max(styled.width(), combo.minimumSizeHint().width()) + insets.left() + insets.right()
         margins = self.layout().contentsMargins()
-        width = (scroll.widget().minimumSizeHint().width() + margins.left() + margins.right()
+        width = (max(required, scroll.widget().minimumSizeHint().width()) + margins.left() + margins.right()
                  + 2 * scroll.frameWidth() + scroll.verticalScrollBar().sizeHint().width())
         limit = self.screen().availableGeometry().width() - 32
         self.setMinimumWidth(max(380, min(width, limit)))
@@ -473,7 +482,7 @@ class ExportProfileDialog(QDialog):
         if self.video_bitrate is not None:
             self.video_bitrate.clear()
         self._clear_validation()
-        self._fit_marked_controls()
+        self._fit_profile_controls()
         super().showEvent(event)
 
 

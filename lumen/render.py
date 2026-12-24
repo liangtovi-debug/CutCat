@@ -254,7 +254,7 @@ class RenderEngine:
         return {}
 
     def _graded_segment(self, media, clip, project, cancel, prepared_stabilization=None, *, exact_video_frames=False,
-                        frame_window=None):
+                        frame_window=None, sequence_rgb=False):
         from .color_media import fitted_picture_filters, grade_segment, source_rgb_filters, read_source_color
         from .color_source import validate_input_assignment
         from .restoration import RESTORATION_ALGORITHM
@@ -288,6 +288,8 @@ class RenderEngine:
                        clip.timing.to_dict(), clip.duration, project.fps_num, project.fps_den, project.width, project.height,
                        asdict(clip.grade), asdict(color_info), 'sdr-input-retime-window-planar-fit-v3',
                        RESTORATION_ALGORITHM, asdict(clip.restoration)]
+        if sequence_rgb:
+            fingerprint.append('native-rgb-sequence-v1')
         if exact_video_frames:
             from .color_media import decoder_identity
             fingerprint.append(('strict-transition-decoded-frame-index-v1',
@@ -350,13 +352,18 @@ class RenderEngine:
                 elif legacy:
                     start_sec = clip.source_in / fps
                     if start_sec >= 5.0:
-                        seek_sec = start_sec + (first / fps if frame_window is not None else 0.0)
-                        dur_sec = (end - first) / fps if frame_window is not None else clip.duration / fps
+                        # Match the full movie's trim → fps phase. PNG windows
+                        # select pictures *after* resampling from the clip origin.
+                        seek_window = frame_window is not None and not sequence_rgb
+                        seek_sec = start_sec + (first / fps if seek_window else 0.0)
+                        dur_sec = (end - first) / fps if seek_window else clip.duration / fps
                         bridge_options['input_seek_seconds'] = seek_sec
                         bridge_options['input_duration_seconds'] = dur_sec + 1.0
                         temporal = ['setpts=PTS-STARTPTS', f'trim=duration={_n(dur_sec)}',
                                     'setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0']
-                        if frame_window is not None:
+                        if sequence_rgb:
+                            temporal += [f'trim=start_frame={first}:end_frame={end}', 'setpts=PTS-STARTPTS']
+                        elif frame_window is not None:
                             temporal += [f'trim=end_frame={end - first}', 'setpts=PTS-STARTPTS']
                     else:
                         temporal = ['setpts=PTS-STARTPTS',
@@ -373,7 +380,13 @@ class RenderEngine:
                                       for k in range(first, end))
                     temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                                 f'trim=end_frame={last + 1}']
-                spatial = [*source_rgb_filters(source, self.timeout, RenderError, color_info),
+                rgb = source_rgb_filters(source, self.timeout, RenderError, color_info)
+                if sequence_rgb:
+                    from .png_sequence import precise_rgb_filters
+                    rgb = precise_rgb_filters(color_info, rgb)
+                    bridge_options['preserve_decoded_frames'] = True
+                    bridge_options['expected_frames'] = end - first
+                spatial = [*rgb,
                            *fitted_picture_filters(project.width, project.height, color_info)]
                 filters = [*temporal, *spatial,
                            f'pad={project.width}:{project.height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
@@ -389,7 +402,7 @@ class RenderEngine:
                     from .stabilization_render import float_picture_transform
                     geometry = stabilization.geometry
                     filters = [*temporal,
-                               *source_rgb_filters(source, self.timeout, RenderError, color_info),
+                               *rgb,
                                f'scale={geometry.active_width}:{geometry.active_height}',
                                'format=rgb48le', 'setsar=1']
                     bridge_options = {

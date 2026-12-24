@@ -228,7 +228,8 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                   decode_size=None, pre_grade_transform=None, normalized_transform=None,
                   post_grade_transform=None,
                   preserve_decoded_frames=False, output_frame_offset=0, bounded_preview=False,
-                  input_seek_seconds=None, input_duration_seconds=None, alpha_transform=None):
+                  input_seek_seconds=None, input_duration_seconds=None, alpha_transform=None,
+                  expected_frames=None):
     """Preserve compiler frame selection, grading one RGB48 frame at a time."""
     processes = []
     finished = threading.Event()
@@ -378,6 +379,8 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                     emitted += 1
             if requested is not None and wanted is not None:
                 raise error_type('Source ended before the requested retime frame.')
+            if expected_frames is not None and emitted != expected_frames:
+                raise error_type('PNG sequence frame data or count is invalid.')
             if emitted == 0:
                 raise error_type('No picture frames were decoded for this clip.')
             encoder.stdin.close()

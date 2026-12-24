@@ -1,7 +1,6 @@
 """High-quality Animated GIF (2-pass palettegen) & Lossless PNG Image Sequence export.
 
-Both exporters render the exact timeline composite (or optional marked I/O range)
-via ``RenderEngine`` without mutating the project or overwriting existing outputs.
+GIF uses an H.264 intermediate. PNG uses a dedicated full-chroma RGB timeline.
 """
 from __future__ import annotations
 
@@ -99,53 +98,11 @@ def export_png_sequence(
     output_dir: str | Path,
     *,
     prefix: str = 'frame_',
+    bit_depth: int = 8,
     frame_window: tuple[int, int] | None = None,
     cancel=None,
     progress: Callable[[float], None] | None = None,
 ) -> tuple[Path, int]:
-    """Render timeline (or I/O range) into lossless numbered PNG frames."""
-    clean_prefix = ''.join(ch for ch in (prefix or 'frame_') if ch.isalnum() or ch in ('_', '-')) or 'frame_'
-    dest = Path(output_dir).expanduser().absolute()
-    if dest.exists():
-        if not dest.is_dir():
-            raise RenderError('PNG sequence destination must be a folder.')
-        if any(dest.iterdir()):
-            raise RenderError('Choose an empty folder for PNG image sequence export.')
-    else:
-        dest.mkdir(parents=True, exist_ok=True)
-    if not ffmpeg_available():
-        raise RenderError('Install FFmpeg and ffprobe and add them to PATH.')
-    _check_cancel(cancel)
-
-    with tempfile.TemporaryDirectory(prefix='cutcat-pngseq-') as td:
-        temp_mp4 = Path(td) / 'source.mp4'
-        engine = RenderEngine()
-        try:
-            engine.render(
-                project,
-                temp_mp4,
-                progress=(lambda v: progress(v * 0.65)) if progress else None,
-                cancel=cancel,
-                export_profile='h264_8bit',
-                frame_window=frame_window,
-            )
-        finally:
-            engine.close()
-        _check_cancel(cancel)
-        pattern = str(dest / f'{clean_prefix}%06d.png')
-        creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-        proc = subprocess.run(
-            [
-                ffmpeg_binary(), '-hide_banner', '-nostdin', '-y', '-i', str(temp_mp4),
-                '-vsync', '0', pattern,
-            ],
-            capture_output=True, text=True, timeout=300, creationflags=creationflags,
-        )
-        if proc.returncode != 0:
-            raise RenderError(f'PNG sequence export failed: {(proc.stderr or "").strip()[-240:]}')
-        files = sorted(dest.glob(f'{clean_prefix}*.png'))
-        if not files:
-            raise RenderError('PNG sequence export produced no image frames.')
-        if progress:
-            progress(1.0)
-        return dest, len(files)
+    """One opaque, lossless RGB PNG per selected timeline frame, numbered from one."""
+    from .png_sequence import export_sequence
+    return export_sequence(project, output_dir, prefix, frame_window, bit_depth, cancel, progress)

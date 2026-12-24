@@ -30,6 +30,7 @@ from .color_picker_source import (
     PickerSourceCancelled,
 )
 from .frame_grade_preview import capture_grade_preview_snapshot
+from .lut_contract import active_layer_lut
 from .media import ffmpeg_binary, ffprobe_binary
 
 MAX_LONG_EDGE = 1920
@@ -158,6 +159,9 @@ def _dependencies(project, frame, guard, deadline, *, monitor=False):
             checked_formats[identity] = _self_contained_source(identity[0], guard, deadline)
         dependencies.append(('source', clip.id, identity, checked_formats[identity]))
         dependencies.append(('lut', clip.id, _grade_lut_identity(clip.grade, guard, deadline)))
+    for layer in project.effect_clips:
+        if layer.start <= frame < layer.end and active_layer_lut(layer):
+            dependencies.append(('layer_lut', layer.id, _grade_lut_identity(layer.grade, guard, deadline)))
     from .sticker_assets import verify_sticker
     for overlay in overlays:
         guard.is_set()
@@ -317,7 +321,7 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
 def _needs_range_graph(project, frame, clips):
     from .clip_mask import has_active_mask, has_active_spatial_key
     return (any(ec.enabled and ec.start <= frame < ec.end
-                and any(e.enabled and e.amount > 0 for e in ec.effects)
+                and (active_layer_lut(ec) or any(e.enabled and e.amount > 0 for e in ec.effects))
                 for ec in project.effect_clips)
             or any(has_active_mask(c) or has_active_spatial_key(c)
                    or c.composite.blend_mode != 'normal'

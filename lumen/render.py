@@ -158,22 +158,62 @@ def _composite_filter_threads(project):
     return 4 if available >= 4 else 2 if available >= 2 else 1
 
 
+def _active_grade_lut(grade):
+    return bool(grade.enabled and grade.lut_path and grade.lut_strength > 0)
+
+
+def active_lut_paths(project, *, frame_window=None) -> tuple[str, ...]:
+    """List active look dependencies without touching the filesystem.
+
+    A referenced compound is materialized in full even for a bounded parent
+    render. Ignore library-only compounds and disabled or zero-strength looks.
+    """
+    from .effect_track import MAX_COMPOUND_DEPTH
+    from .lut_contract import active_layer_lut
+    from .model import Project
+
+    paths = {}
+
+    def visit(timeline, window, depth):
+        def participates(item):
+            return window is None or (item.start < window[1] and item.end > window[0])
+
+        nested = {m.id: m.compound_id for m in timeline.media if m.compound_id}
+        visited = set()
+        for clip in timeline.clips:
+            if not participates(clip):
+                continue
+            if timeline.is_video_track(clip.track) and _active_grade_lut(clip.grade):
+                paths[clip.grade.lut_path] = None
+            cid = nested.get(clip.media_id)
+            if cid and cid not in visited:
+                if depth >= MAX_COMPOUND_DEPTH:
+                    raise RenderError('Compound clip nesting depth limit reached.')
+                spec = timeline.compound_by_id(cid)
+                if spec is None:
+                    raise RenderError('Compound clip definition is missing.')
+                visited.add(cid)
+                visit(Project.from_dict(spec.sub_project), None, depth + 1)
+        for layer in timeline.effect_clips:
+            if participates(layer) and active_layer_lut(layer):
+                paths[layer.grade.lut_path] = None
+
+    visit(project, frame_window, 0)
+    return tuple(paths)
+
+
 def _lut_fingerprint(path):
-    """Bounded content identity: same-size edits can share Windows timestamps."""
-    path = Path(path).expanduser().resolve(strict=True)
-    stat = path.stat()
-    limit = 64 * 1024 * 1024
-    if stat.st_size > limit:
-        raise RenderError('LUT exceeds 64 MiB')
-    digest = hashlib.sha256()
-    count = 0
-    with path.open('rb') as stream:
-        while block := stream.read(min(1024 * 1024, limit + 1 - count)):
-            count += len(block)
-            if count > limit:
-                raise RenderError('LUT exceeds 64 MiB')
-            digest.update(block)
-    return (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, digest.hexdigest())
+    """Validate exactly the bytes being hashed, including on a warm cache hit."""
+    from .color import _load_cube, cube_snapshot, require_look
+    try:
+        path, stat, payload = cube_snapshot(path)
+        require_look(_load_cube(payload))
+    except (OSError, RuntimeError) as exc:
+        raise RenderError('Cannot read creative LUT file.') from exc
+    except ValueError as exc:
+        raise RenderError(str(exc)) from exc
+    return (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, hashlib.sha256(payload).hexdigest())
+
 
 class RenderEngine:
     def __init__(self, timeout=3600):
@@ -251,7 +291,7 @@ class RenderEngine:
             fingerprint.append(restoration_decoder)
         if stabilization is not None:
             fingerprint.append(stabilization.fingerprint)
-        if clip.grade.enabled and clip.grade.lut_path and clip.grade.lut_strength > 0:
+        if _active_grade_lut(clip.grade):
             fingerprint += list(_lut_fingerprint(clip.grade.lut_path))
         from .beauty import BEAUTY_ALGORITHM, apply_beauty_rgb, has_active_beauty
         beauty_active = has_active_beauty(clip)
@@ -481,7 +521,9 @@ class RenderEngine:
         spec = project.compound_by_id(compound_id)
         if spec is None:
             raise RenderError('Compound clip definition is missing.')
+        sub = Project.from_dict(spec.sub_project)
         inner_stats = self._compound_media_fingerprint(project, compound_id)
+        inner_stats.extend(_lut_fingerprint(path) for path in active_lut_paths(sub))
         payload = json.dumps({'sub': spec.sub_project, 'stats': inner_stats},
                              sort_keys=True, separators=(',', ':'), default=str).encode('utf-8')
         digest = hashlib.sha256(payload).hexdigest()[:20]
@@ -489,7 +531,6 @@ class RenderEngine:
         with self._cache_lock:
             if target.is_file() and target.stat().st_size > 0:
                 return target
-        sub = Project.from_dict(spec.sub_project)
         inputs, graph, duration = self._compile(sub, cancel=cancel, export_profile='h264_8bit',
                                                 _compound_depth=_depth + 1)
         tmp_out = Path(self._cache_dir.name) / f'compound-{digest}-{os.getpid()}-{id(sub)}.tmp.mkv'
@@ -522,10 +563,11 @@ class RenderEngine:
 
     def _bake_adjustment_grade_cube(self, grade, *, size: int = 33) -> Path:
         """Bake an Adjustment Layer's Grade (including wheels, curves & 3D LUT) into a cached .cube LUT."""
-        import numpy as np
-        from dataclasses import asdict as _asdict
         from .color import apply_grade
-        payload = json.dumps(_asdict(grade), sort_keys=True, default=str).encode('utf-8')
+        identity = {'grade': asdict(grade), 'size': size}
+        if _active_grade_lut(grade):
+            identity['lut'] = _lut_fingerprint(grade.lut_path)
+        payload = json.dumps(identity, sort_keys=True, default=str).encode('utf-8')
         digest = hashlib.sha256(payload).hexdigest()[:20]
         target = Path(self._cache_dir.name) / f'adj-grade-{digest}.cube'
         with self._cache_lock:
@@ -535,7 +577,12 @@ class RenderEngine:
             # Standard .cube layout: R varies fastest, then G, then B.
             b_grid, g_grid, r_grid = np.meshgrid(axis, axis, axis, indexing='ij')
             cube_in = np.stack([r_grid, g_grid, b_grid], axis=-1).reshape(size, size * size, 3)
-            graded = apply_grade(cube_in, grade, bypass=False)
+            try:
+                graded = apply_grade(cube_in, grade, bypass=False)
+            except ValueError as exc:
+                raise RenderError(str(exc)) from exc
+            except OSError as exc:
+                raise RenderError('Cannot read creative LUT file.') from exc
             flat = np.clip(graded, 0.0, 1.0).reshape(-1, 3)
             lines = [f'TITLE "CutCat Adjustment Layer {digest}"', f'LUT_3D_SIZE {size}']
             lines.extend(f'{r:.6f} {g:.6f} {b:.6f}' for r, g, b in flat.tolist())
@@ -1471,8 +1518,7 @@ class RenderEngine:
                     validate_input_assignment(color_sources[c.media_id], c.grade.input_encoding)
                 except ValueError as exc:
                     raise RenderError(str(exc)) from exc
-            if c.grade.enabled and c.grade.lut_path and c.grade.lut_strength > 0:
-                fingerprint['sources'].append(_lut_fingerprint(c.grade.lut_path))
+        fingerprint['sources'].extend(_lut_fingerprint(path) for path in active_lut_paths(project))
         if getattr(project, 'captions', []):
             from .caption_render import font_identity, CaptionRenderError
             try:

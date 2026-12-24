@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from .clip_motion import evaluate_clip_motion, validate_motion_keyframes
-from .color import apply_grade, load_cube
+from .color import apply_grade, load_look_cube
 from .model import Grade, validate_clip_effects
 from .overlay_render import _chroma_despill_type, parse_chroma_key_color
 from .qualifier import _interval_weight
@@ -108,7 +108,7 @@ def _compile_grade(grade, check):
         return table
     if (grade.lut_path and grade.lut_strength == 1 and
             replace(grade, lut_path='', lut_before_grade=False) == _NEUTRAL):
-        cube = load_cube(grade.lut_path)
+        cube = load_look_cube(grade.lut_path)
         if (not cube.domain_min.any() and (cube.domain_max == 1).all()
                 and cube.table.min() >= -2 and cube.table.max() <= 2):
             # Preserve every knot of a standalone 65-point look, including

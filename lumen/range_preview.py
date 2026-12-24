@@ -153,6 +153,15 @@ def _dependencies(project, start, end, guard):
         dependencies.append(('source', clip.id, identity, seen[identity]))
         if project.is_video_track(clip.track):
             dependencies.append(('lut', clip.id, _grade_lut_identity(clip.grade, guard, guard.deadline)))
+    from .render import active_lut_paths
+    from .model import Grade
+    measured = {c.grade.lut_path for c in clips if project.is_video_track(c.track)
+                and c.grade.enabled and c.grade.lut_strength > 0}
+    for path in active_lut_paths(project, frame_window=(start, end)):
+        if path not in measured:
+            guard.check()
+            dependencies.append(('layer_lut', _grade_lut_identity(
+                Grade(lut_path=path), guard, guard.deadline)))
     from .sticker_assets import verify_sticker
     overlays = [o for o in project.overlays if o.enabled and o.start < end and o.end > start]
     for overlay in overlays:

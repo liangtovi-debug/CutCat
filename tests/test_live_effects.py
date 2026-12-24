@@ -71,7 +71,9 @@ def test_all_monitor_looks_follow_float_reference(look):
 def test_lut_strength_order_invalidation_and_invalid_data(before, tmp_path):
     s, cancel = stage()
     path = tmp_path / 'example.cube'
-    path.write_bytes((ASSETS/'ARRI_LogC3_to_Rec709_Reference.cube').read_bytes())
+    from test_lut_workflow import cube
+    cube(path, lambda r, g, b: (.1 + .8 * r, g ** 1.3, b ** .9), size=17,
+         headers='# Input: Rec.709. Output: Rec.709.')
     c = clip(grade=Grade(temperature=.23, saturation=1.08, lut_strength=.66,
                          lut_before_grade=before, lut_path=str(path)))
     src = picture()

@@ -29,7 +29,7 @@ class GradeLUTError(ValueError):
 class LUTIdentity:
     resolved_path: str
     sha256: str
-    technical_reference: bool = False
+    declared_rec709: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,16 +119,14 @@ def _read_lut_identity(path: str) -> LUTIdentity:
         raise GradeLUTError('Cannot read the grade LUT. Locate the original .cube file and copy the grade again.') from exc
     try:
         # The owned parser is cached by bytes and never rereads the path.
-        from .color import _load_cube
-        _load_cube(payload)
+        from .color import _load_cube, require_look
+        from .lut_contract import LUTDomainError
+        cube = require_look(_load_cube(payload))
+    except LUTDomainError as exc:
+        raise GradeLUTError(str(exc)) from exc
     except (ValueError, UnicodeError, OverflowError) as exc:
         raise GradeLUTError('Grade LUT is invalid. Choose a valid 3D .cube file and copy the grade again.') from exc
-    # Classify the exact LUT bytes already parsed. A renamed built-in input
-    # transform must not become a post-grade look. Neutral is an identity LUT.
-    header = payload[:2048].lower()
-    reference = (b'cutcat studio bundled technical reference lut' in header
-                 and b'_to_rec709_reference' in header)
-    return LUTIdentity(str(source), hashlib.sha256(payload).hexdigest(), reference)
+    return LUTIdentity(str(source), hashlib.sha256(payload).hexdigest(), cube.look_domain == 'rec709')
 
 
 def copy_grade(project: Project, clip_id: str) -> CopiedGrade:

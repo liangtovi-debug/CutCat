@@ -1,5 +1,11 @@
 """Narrow, explicit experimental Apple Log 1 input; never camera autodetection."""
 ZH_CN = {
+    'Both LUT orders follow input conversion. Use a Rec.709 to Rec.709 look only.': '两种顺序都会先转换素材输入。这里只能使用 Rec.709 到 Rec.709 的风格 LUT。',
+    'LUT input or output is unverified. Confirm Rec.709 to Rec.709 with the provider. Do not use a camera conversion here.': 'LUT 的输入或输出未确认。请向提供方核实是否为 Rec.709 到 Rec.709 的风格版本。这里不能使用相机转换 LUT。',
+    'Check project LUTs before preview. Replace camera conversions or unverified looks with Rec.709 to Rec.709 versions.': '预览前请检查工程 LUT。相机转换或输入输出不明的 LUT，请替换为 Rec.709 到 Rec.709 的风格版本。',
+    'Added {added} LUTs. Skipped {conversions} conversions and {invalid} invalid files. Verify Rec.709 input and output for {unknown} unmarked LUTs.': '新增 {added} 个 LUT，跳过 {conversions} 个转换和 {invalid} 个无效文件。请确认 {unknown} 个标注不全的 LUT 输入输出均为 Rec.709。',
+    'Download {name} from {host} for reference only? Camera LUTs cannot be applied in the Rec.709 look slot. Check manufacturer terms before use.': '是否从 {host} 下载 {name} 供参考？相机转换 LUT 无法用于 Rec.709 风格槽。请先查看厂商使用条款。',
+    'Camera LUT downloaded for reference only. Use a Rec.709 creative LUT in this editor.': '相机 LUT 已下载，仅供参考。请在剪辑猫中使用 Rec.709 风格 LUT。',
     'Import Apple Log 1': '导入 Apple Log 1',
     'BT.2020 · experimental': 'BT.2020 · 实验性',
     'Import Apple Log 1 / BT.2020 (experimental)': '导入 Apple Log 1 / BT.2020（实验性）',

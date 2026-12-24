@@ -118,6 +118,10 @@ def list_brand_kits(directory: Path | None = None) -> list[tuple[Path, BrandKit]
 
 def apply_brand_kit_to_editor(editor, kit: BrandKit, *, apply_canvas: bool = False) -> None:
     """Apply a Brand Kit's typography, style, and optional LUT/canvas in one atomic transaction."""
+    cube = None
+    if kit.lut_path and Path(kit.lut_path).is_file():
+        from .color import load_look_cube
+        cube = load_look_cube(kit.lut_path)
     editor.update_caption_style(
         font_family=kit.font_family,
         font_size=int(kit.font_size),
@@ -131,10 +135,11 @@ def apply_brand_kit_to_editor(editor, kit: BrandKit, *, apply_canvas: bool = Fal
     )
     if apply_canvas:
         editor.set_canvas_size(int(kit.canvas_width), int(kit.canvas_height))
-    if kit.lut_path and Path(kit.lut_path).is_file():
+    if cube is not None:
         for clip in list(editor.project.clips):
             if editor.project.is_video_track(clip.track) and not editor.project.is_track_edit_locked(clip.track):
                 grade = deepcopy(clip.grade)
                 grade.enabled = True
                 grade.lut_path = kit.lut_path
+                grade.lut_before_grade = False
                 editor.update_clip(clip.id, grade=grade)

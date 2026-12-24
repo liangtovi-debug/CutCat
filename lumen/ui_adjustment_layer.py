@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
-from .color_look_presets import COLOR_LOOK_PRESETS
+from .color_look_presets import COLOR_LOOK_LABELS, COLOR_LOOK_PRESETS
 from .i18n import tr
 from .model import Grade
 from .ui_style import apply_ui_layout_tokens
@@ -50,8 +50,8 @@ class AdjustmentLayerDialog(QDialog):
 
         self.preset_choice = QComboBox()
         self.preset_choice.addItem(tr('Choose a look preset…'), None)
-        for preset in COLOR_LOOK_PRESETS:
-            self.preset_choice.addItem(tr(preset.name), preset.key)
+        for key in COLOR_LOOK_PRESETS:
+            self.preset_choice.addItem(tr(COLOR_LOOK_LABELS[key][1]), key)
         self.preset_choice.currentIndexChanged.connect(self._apply_preset)
         form.addRow(tr('Look preset'), self.preset_choice)
 
@@ -113,10 +113,10 @@ class AdjustmentLayerDialog(QDialog):
         key = self.preset_choice.currentData()
         if not key:
             return
-        preset = next((p for p in COLOR_LOOK_PRESETS if p.key == key), None)
+        preset = COLOR_LOOK_PRESETS.get(key)
         if preset is None:
             return
-        for field_name, val in preset.values.items():
+        for field_name, val in preset.items():
             if field_name in self._spins:
                 self._spins[field_name].setValue(float(val))
         self.enabled_check.setChecked(True)
@@ -143,10 +143,20 @@ class AdjustmentLayerDialog(QDialog):
             setattr(grade, key, float(spin.value()))
         grade.lut_path = self.lut_edit.text().strip()
         grade.lut_strength = float(self.lut_strength.value())
+        cube = None
+        if grade.lut_path and grade.enabled and grade.lut_strength > 0:
+            cube = self._window._check_look_lut(grade.lut_path)
+            if cube is None:
+                return
         name = self.name_edit.text().strip() or tr('Adjustment Layer')
-        self._window.edit(lambda: self._window.editor.update_effect_clip(
+        updated = self._window.edit(lambda: self._window.editor.update_effect_clip(
             self._ec_id, name=name, is_adjustment_layer=True, grade=grade
         ))
+        if updated is None:
+            return
+        if cube is not None and cube.look_domain == 'unknown':
+            from .lut_contract import LOOK_NOTICE
+            self._window.statusBar().showMessage(tr(LOOK_NOTICE), 15000)
         self.accept()
 
 

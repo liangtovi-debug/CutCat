@@ -231,6 +231,7 @@ class RecoveryMixin:
         self.recovery_message = 'Recovered copy · Save As to keep it'
         self.refresh(); self.refresh_recovery_status()
         self.preview_label.setText(tr('Recovered copy · Build preview, then Save As to keep your edits.'))
+        self._project_lut_notice()
         if project.missing_media():
             self.statusBar().showMessage(tr('Some recovered media is missing. Use Relink missing media.'), 15000)
         return True

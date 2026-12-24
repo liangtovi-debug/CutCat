@@ -2834,6 +2834,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.update_notice_button.hide()
         self.statusBar().addPermanentWidget(self.update_notice_button)
         self.statusBar().showMessage(tr('Start here: import → add to track → select clip → cut or color → build preview → export'))
+        self._project_lut_notice()
 
     def _on_monitor_zoom_choice(self, *_):
         val = self.monitor_zoom_choice.currentData()
@@ -4658,6 +4659,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.lut_label = QLabel(tr('No LUT')); self.lut_label.setWordWrap(True); self.lut_label.setStyleSheet('color: #9e9aba; font-size: 8.5pt;'); lut_layout.addWidget(self.lut_label)
         lut_layout.addWidget(self._button(tr('Load .cube LUT…'), self.choose_lut))
         self.lut_before_grade = ToggleSwitch(tr('Apply LUT before creative controls'))
+        look_note = tr('Both LUT orders follow input conversion. Use a Rec.709 to Rec.709 look only.')
+        self.lut_label.setToolTip(look_note)
+        self.lut_before_grade.setToolTip(look_note)
         self.lut_before_grade.toggled.connect(lambda value: self.apply_color_field('lut_before_grade',value))
         lut_layout.addWidget(self.lut_before_grade)
         export_lut_btn = self._button(tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
@@ -6746,41 +6750,87 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.apply_color_field(self.curve_key(), getattr(Grade(), self.curve_key()))
         self.refresh_curve()
 
+    def _check_look_lut(self, path):
+        """Recheck session library entries and imports against the bytes now on disk."""
+        from .color import load_look_cube
+        from .lut_contract import LOOK_REQUIRED, LUTDomainError
+        try:
+            if str(path) in self._camera_lut_paths:
+                raise LUTDomainError(LOOK_REQUIRED)
+            return load_look_cube(path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, tr('Could not load LUT'), tr_error(exc))
+            return None
+
+    def _set_clip_look(self, clip, path, *, full_strength=False):
+        from .lut_contract import LOOK_NOTICE
+        cube = self._check_look_lut(path)
+        if cube is None:
+            return
+        grade = copy.deepcopy(clip.grade)
+        grade.lut_path = str(path)
+        grade.lut_before_grade = False
+        if full_strength:
+            grade.lut_strength = 1.0
+            grade.enabled = True
+        revision = self.editor.revision
+        self.edit(lambda: self.editor.update_clip(clip.id, grade=grade))
+        if cube.look_domain == 'unknown' and self.editor.revision != revision:
+            self.statusBar().showMessage(tr(LOOK_NOTICE), 15000)
+
+    def _has_external_look(self):
+        from .render import active_lut_paths, RenderError
+        try:
+            return bool(active_lut_paths(self.project))
+        except (RenderError, ValueError):
+            # Let the renderer diagnose a damaged compound. Keep editing possible.
+            return True
+
+    def _project_lut_notice(self):
+        # Project open/recovery is not permission to read external LUTs. The
+        # actual bytes are validated at first use, including after relinking.
+        if self._has_external_look():
+            self.statusBar().showMessage(tr('Check project LUTs before preview. Replace camera conversions or unverified looks with Rec.709 to Rec.709 versions.'), 15000)
+
     def choose_lut(self):
         c = self.selected_parameter_clip()
-        if not c: return
+        if not c:
+            return
         path, _ = QFileDialog.getOpenFileName(self, tr('Choose Rec.709 .cube look LUT'), '', tr('Cube LUT (*.cube)'))
         if path:
-            from .color import load_cube
-            try:
-                load_cube(path)
-            except Exception as exc:
-                QMessageBox.warning(self, tr('Could not load LUT'), tr_error(exc)); return
-            grade = copy.deepcopy(c.grade); grade.lut_path = path; grade.lut_before_grade = False; self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
+            self._set_clip_look(c, path)
 
     def import_lut_folder(self):
-        """Validate a local .cube directory and expose it as a reusable session library."""
+        """Only add compatible or explicitly unverified creative looks."""
         folder = QFileDialog.getExistingDirectory(self, tr('Choose LUT folder'))
         if not folder:
             return
-        from .color import load_cube
+        from .color import load_look_cube
+        from .lut_contract import LUTDomainError
         root = Path(folder).expanduser().resolve()
-        found = []
-        failures = 0
-        for path in sorted(root.rglob('*.cube')):
-            try:
-                load_cube(path)
-            except (OSError, ValueError, UnicodeError):
-                failures += 1
+        box = self.lut_library_choice
+        added = unknown = conversions = invalid = 0
+        for path in sorted(root.rglob('*.[cC][uU][bB][eE]')):
+            if path.name.startswith('._'):
                 continue
-            found.append(path)
-        for path in found:
-            if self.lut_library_choice.findData(str(path)) < 0:
-                self.lut_library_choice.addItem(path.name, str(path))
-        if found:
-            self.statusBar().showMessage(tr('Loaded {count} local LUTs{invalid}.', count=len(found), invalid=tr(' · skipped {count} invalid files', count=failures) if failures else ''), 6000)
-        else:
-            self.statusBar().showMessage(tr('No valid .cube LUTs found. Skipped {count} invalid files.', count=failures), 6000)
+            try:
+                if str(path) in self._camera_lut_paths:
+                    conversions += 1
+                    continue
+                cube = load_look_cube(path)
+            except LUTDomainError:
+                conversions += 1
+                continue
+            except (OSError, ValueError, RuntimeError):
+                invalid += 1
+                continue
+            if cube.look_domain == 'unknown':
+                unknown += 1
+            if box.findData(str(path)) < 0:
+                box.addItem(path.name, str(path))
+                added += 1
+        self.statusBar().showMessage(tr('Added {added} LUTs. Skipped {conversions} conversions and {invalid} invalid files. Verify Rec.709 input and output for {unknown} unmarked LUTs.',
+                                        added=added, conversions=conversions, invalid=invalid, unknown=unknown), 15000)
 
     def camera_lut_dialog(self):
         from .camera_luts import CATALOG, VENDORS, directory, install
@@ -6797,13 +6847,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         item = CATALOG[index]
         from urllib.parse import urlsplit
         if QMessageBox.question(self, tr('Camera LUTs'),
-                tr('Download {name} from {host} to your local LUT library? Select it in the list to apply. Check manufacturer terms before use.',
+                tr('Download {name} from {host} for reference only? Camera LUTs cannot be applied in the Rec.709 look slot. Check manufacturer terms before use.',
                    name=item.name, host=urlsplit(item.url).hostname)) != QMessageBox.StandardButton.Yes:
             return
         def loaded(path):
             if path:
                 self._add_camera_lut(item.name, path)
-                self.statusBar().showMessage(tr('Camera LUT ready · choose it in the LUT library.'), 6000)
+                self.statusBar().showMessage(tr('Camera LUT downloaded for reference only. Use a Rec.709 creative LUT in this editor.'), 6000)
         self.start_job(tr('Verifying camera LUT…'), lambda cancel, progress: install(item, directory(), cancel, progress),
                        loaded, 'camera_lut')
 
@@ -6836,24 +6886,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         c = self.selected_parameter_clip()
         if not path or c is None or not self.project.is_video_track(c.track):
             return
-        camera = path in self._camera_lut_paths
-        m = next(m for m in self.project.media if m.id == c.media_id)
-        if camera and (c.grade.input_encoding != 'rec709' or m.color_transfer in ('arib-std-b67','smpte2084')
-                       or m.color_primaries in ('bt2020','smpte432','smpte431')):
-            self.statusBar().showMessage(tr('Source already has an input transform. Camera LUT skipped.'), 8000)
-            return
-        from .color import load_cube
-        try:
-            load_cube(path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, tr('Could not load LUT'), tr_error(exc))
-            return
-        grade = copy.deepcopy(c.grade)
-        grade.lut_path = str(path)
-        grade.lut_strength = 1.0
-        grade.lut_before_grade = camera
-        grade.enabled = True
-        self.edit(lambda: self.editor.update_clip(c.id, grade=grade))
+        self._set_clip_look(c, path, full_strength=True)
 
     def _sample_clip_rgb_for_color(self, clip):
         import numpy as np
@@ -6961,7 +6994,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         try:
             path = export_grade_to_cube_lut(grade, requested, size=33)
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, tr('Cannot export LUT'), tr(str(exc)))
+            from .lut_contract import LUTDomainError
+            QMessageBox.warning(self, tr('Cannot export LUT'),
+                                tr_error(exc) if isinstance(exc, LUTDomainError) else tr(str(exc)))
             return None
         self.statusBar().showMessage(tr('Exported 33×33×33 3D .cube LUT to {path}', path=str(path)), 7000)
         return path
@@ -7463,6 +7498,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.preview_job:
             self.preview_job.cancel.set(); self.preview_pending = True
         cached = self.preview_paths.get((self.revision, self.preview_mode))
+        # Revision alone cannot identify an external LUT. Rebuild on
+        # a worker instead of reading tables on the GUI thread.
+        if cached and self._has_external_look():
+            cached = None
         if cached and Path(cached).exists():
             self.preview_pending = False
             self.activate_preview(cached, self.revision, self.preview_mode)
@@ -7794,6 +7833,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.apply_layout_mode('portrait', persist=False)
             elif getattr(self, '_layout_mode', 'standard') == 'portrait':
                 self.apply_layout_mode('standard', persist=False)
+        self._project_lut_notice()
         if project.missing_media():
             QMessageBox.warning(self, tr('Media needs relinking'), tr('Some source files have moved. Use Relink missing media before preview or export.'))
         return True

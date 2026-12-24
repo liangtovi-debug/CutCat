@@ -28,6 +28,12 @@ def _input_lut(grade, identity=None, *, resolve_target=False):
     """Guard pre-grade and known camera files, including legacy references."""
     if not grade.lut_path:
         return False
+    if identity is not None and not isinstance(identity, LUTIdentity):
+        raise ValueError('Copied grade LUT identity is missing. Copy the grade again.')
+    if identity is not None and identity.declared_rec709:
+        return False
+    # Preserve the existing extra vetoes for ambiguous legacy snapshots.
+    # These heuristics can never grant permission to load a LUT.
     if grade.lut_before_grade:
         return True
     from .camera_luts import CATALOG
@@ -40,11 +46,9 @@ def _input_lut(grade, identity=None, *, resolve_target=False):
     if known_camera_file(grade.lut_path):
         return True
     if identity is not None:
-        if not isinstance(identity, LUTIdentity):
-            raise ValueError('Copied grade LUT identity is missing. Copy the grade again.')
         # For direct downloads the catalog pins the .cube itself. A zip
         # digest is not the identity of its extracted member.
-        return (identity.technical_reference or known_camera_file(identity.resolved_path)
+        return (known_camera_file(identity.resolved_path)
                 or any(not item.member and item.sha256 == identity.sha256 for item in CATALOG))
     if not resolve_target:
         return False

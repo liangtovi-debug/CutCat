@@ -421,6 +421,9 @@ def test_renamed_bundled_reference_lut_cannot_bypass_the_input_guard(tmp_path):
     path.write_bytes(cube.read_bytes())
     source.grade.lut_path = str(path)
     snap = capture_clip_attributes(project, source)
-    assert grade_only(project, [target], snap)[target.id]['grade'] == source.grade
+    # Even an SDR clip has already been normalized at this LUT slot.
+    assert snap.copied_grade is None
+    with pytest.raises(ValueError, match='LUT'):
+        grade_only(project, [target], snap)
     with pytest.raises(ValueError, match='LUT'):
         grade_only(project, [log], snap)

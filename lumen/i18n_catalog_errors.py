@@ -5,6 +5,10 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'The creative LUT changed while it was being read.': '读取风格 LUT 时文件发生了变化。',
+    'Cannot read creative LUT file.': '无法读取风格 LUT 文件。',
+    'A creative LUT must be a regular file.': '风格 LUT 必须是常规文件。',
+    'This LUT is a color conversion. Choose a Rec.709 to Rec.709 creative LUT and keep the original source input setting.': '此 LUT 包含色彩转换。请选择 Rec.709 到 Rec.709 的风格版本，保留素材原来的输入设置。',
     'The source project changed. Generate the draft again from the current project.': '原工程已更改，请从当前工程重新生成草稿。',
     'Unlock all tracks and turn off track mute and solo before replacing the timeline.': '替换时间线前，请解锁全部轨道并取消轨道静音和独奏。',
     'Movie draft is incompatible with this project.': '成片草稿与当前工程不兼容。',

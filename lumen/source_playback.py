@@ -12,6 +12,7 @@ import threading
 
 from .beauty import has_active_beauty
 from .clip_mask import has_active_mask, has_active_spatial_key
+from .lut_contract import LUTDomainError, active_layer_lut
 from .model import Clip, Grade, Media
 from .timing import sample_boundary
 
@@ -333,7 +334,7 @@ def needs_composite_still(project, frame):
     if type(frame) is not int or frame < 0:
         return False
     if any(ec.enabled and ec.start <= frame < ec.end
-           and any(e.enabled and e.amount > 0 for e in ec.effects)
+           and (active_layer_lut(ec) or any(e.enabled and e.amount > 0 for e in ec.effects))
            for ec in project.effect_clips):
         return True
     count = 0
@@ -408,7 +409,8 @@ def _fast_scrub_filters(project, frame, span, width, height):
         return None
     layers = sorted((ec for ec in project.effect_clips if ec.enabled and ec.start <= frame < ec.end),
                     key=lambda ec: (ec.track, ec.start))
-    if any(ec.mix_keys for ec in layers):
+    # This shortcut only reproduces spatial effects, never an adjustment LUT.
+    if any(ec.mix_keys or active_layer_lut(ec) for ec in layers):
         return None
     graph = ['format=gbrp']
     for i, owner in enumerate((c, *layers)):
@@ -938,6 +940,8 @@ def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, be
         if _is_grade_active(span.clip.grade):
             try:
                 pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
+            except LUTDomainError:
+                raise
             except Exception:
                 pass
         use_override = beauty_override is not None and (beauty_clip_id is None or span.clip.id == beauty_clip_id)
@@ -1016,6 +1020,8 @@ def capture_crisp_still_frame(
         if _is_grade_active(span.clip.grade):
             try:
                 pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
+            except LUTDomainError:
+                raise
             except Exception:
                 pass
         use_override = beauty_override is not None and (beauty_clip_id is None or span.clip.id == beauty_clip_id)

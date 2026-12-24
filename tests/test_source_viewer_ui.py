@@ -521,7 +521,14 @@ def test_main_bin_entry_icon_and_accessible_label_fit_narrow_window_with_large_f
     font = QFont('Noto Sans CJK SC' if 'Noto Sans CJK SC' in QFontDatabase.families() else app.font().family(), font_size)
     window.setFont(font); set_locale(locale)
     window.resize(1000, 768); app.processEvents()
+    # The source controls live inside a user-operated, collapsed drawer.
+    drawer = window.media_organize_drawer
+    assert drawer.header_button.isVisible()
+    if not drawer.header_button.isChecked():
+        drawer.header_button.click()
+    app.processEvents()
     button = window.source_viewer_button
+    assert button.isVisible()
     window.media_scroll.ensureWidgetVisible(button); app.processEvents()
     assert window.width() == 1000
     assert '\n' in button.text()
@@ -532,6 +539,7 @@ def test_main_bin_entry_icon_and_accessible_label_fit_narrow_window_with_large_f
     assert button.accessibleName() == expected and button.toolTip() == button.text()
     point = button.mapTo(window.media_scroll.viewport(), button.rect().center())
     assert window.media_scroll.viewport().rect().contains(point)
+    assert button.visibleRegion().contains(button.rect().center())
 
 
 def test_compressed_audio_prefix_limit_is_explicit_and_live_localized(window, app):

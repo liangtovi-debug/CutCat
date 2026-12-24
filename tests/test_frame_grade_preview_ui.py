@@ -465,8 +465,16 @@ def test_color_panel_entry_button_opens_modeless_preview_in_both_workspaces(wind
     w.set_workspace_mode(workspace, persist=False)
     w.side_tabs.setCurrentWidget(w.inspector)
     w.inspector_tabs.setCurrentIndex(1)
-    w.inspector.ensureWidgetVisible(w.frame_grade_preview_button)
+    # Opening Color no longer expands its Advanced drawer automatically.
+    drawer = w.color_advanced_drawer
+    assert drawer.header_button.isVisible()
+    if not drawer.header_button.isChecked():
+        drawer.header_button.click()
     app.processEvents()
+    assert w.side_tabs.currentWidget() is w.color_panel
+    w.color_panel.ensureWidgetVisible(w.frame_grade_preview_button)
+    app.processEvents()
+    assert w.frame_grade_preview_button.visibleRegion().contains(w.frame_grade_preview_button.rect().center())
     assert w.frame_grade_preview_button.isVisible() and w.frame_grade_preview_button.isEnabled()
     QTest.mouseClick(w.frame_grade_preview_button, Qt.MouseButton.LeftButton)
     d = w.frame_grade_preview_dialog

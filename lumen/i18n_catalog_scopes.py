@@ -1,6 +1,19 @@
 """Decoded-preview scopes: explicitly bounded SDR scope and reference labels."""
 
 ZH_CN = {
+    'Current · 8-bit\nRec.709 preview': '当前 · 8 位\nRec.709 预览',
+    'Live proxy\nUnverified': '实时代理\n色彩未验证',
+    'Updating\nPrevious proxy': '更新中\n上次代理采样',
+    'Updating\nPrevious preview': '更新中\n上次预览采样',
+    'Out of date': '已过期',
+    'No preview frame': '暂无预览帧',
+    'Updating · previous preview': '更新中 · 上次预览采样',
+    'Updating · previous proxy': '更新中 · 上次代理采样',
+    'Unverified · scopes off': '来源未验证 · 暂无示波数据',
+    'Live proxy · 8-bit RGB · unverified': '实时代理 · 8 位 RGB · 色彩未验证',
+    'Sampled RGB8 · Rec.709 preview': '采样 RGB8 · Rec.709 预览',
+    'Live proxy · 8-bit RGB · {width}×{height} samples': '实时代理 · 8 位 RGB · {width}×{height} 采样',
+    'Proxy colors are unverified. BT.709 describes the scope math only. Sampling can miss small details. This is not a 10-bit, HDR or calibration measurement.': '代理画面的色彩未经验证。BT.709 仅用于示波计算。采样可能遗漏细节，不能据此测量 10 位输出、HDR 或显示器校准结果。',
     'Scopes': '示波器',
     'Scope mode': '示波器模式',
     'RGB parade': 'RGB 分量波形',

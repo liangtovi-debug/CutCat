@@ -170,9 +170,7 @@ class LiveOutput:
         self.written = 0
         self.clock = self.last_played = 0
         self._lead_seen = False
-        self.tick_at = self.last_picture = self.last_scope = self.last_ui = 0.
-        self._scope_pool = None
-        self._scope_job = None
+        self.tick_at = self.last_picture = self.last_ui = 0.
         self.first_picture = None
         self._active_samples = 0
         self._idle_tail = None
@@ -228,9 +226,6 @@ class LiveOutput:
 
     def close(self):
         self.stream.cancel.set()
-        if self._scope_pool is not None:
-            self._scope_pool.shutdown(wait=False,cancel_futures=True)
-            self._scope_pool=self._scope_job=None
         self.pictures.clear()
         self.pending = None
         # Do not let a retired Stream <-> AudioLane cycle retain a queue of
@@ -419,26 +414,14 @@ class LiveOutput:
         self.stats.matte_provider = getattr(self.stream,'matte_provider','')
         self.stats.worst_render_ms = self.stream.worst_render_ms
         self.stats.worst_read_ms = self.stream.worst_read_ms
+        # VideoViewer publishes the accepted image to the shared throttled
+        # feed. No worker can post a previous proxy after pause or a seek.
         self.window.video.set_proxy(image,chosen.frame,rendered=True,live=True)
         # A second queued update may otherwise subsume this frame while
         # scopes or waveform tiles are busy. This callback runs on the GUI
         # timer, never from paintEvent. Do not force work in a hidden tab.
         if self.window.video.isVisible():
             self.window.video.repaint()
-        if now-self.last_scope >= .25 and self._scope_job is None:
-            scopes=getattr(self.window,'scopes',None)
-            if (scopes is not None and scopes.isVisible()
-                    and self.window.video.frame_provenance is None):
-                from concurrent.futures import ThreadPoolExecutor
-                from .color_scopes import analyze_rgb
-                # Only export a bounded copy. In particular no mapped GPU
-                # memory or Qt objects are retained by an analysis worker.
-                step=max(1,(max(w,h)+239)//240)
-                sample=chosen.pixels[::step,::step,:3].copy(order='C')
-                if self._scope_pool is None:
-                    self._scope_pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='cutcat-scopes')
-                self._scope_job=self._scope_pool.submit(analyze_rgb,sample)
-            self.last_scope = now
         if now-self.last_ui >= .05 or chosen.frame == self.stream.end-1:
             self._advance_head(now,chosen.frame)
 
@@ -464,11 +447,6 @@ class LiveOutput:
             self.tick_at = self.last_advance = now
         self._volume()
         self._progress(now)
-        if self._scope_job is not None and self._scope_job.done():
-            job,self._scope_job=self._scope_job,None
-            if (self.window.scopes.isVisible() and self.window.video.frame_provenance is None
-                    and not stream.cancel.is_set()):
-                self.window.scopes.set_live_analysis(job.result())
         if self.stats.samples and self.stats.samples<stream.samples:
             lead=(self.stats.samples-self.last_played)*1000/RATE
             self.stats.min_audio_lead_ms=min(self.stats.min_audio_lead_ms,lead) if self._lead_seen else lead

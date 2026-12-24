@@ -283,6 +283,8 @@ class QuickMonitor(QObject):
         app = QApplication.instance()
         if app is None or app.platformName().lower() in ('offscreen', 'minimal'):
             return False
+        if self._needs_scope_pixels():
+            return False
         if getattr(self.window.video, 'is_zoomed', lambda: False)():
             return False
         return self.window.video.comparison_mode == 'off'
@@ -300,12 +302,10 @@ class QuickMonitor(QObject):
             self._video_widget.setGeometry(self.window.video.rect())
         return self._video_widget
 
-    def _push_scope_image(self, image: QImage):
+    def _needs_scope_pixels(self):
         w = self.window
-        if (image is not None and not image.isNull()
-                and hasattr(w, 'scopes') and w.scopes.isVisible()
-                and w.video.frame_provenance is None):
-            w.scopes.set_live_proxy(image)
+        return (w.scopes.isVisible() or
+                (w.secondary_monitor is not None and w.secondary_monitor.isVisible()))
 
     def _retire_player(self, *, keep_picture=False):
         old, sink, widget = self.player, self.sink, self._video_widget
@@ -327,7 +327,6 @@ class QuickMonitor(QObject):
                 self.window.video.clear_proxy()
             else:
                 self.window.video.set_proxy(image, at, rendered=self.local)
-                self._push_scope_image(image)
         if widget is not None:
             if self.window.video._gpu_overlay is widget:
                 self.window.video._gpu_overlay = None
@@ -386,6 +385,8 @@ class QuickMonitor(QObject):
             self.context = self.detached = self.anchor = None
         if was_active:
             self.window.play_button.setText(tr('Play'))
+        if keep_picture:
+            self.window.scope_feed.flush()
 
     def close(self):
         if self.closed:
@@ -414,6 +415,7 @@ class QuickMonitor(QObject):
         elif was_playing:
             self.window.preview_label.setText(tr('Seeking · quick proxy only'))
         self.context, self.anchor = anchor[0], anchor
+        self.window.scope_feed.flush()
         bypass = self.window.preview_mode == 'bypass'
         if backend.scrub_frame_available(self.window.project, frame):
             if backend.needs_composite_still(self.window.project, frame):
@@ -470,7 +472,6 @@ class QuickMonitor(QObject):
         w = self.window
         image = QImage(pixels, width, height, width * 3, QImage.Format.Format_RGB888).copy()
         w.video.set_proxy(image, frame, crisp=crisp)
-        self._push_scope_image(image)
         if self._log_still_hint is not None and not image.isNull():
             if w.preview_label.text() == self._log_still_hint:
                 w.preview_label.setText(tr(w._unrendered_preview_hint()))
@@ -556,6 +557,7 @@ class QuickMonitor(QObject):
                 self.stop(keep_picture=True)
                 self.window.display_playhead(at)
                 self.paused = True
+                self.window.scope_feed.flush()
                 self.window.preview_label.setText(tr('Range playback paused.'))
                 self._schedule_crisp_still(at, delay=.02)
                 return
@@ -578,13 +580,13 @@ class QuickMonitor(QObject):
                             snap = vf.toImage()
                         if not snap.isNull():
                             self.window.video.set_proxy(snap, at, rendered=self.local)
-                            self._push_scope_image(snap)
                     self._video_widget.hide()
                 self.active, self.paused = False, True
                 self.window.play_button.setText(tr('Play'))
                 label = 'Range playback paused.' if self.local else 'Quick preview paused · full-res still'
                 if not self.local or getattr(self.current, 'stage', '') == gpu_playback.STAGE:
                     self._schedule_crisp_still(self.window.timeline.playhead, delay=.02)
+            self.window.scope_feed.flush()
             self.window.preview_label.setText(tr(label))
             return
         if not self.enabled():
@@ -595,8 +597,11 @@ class QuickMonitor(QObject):
                 self.work.cancel.set()
             self.active, self.paused = True, False
             self.window.play_button.setText(tr('Pause'))
-            if self._video_widget is not None and self._use_gpu_video_widget():
+            # Resume the output already bound to this player. The new
+            # session selection policy may have changed while paused.
+            if self._video_widget is not None:
                 self._video_widget.show()
+                self.window.video.clear_proxy()
                 self._video_widget.raise_()
             self._queue('local_resume' if self.local else 'resume', self.current)
             return
@@ -920,7 +925,6 @@ class QuickMonitor(QObject):
             return player is self.player and generation == self.generation and self.active and self._audit()
 
         last_playhead_paint = [0.0]
-        last_scope_paint = [0.0]
 
         def pixels(frame, *, force=False):
             if not valid():
@@ -929,18 +933,26 @@ class QuickMonitor(QObject):
                 local = round(Fraction(frame.startTime(), 1_000_000) * self.detached.fps)
                 at = start + local
                 if start <= at < end and (at > self.last_frame or force):
-                    now_s = monotonic()
                     if use_gpu:
                         # Keep only a reference to the newest decoded frame. Do not
                         # read back the GPU texture during ordinary playback; refresh
                         # scopes cleanly when settling on pause/end.
                         self._held_native_frame = frame, at
-                        if force:
+                        # A scope/second monitor may open after playback
+                        # starts. Only read back during playback if requested.
+                        if self._needs_scope_pixels() and not force:
                             try:
                                 snap = preview_frame_image(frame, max_preview_width=None)
                             except (ValueError, MemoryError):
                                 snap = frame.toImage()
-                            self._push_scope_image(snap)
+                            if snap.isNull():
+                                self.window.video.clear_proxy()
+                            else:
+                                self.window.video.set_proxy(snap, at, rendered=self.local)
+                        elif not force:
+                            # A previously requested readback is no longer
+                            # current. Never replay it on a later scope show.
+                            self.window.video.clear_proxy()
                     else:
                         try:
                             image = preview_frame_image(frame, max_preview_width=max(640, self.window.video.width()))
@@ -950,9 +962,6 @@ class QuickMonitor(QObject):
                         if image.isNull():
                             return
                         self.window.video.set_proxy(image, at, rendered=self.local)
-                        if force or now_s - last_scope_paint[0] >= 0.25:
-                            last_scope_paint[0] = now_s
-                            self._push_scope_image(image)
                     self.last_frame = at
             now = monotonic()
             if start <= self.last_frame < end and (force or now - last_playhead_paint[0] >= 0.05

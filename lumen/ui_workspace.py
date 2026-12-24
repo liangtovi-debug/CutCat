@@ -172,10 +172,8 @@ class WorkspaceModeMixin:
             self.scopes_toggle_button.blockSignals(True)
             self.scopes_toggle_button.setChecked(show_scopes)
             self.scopes_toggle_button.blockSignals(False)
-        if show_scopes and hasattr(self, 'video'):
-            proxy_img = getattr(self.video, 'proxy_image', None)
-            if proxy_img is not None and not proxy_img.isNull() and self.video.frame_provenance is None:
-                self.scopes.set_live_proxy(proxy_img)
+        if show_scopes:
+            self.scope_feed.flush()
         self.input_color_group.setVisible(professional)
         if self.color_tabs.indexOf(self.lut_controls) < 0:
             self.lut_controls.setVisible(professional)

@@ -334,8 +334,9 @@ def test_rendered_parade_retains_saturated_endpoint_traces_after_downsizing(app)
     image = widget.canvas.grab().toImage()
     # The top code row is a full-brightness RGB trace, not just gray grid/text.
     # Qt nearest-neighbour raster shrinking alone used to discard this row.
+    top = round(22 * image.devicePixelRatio())
     pixels = np.array([[image.pixelColor(x, y).getRgb()[:3] for x in range(image.width())]
-                       for y in range(20, 25)], dtype=np.int16)
+                       for y in range(top - 2, top + 3)], dtype=np.int16)
     assert np.count_nonzero((pixels[..., 0] > 180) & (pixels[..., 0] > pixels[..., 1] * 1.3)) > 20
     assert np.count_nonzero((pixels[..., 1] > 180) & (pixels[..., 1] > pixels[..., 0] * 1.3)) > 20
     assert np.count_nonzero((pixels[..., 2] > 180) & (pixels[..., 2] > pixels[..., 0] * 1.3)) > 20
@@ -351,9 +352,12 @@ def test_rendered_vectorscope_keeps_neutral_spot_when_reduced(app):
     app.processEvents()
     image = widget.canvas.grab().toImage()
     center = widget.canvas.vector_rect().center()
+    # Grabbed pixels are physical. Keep the original 5x5 physical window,
+    # centered on the actual plot rather than halfway up a Retina image.
+    x0, y0 = round(center.x() * image.devicePixelRatio()), round(center.y() * image.devicePixelRatio())
     pixels = np.array([image.pixelColor(x, y).getRgb()[:3]
-                       for x in range(round(center.x()) - 2, round(center.x()) + 3)
-                       for y in range(round(center.y()) - 2, round(center.y()) + 3)])
+                       for x in range(x0 - 2, x0 + 3)
+                       for y in range(y0 - 2, y0 + 3)])
     assert np.count_nonzero(np.all(pixels > 150, axis=1)) > 0
     # Repeated resize/mode painting has a bounded cache as well as bounded math.
     for size in range(260, 290):

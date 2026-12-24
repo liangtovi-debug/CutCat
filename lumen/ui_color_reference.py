@@ -202,65 +202,73 @@ class ReferenceModeCombo(QComboBox):
 class ResponsiveMonitorBar(QWidget):
     """Keep transport, zoom and comparison reachable in the splitter viewport."""
 
-    def __init__(self, primary: QWidget, zoom: QWidget, secondary: QWidget, parent=None):
+    def __init__(self, transport, playback, extras, zoom, reference, parent=None):
         super().__init__(parent)
-        self._primary, self._zoom, self._secondary = primary, zoom, secondary
+        self._groups = (transport, playback, extras, zoom, reference)
+        self._lines = []
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 1, 0, 1)
         self._grid.setHorizontalSpacing(4)
         self._grid.setVerticalSpacing(2)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._apply_layout(2)
+        self.sync_responsive_layout()
 
-    def _apply_layout(self, rows):
-        self._rows = rows
-        for panel in (self._primary, self._zoom, self._secondary):
-            self._grid.removeWidget(panel)
-        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        self._grid.setColumnStretch(0, 1)
-        if rows == 1:
-            self._grid.addWidget(self._primary, 0, 0)
-            self._grid.addWidget(self._zoom, 0, 1, right)
-            self._grid.addWidget(self._secondary, 0, 2, right)
-        elif rows == 2:
-            self._grid.addWidget(self._primary, 0, 0, 1, 2)
-            self._grid.addWidget(self._zoom, 1, 0, Qt.AlignmentFlag.AlignLeft)
-            self._grid.addWidget(self._secondary, 1, 1, right)
-        else:
-            self._grid.addWidget(self._primary, 0, 0)
-            self._grid.addWidget(self._zoom, 1, 0, right)
-            self._grid.addWidget(self._secondary, 2, 0, right)
+    def sync_responsive_layout(self):
+        # Each group keeps its natural width (including the styled comparison
+        # text). A single fixed transport row can otherwise grow through the
+        # splitter handle, even while all its own children report full visibility.
+        available = self.contentsRect().width()
+        gap = self._grid.horizontalSpacing()
+        lines = [[]]
+        used = 0
+        for group in self._groups:
+            width = group.sizeHint().expandedTo(group.minimumSizeHint()).width()
+            if lines[-1] and used + gap + width > available:
+                lines.append([])
+                used = 0
+            used += width + (gap if lines[-1] else 0)
+            lines[-1].append(group)
+        # Preserve the familiar zoom + reference row if neither needs to
+        # stand alone. Keep a wide monitor on the original single row.
+        _, playback, _, zoom, reference = self._groups
+        if (len(lines) > 1 and lines[-1] == [reference] and len(lines[-2]) > 1
+                and zoom.sizeHint().width() + gap + reference.sizeHint().width() <= available):
+            lines[-1].insert(0, lines[-2].pop())
+        if lines == self._lines:
+            return
+        self._lines = lines
+        # Independent rows keep their column widths independent too. Reuse
+        # the widgets in place so focus, tab order and hidden states survive.
+        while self._grid.count():
+            row = self._grid.takeAt(0)
+            while row.count():
+                row.takeAt(0)
+        for i, line in enumerate(lines):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(gap)
+            for j, group in enumerate(line):
+                if (group is reference or (j and group is playback)
+                        or (group is zoom and playback in line)):
+                    row.addStretch()
+                row.addWidget(group)
+            if reference not in line:
+                row.addStretch()
+            self._grid.addLayout(row, i, 0)
+        # A longer timecode can regroup controls without a resize. Invalidate
+        # the cached grid geometry even if the total height did not change.
+        self._grid.invalidate()
         self._grid.activate()
         self.updateGeometry()
 
-    def sync_responsive_layout(self):
-        available = self.contentsRect().width()
-        if available <= 0:
-            return
-        t, z, r = (widget.sizeHint().width() for widget in (self._primary, self._zoom, self._secondary))
-        gap = self._grid.horizontalSpacing()
-        if available >= t + z + r + 2*gap:
-            rows = 1
-        elif available >= z + r + gap:
-            rows = 2
-        else:
-            rows = 3
-        if rows != self._rows:
-            self._apply_layout(rows)
-
     def minimumSizeHint(self):
-        # The minimum width must come from independently wrappable groups,
-        # otherwise Qt can size the monitor over the neighboring splitter handle.
-        p, z, s = (widget.minimumSizeHint() for widget in (self._primary, self._zoom, self._secondary))
+        # Propagate only the widest indivisible group as the width floor.
+        # Height, however, must reserve every currently occupied line.
         margins = self._grid.contentsMargins()
-        w = max(p.width(), z.width(), s.width()) + margins.left() + margins.right()
-        if self._rows == 1:
-            h = max(p.height(), z.height(), s.height())
-        elif self._rows == 2:
-            h = p.height() + max(z.height(), s.height())
-        else:
-            h = p.height() + z.height() + s.height()
-        return QSize(w, h + (self._rows-1)*self._grid.verticalSpacing() + margins.top() + margins.bottom())
+        w = max(group.sizeHint().expandedTo(group.minimumSizeHint()).width() for group in self._groups)
+        h = sum(max(group.minimumSizeHint().height() for group in line) for line in self._lines)
+        h += (len(self._lines) - 1) * self._grid.verticalSpacing()
+        return QSize(w + margins.left() + margins.right(), h + margins.top() + margins.bottom())
 
     def sizeHint(self):
         return self.minimumSizeHint()
@@ -902,7 +910,7 @@ class VideoViewer(QWidget):
         self.image = image
         self.color_error = None
         self.frame_provenance = provenance if not image.isNull() else None
-        self.frameChanged.emit(self.image if not self.image.isNull() else self.proxy_image)
+        self.frameChanged.emit(self.proxy_image if self.proxy_frame is not None else self.image)
         self.update()
 
     def clear_current(self):
@@ -913,10 +921,8 @@ class VideoViewer(QWidget):
         self.proxy_is_rendered = bool(rendered)
         self.proxy_is_live = bool(live)
         self.proxy_is_crisp = bool(crisp)
-        if frame is not None and not self.proxy_image.isNull():
-            self.frameChanged.emit(self.proxy_image)
-        elif not self.image.isNull():
-            self.frameChanged.emit(self.image)
+        # Emit null too, so a cleared proxy cannot leave the last scope trace.
+        self.frameChanged.emit(self.proxy_image if frame is not None else self.image)
         self.update()
 
     def clear_proxy(self):
@@ -1193,6 +1199,8 @@ class PreviewReceiver(QObject):
     @Slot(QMediaPlayer.PlaybackState)
     def state(self, state):
         if self.current() and hasattr(self.owner, 'play_button'):
+            if state != QMediaPlayer.PlaybackState.PlayingState and hasattr(self.owner, 'scope_feed'):
+                self.owner.scope_feed.flush()
             self.owner.play_button.setText(tr('Pause') if state == QMediaPlayer.PlaybackState.PlayingState else tr('Play'))
             if hasattr(self.owner, 'shortcuts'): self.owner.shortcuts.update_enabled()
 
@@ -1205,7 +1213,6 @@ class PreviewReceiver(QObject):
         elif status in (QMediaPlayer.MediaStatus.EndOfMedia, QMediaPlayer.MediaStatus.NoMedia):
             self.owner._preview_ended = status == QMediaPlayer.MediaStatus.EndOfMedia
             self.owner.video.clear_current()
-            self.owner.scopes.clear()
             self.owner.update_reference_controls()
         elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             owner = self.owner

@@ -639,7 +639,12 @@ class BeautyPanelMixin:
         self._beauty_comparing_before = False
         qm = getattr(self, 'quick_monitor', None)
         if qm is not None:
-            qm.refresh_live_frame(force_bypass=False, prefer_crisp=True)
+            if self.preview_revision == self.revision and self.loaded_preview_mode == self.preview_mode:
+                # The full preview disables quick_monitor refresh. Remove
+                # the temporary comparison instead of leaving it on top.
+                self.video.clear_proxy()
+            else:
+                qm.refresh_live_frame(force_bypass=False, prefer_crisp=True)
 
     def _import_portrait_model(self, kind):
         from .portrait_models import install, MODELS

@@ -2255,6 +2255,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.update_checker = UpdateChecker(APP_VERSION, self)
         self.update_checker.available.connect(self._on_update_result)
         self.quick_monitor = QuickMonitor(self)
+        from .ui_scope_feed import ScopeFeed
+        self.scope_feed = ScopeFeed(self)
+        self.video.frameChanged.connect(self.scope_feed.changed)
+        self.scopes.shown.connect(self.scope_feed.shown)
         self.shortcuts = ShortcutController(self, shortcut_settings, shortcut_platform)
         self._build_menu()
         apply_ui_layout_tokens(self)
@@ -2320,7 +2324,6 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         from .ui_canvas_items import CanvasItemsController
         self.canvas_items = CanvasItemsController(self)
         self.video.set_canvas_items_controller(self.canvas_items)
-        self.video.frameChanged.connect(self._sync_secondary_monitor_frame)
         self.replace_preview_player()
         root = QWidget(); self.setCentralWidget(root); outer = QVBoxLayout(root); outer.setContentsMargins(6, 3, 6, 3); outer.setSpacing(2)
         # Unified top chrome bar: merge brand logo + QMenuBar + studio controls on one aligned centerline.
@@ -2546,8 +2549,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.preview_mode_choice.setToolTip(tr('Viewer comparison only: Before bypasses quality restoration, every clip grade and LUT in a render snapshot. Input normalization, stabilization, effects and overlays stay active. Export always uses the stored project settings.'))
         self.preview_mode_choice.currentIndexChanged.connect(self.change_preview_mode)
         transport_row.addWidget(self.preview_mode_choice)
-        transport_row.addStretch()
-        playback = QHBoxLayout(); playback.setSpacing(3); playback.setContentsMargins(0, 0, 0, 0)
+        playback_panel = QWidget()
+        playback = QHBoxLayout(playback_panel); playback.setSpacing(3); playback.setContentsMargins(0, 0, 0, 0)
         prev_frame_button = self._icon_button(tr('−1 frame'), 'icon-prev-frame.svg', lambda: self.seek_frame(self.timeline.playhead - 1), width=26)
         next_frame_button = self._icon_button(tr('+1 frame'), 'icon-next-frame.svg', lambda: self.seek_frame(self.timeline.playhead + 1), width=26)
         prev_frame_button.setIconSize(QSize(14, 14)); next_frame_button.setIconSize(QSize(14, 14))
@@ -2569,7 +2572,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.canvas_gizmo_button.setCheckable(True)
         self.canvas_gizmo_button.setChecked(False)
         self.canvas_gizmo_button.setToolTip(tr('On-canvas transform box: drag to move, corner-scale, or rotate the selected clip. Double-click to reset; hold Alt to bypass snapping.'))
-        monitor_extras = QHBoxLayout(); monitor_extras.setSpacing(3); monitor_extras.setContentsMargins(0, 0, 0, 0)
+        extras_panel = QWidget()
+        monitor_extras = QHBoxLayout(extras_panel); monitor_extras.setSpacing(3); monitor_extras.setContentsMargins(0, 0, 0, 0)
         monitor_extras.addWidget(self.canvas_gizmo_button)
         self.scopes_toggle_button = self._icon_button(tr('Toggle video scopes (Parade / Vectorscope / Waveform)'), 'icon-tab-color.svg', self._toggle_scopes_panel, width=26)
         self.scopes_toggle_button.setObjectName('scopesToggle')
@@ -2588,7 +2592,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         _proxy_on = str(self.workspace_settings.value('proxy/enabled', True)).lower() not in ('false', '0', 'off')
         self.proxy_mode_pill.setChecked(_proxy_on)
         self.proxy_mode_pill.setText(tr('Proxy') if _proxy_on else tr('Original'))
-        self.proxy_mode_pill.setFixedHeight(22)
+        # Respect the style's minimum height when these tools wrap to their
+        # own row. A shorter fixed height can clip the bottom of the pill.
+        self.proxy_mode_pill.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,
+                                           QtWidgets.QSizePolicy.Policy.Fixed)
         self.proxy_mode_pill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.proxy_mode_pill.setToolTip(tr('Toggle Proxy vs Original preview playback (final export always uses original high-res media).'))
         self.proxy_mode_pill.clicked.connect(self._toggle_proxy_preview_mode)
@@ -2630,11 +2637,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         zoom_row.addWidget(self.monitor_zoom_out_btn)
         zoom_row.addWidget(self.monitor_zoom_choice)
         zoom_row.addWidget(self.monitor_zoom_in_btn)
-        playback.addLayout(monitor_extras)
-        transport_row.addLayout(playback)
-        transport_row.addStretch()
         ref_panel = self.build_reference_controls()
-        self.monitor_controls_bar = ResponsiveMonitorBar(transport_panel, zoom_panel, ref_panel)
+        self.monitor_controls_bar = ResponsiveMonitorBar(
+            transport_panel, playback_panel, extras_panel, zoom_panel, ref_panel)
         view_layout.addWidget(self.monitor_controls_bar)
         # Keep preview_label live for programmatic/tooltip/status inspection without cluttering cinema canvas
         self.preview_label = PreviewStatusLabel(tr('Import and add a clip to begin.')); self.preview_label.setProperty('secondaryText', True); self.preview_label.hide(); view_layout.addWidget(self.preview_label)
@@ -5919,31 +5924,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         valid = self.preview_revision == self.revision and self.loaded_preview_mode == self.preview_mode and self.project.duration_frames > 0
         if not valid:
             self.video.clear_current()
-        proxy_img = getattr(self.video, 'proxy_image', None)
-        has_live_proxy = bool(
-            not valid
-            and proxy_img is not None
-            and not proxy_img.isNull()
-            and hasattr(self, 'quick_monitor')
-            and self.quick_monitor.context == self.quick_monitor._context()
-        )
-        if not self.project.clips:
-            self.scopes.clear()
-        elif valid and self.video.frame_provenance is not None:
-            self.scopes.set_stale(False)
-        elif has_live_proxy:
-            if self.scopes.isVisible():
-                self.scopes.set_live_proxy(proxy_img)
-            else:
-                self.scopes.set_stale(False)
-        else:
-            pending_quick = bool(
-                hasattr(self, 'quick_monitor')
-                and (self.quick_monitor.pending is not None
-                     or self.quick_monitor.work is not None
-                     or self.quick_monitor.active)
-            )
-            self.scopes.set_stale(bool(self.scopes.data is not None and not pending_quick))
+        self.scope_feed.refresh()
         self.update_reference_controls()
         self.update_preview_play_button()
         self.preview_button.setEnabled(bool(self.project.clips) and self.preview_job is None and self.export_job is None and self.audio_analysis_job is None)
@@ -7094,11 +7075,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.update_preview_play_button()
         if hasattr(self, 'shortcuts'): self.shortcuts.update_enabled()
         if self.preview_revision == self.revision and self.loaded_preview_mode == self.preview_mode:
+            # A temporary comparison/scrub proxy must not obscure this
+            # explicit seek into a current, fully decoded preview.
+            self.video.clear_proxy()
             provenance = self.video.frame_provenance
             already_shown = (provenance is not None and provenance.timeline_frame == frame
                              and provenance.generation == self._preview_generation
                              and self._pending_seek_frame is None and not self._preview_ended)
-            if not already_shown:
+            if already_shown:
+                self.scope_feed.flush()
+            else:
                 self._pending_seek_frame = frame
                 self._seek_target_frame = frame
                 self._last_accepted_frame = None
@@ -7197,6 +7183,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.quick_monitor.stop()
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause(); self.play_button.setText(tr('Play'))
+            self.scope_feed.flush()
         else:
             if self._preview_ended:
                 self.seek_frame(0)
@@ -7211,14 +7198,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             if hasattr(self, 'video'):
                 self.video.clear_current()
                 self.update_reference_controls()
-            self.scopes.clear()
+            else:
+                self.scopes.clear()
             return
         valid = self.preview_revision == self.revision and self.loaded_preview_mode == self.preview_mode
         if not valid:
             if hasattr(self, 'video'):
                 self.video.clear_current()
                 self.update_reference_controls()
-            self.scopes.set_stale(True)
+            else:
+                self.scopes.set_stale(True)
             return
         # Keep the isolated scopes callback useful to non-player clients. Such
         # synthetic images never receive provenance or become capture eligible.
@@ -7230,14 +7219,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if (not self._preview_path or self.player.source() != QUrl.fromLocalFile(self._preview_path)
                 or self._preview_ended or self._preview_failed):
             self.video.clear_current()
-            self.scopes.clear()
             self.update_reference_controls()
             return
         provenance = frame_provenance(frame, self._preview_project, self.preview_revision,
                                       self._preview_path, self.loaded_preview_mode, self._preview_generation)
         if provenance is None:
             self.video.clear_current()
-            self.scopes.clear()
             self.update_reference_controls()
             return
         if self._pending_seek_frame is not None and provenance.timeline_frame != self._pending_seek_frame:
@@ -7256,21 +7243,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             # failed color conversion. The session-only reference is separate.
             self.video.clear_current()
             self.video.color_error = str(error)
-            self.scopes.clear()
             self.update_reference_controls()
             self.statusBar().showMessage(tr('Preview color unavailable. Unsupported format or color metadata; no guessed conversion is displayed.'), 12000)
             return
         if image.isNull():
             self.video.clear_current()
-            self.scopes.clear()
             self.update_reference_controls()
             return
         self._pending_seek_frame = None
         self._last_accepted_frame = provenance.timeline_frame
         self.video.set_image(image, provenance)
-        self.scopes.set_stale(False)
-        if self.scope_counter % 4 == 1 or self.scopes.data is None:
-            self.scopes.set_image(image)
         self.update_reference_controls()
 
     def start_job(self, label, operation, success, kind, *, before_start=None, is_current=None):
@@ -7309,10 +7291,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return
         show = bool(self.scopes_toggle_button.isChecked())
         self.scopes.setVisible(show)
-        if show and hasattr(self, 'video'):
-            proxy_img = getattr(self.video, 'proxy_image', None)
-            if proxy_img is not None and not proxy_img.isNull() and self.video.frame_provenance is None:
-                self.scopes.set_live_proxy(proxy_img)
+        if show:
+            self.scope_feed.flush()
 
     def _sync_inspector_subtab_chrome(self, index: int = 0):
         if hasattr(self, 'clip_quick_tools'):
@@ -8050,6 +8030,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.seek_frame(self._pending_seek_frame)
         else:
             self.quick_monitor.seek(self.timeline.playhead, moved=False)
+        if self.secondary_monitor is not None and self._layout_mode == 'dual_screen':
+            self.secondary_monitor.show()
+        self.scope_feed.flush()
 
     def _suspend_project_tab(self):
         # Keep the render, but revoke playback intent even if this tab becomes
@@ -8068,6 +8051,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if getattr(self, 'secondary_monitor', None) is not None and self.secondary_monitor.isVisible():
             self.secondary_monitor.hide()
         self.update_playback_controls()
+        self.scope_feed.clear()
 
     def deleteLater(self):
         if hasattr(self, '_media_status_job') and self.defer_media_status_delete():

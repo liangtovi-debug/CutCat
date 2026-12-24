@@ -300,7 +300,7 @@ class RenderEngine:
                     or not 0 <= first < end <= clip.duration
                     or exact_video_frames or stabilization is not None):
                 raise RenderError('Unsupported bounded grade frame window.')
-            fingerprint.append(('bounded-original-local-clock-v2', first, end))
+            fingerprint.append(('bounded-original-local-clock-v3', first, end))
         restoration_decoder = None
         if restoration_active:
             from .color_media import decoder_identity
@@ -352,19 +352,18 @@ class RenderEngine:
                 elif legacy:
                     start_sec = clip.source_in / fps
                     if start_sec >= 5.0:
-                        # Match the full movie's trim → fps phase. PNG windows
-                        # select pictures *after* resampling from the clip origin.
-                        seek_window = frame_window is not None and not sequence_rgb
-                        seek_sec = start_sec + (first / fps if seek_window else 0.0)
-                        dur_sec = (end - first) / fps if seek_window else clip.duration / fps
-                        bridge_options['input_seek_seconds'] = seek_sec
-                        bridge_options['input_duration_seconds'] = dur_sec + 1.0
-                        temporal = ['setpts=PTS-STARTPTS', f'trim=duration={_n(dur_sec)}',
+                        # Seek to the full movie's origin even for range previews.
+                        # Seeking directly to the window restarts fps conversion
+                        # on a different source tick (e.g. 60 -> 24 or VFR).
+                        # Trim *after* resampling. Only the requested pictures
+                        # enter the RGB grade/cache; preview history is bounded
+                        # separately by validate_range and its deadline.
+                        bridge_options['input_seek_seconds'] = start_sec
+                        bridge_options['input_duration_seconds'] = clip.duration / fps + 1.0
+                        temporal = ['setpts=PTS-STARTPTS', f'trim=duration={_n(clip.duration / fps)}',
                                     'setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0']
-                        if sequence_rgb:
+                        if frame_window is not None:
                             temporal += [f'trim=start_frame={first}:end_frame={end}', 'setpts=PTS-STARTPTS']
-                        elif frame_window is not None:
-                            temporal += [f'trim=end_frame={end - first}', 'setpts=PTS-STARTPTS']
                     else:
                         temporal = ['setpts=PTS-STARTPTS',
                                     f'trim=start={_n(start_sec)}:duration={_n(clip.duration / fps)}',

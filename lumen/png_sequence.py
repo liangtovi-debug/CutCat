@@ -7,6 +7,7 @@ are private, owned RGB or RGBA FFV1 caches, never the user's source directly.
 """
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from itertools import groupby
@@ -333,6 +334,12 @@ def _prepare(engine, project, view, joins, first, stop, media, cancel, check, pr
 
 
 def _stream(command, width, height, bits, count, timeout, check, emit):
+    with closing(_read_frames(command, width, height, count, timeout, check)) as frames:
+        for frame, guard in frames:
+            emit(_png(frame, width, height, bits, guard))
+
+
+def _read_frames(command, width, height, count, timeout, check):
     """Bound memory to the current frame. Interrupt a blocked read on timeout or cancel."""
     deadline = time.monotonic() + timeout
     done = threading.Event()
@@ -364,9 +371,9 @@ def _stream(command, width, height, bits, count, timeout, check, emit):
                 guard()
                 frame = process.stdout.read(width * height * 6)
                 guard()
-                if not frame:
+                if len(frame) != width * height * 6:
                     raise RenderError(_FILTER)
-                emit(_png(frame, width, height, bits, guard))
+                yield frame, guard
             if process.stdout.read(1):
                 raise RenderError(_INVALID)
             if process.wait() or os.fstat(errors.fileno()).st_size:

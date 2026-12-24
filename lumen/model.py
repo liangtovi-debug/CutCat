@@ -4773,6 +4773,69 @@ class Editor:
             return clip
         return self._commit(change)
 
+    def apply_object_tracking(self, clip_id: str, kind: str, target_id: str, changes: dict,
+                              *, on_changed=None) -> bool:
+        """Publish one checked binding and refresh, or retain the old project and history."""
+        self._assert_owner()
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            clip = self._clip(clip_id)
+            self.guard_track_editable(clip.track)
+            error = "The tracking path does not match the clip."
+            if not self.project.is_video_track(clip.track) or type(changes) is not dict:
+                raise ValueError(error)
+            if kind == 'mask_position' and target_id == clip_id:
+                mask = changes.get('mask')
+                if (not clip.mask.is_active() or clip.mask.center_keys or clip.mask.rotation
+                        or type(mask) is not ClipMask or not mask.center_keys
+                        or replace(mask, center_keys=[]) != clip.mask):
+                    raise ValueError(error)
+                update, allowed = self.update_clip, {'mask'}
+            elif kind == 'mask' and target_id == clip_id:
+                if not clip.mask.is_default():
+                    raise ValueError('This clip already has a mask. Existing settings will not be replaced.')
+                update, allowed = self.update_clip, {'mask'}
+            elif kind == 'caption':
+                if self._caption(target_id).tracking_keyframes:
+                    raise ValueError('This caption already has tracking keys. Choose a different caption.')
+                update, allowed = self.update_caption, {'pos_x', 'pos_y', 'tracking_keyframes'}
+            elif kind == 'overlay':
+                keys = self._overlay(target_id).keyframes
+                if len(keys) != 1 or keys[0].frame != 0:
+                    raise ValueError('This sticker already has motion keys. Choose a static sticker.')
+                update, allowed = self.update_overlay, {'keyframes'}
+            else:
+                raise ValueError(error)
+            if set(changes) != allowed:
+                raise ValueError(error)
+
+            # Exercise the existing update validation on a detached project.
+            # No observer retaining the previous live object sees a failed edit.
+            current, revision = self.project, self.revision
+            undo_size, redo = len(self._undo), self._redo.copy()
+            try:
+                self._project = deepcopy(current)
+                update(target_id, **changes)
+                if self.revision == revision:
+                    self._project = current
+                    return False
+                self.__transaction_active = True
+                expected = deepcopy(self.project)
+                if on_changed is not None:
+                    on_changed()
+                if self.project != expected or self.revision != revision + 1:
+                    raise ValueError(error)
+            except BaseException:
+                self._project = current
+                del self._undo[undo_size:]
+                self._redo[:] = redo
+                self.revision = revision
+                raise
+            finally:
+                self.__transaction_active = False
+        return True
+
     def convert_clip_motion_to_static(self, clip_id: str, frame: int | Fraction) -> Clip:
         """Freeze evaluated local-frame geometry/opacity and clear keys in one undo.
 

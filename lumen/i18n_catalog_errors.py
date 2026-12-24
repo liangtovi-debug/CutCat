@@ -5,6 +5,30 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Tracking requires a supported self-contained local video.': '跟踪需要使用支持的独立本地视频文件。请勿使用播放列表或文件序列。',
+    'Object tracking requires consistent RGB frames.': '跟踪所用的 RGB 视频帧必须格式和尺寸一致。',
+    'Tracking confidence must be between zero and one.': '跟踪置信度阈值须大于 0 且不超过 1。',
+    'Select an object region.': '请先框选要跟踪的物体。',
+    'Track a single video without transitions, split screen, stabilization, beauty, masks, keying, interpolation, blend modes or unsupported effects.':
+        '请选择单个视频片段。请先停用转场、分屏、防抖、美颜、蒙版、抠像、插帧、混合模式或暂不支持的特效。',
+    'Tracking supports up to 16,777,216 pixels and 7680 pixels per side.':
+        '跟踪画布总像素不能超过 16,777,216，单边不能超过 7680 像素。',
+    'The tracking path does not match the clip.': '跟踪轨迹与片段不匹配。',
+    'Tracking lost the target. Review the clip and track again.': '跟踪过程中丢失了目标。请检查画面并重新跟踪。',
+    'The tracking path must cover the entire target. Adjust its duration or track again.':
+        '跟踪轨迹必须覆盖目标的整个时段。请调整时长或重新跟踪。',
+    'Accurate tracking would exceed 128 keyframes. Try a shorter clip.':
+        '准确还原轨迹需要超过 128 个关键帧。请使用较短的片段。',
+    'Tracking masks require a clip without transforms, motion keys or split screen.':
+        '跟踪蒙版需要使用未应用变换、运动关键帧或分屏的片段。',
+    'This clip already has a mask. Existing settings will not be replaced.': '此片段已有蒙版，已保留原设置。',
+    'Choose a rectangle or ellipse for the tracking mask.': '请为跟踪蒙版选择矩形或椭圆形。',
+    'This caption already has tracking keys. Choose a different caption.': '这条字幕已有跟踪关键帧。请另选字幕。',
+    'This sticker already has motion keys. Choose a static sticker.': '此贴纸已有运动关键帧。请选择静态贴纸。',
+    'Choose a visible sticker for tracking.': '请选用可见的贴纸进行跟踪。',
+    'Sticker tracking requires a supported project canvas size.': '请为贴纸跟踪选择支持的工程画布尺寸。',
+    'The tracked sticker exceeds position or scale limits. Resize it and retry.':
+        '跟踪后的贴纸位置或缩放超出范围。请调整尺寸后重试。',
     'Split-screen PNG requires an even number of pixels along the split axis.':
         '导出分屏 PNG 时，左右分屏的画布宽度或上下分屏的画布高度须为偶数。',
     'Choose a local PNG folder without links.': '请选择不含符号链接的本地 PNG 文件夹。',

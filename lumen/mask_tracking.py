@@ -1,11 +1,10 @@
 """Translation tracking from a manually positioned video mask. No model downloads."""
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
-import math
 
-from .clip_mask import MaskCenterKey, validate_clip_mask
-from .tracking_motion import _frames, compress
+from .clip_mask import ClipMask, MaskCenterKey, validate_clip_mask
 
 
 def set_center(mask, frame, x, y):
@@ -16,80 +15,52 @@ def set_center(mask, frame, x, y):
 
 
 def _follow(images, center, size, cancel):
-    import cv2
-    import numpy as np
-    source = iter(images)
-    first = cv2.cvtColor(next(source), cv2.COLOR_RGB2GRAY)
-    h, w = first.shape
-    x, y = round(w*center[0]), round(h*center[1])
-    # Match inside the selection only. Cap the template and local search
-    # independently of source resolution so long clips stay bounded.
-    rx, ry = min(64, round(w*size[0]/2), x, w-x), min(64, round(h*size[1]/2), y, h-y)
-    if min(rx, ry) < 4:
-        raise ValueError('Place a larger mask inside the visible source picture.')
-    template = first[y-ry:y+ry, x-rx:x+rx].copy()
-    if float(np.std(template)) < 5:
-        raise ValueError('Choose a textured target with a distinct edge.')
-    yield center
-    radius = max(20, rx, ry)
-    for image in source:
-        if cancel.is_set():
-            raise InterruptedError('Tracking cancelled.')
-        left, top = max(0, x-rx-radius), max(0, y-ry-radius)
-        patch = image[top:y+ry+radius, left:x+rx+radius]
-        gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
-        score = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
-        _, peak, _, (dx, dy) = cv2.minMaxLoc(score)
-        # A second spatially distinct near-tie is ambiguous. Refuse to
-        # publish a confident-looking path after occlusion or a scene cut.
-        gap = max(3, min(rx, ry)//2)
-        score[max(0,dy-gap):dy+gap+1, max(0,dx-gap):dx+gap+1] = -1
-        if not math.isfinite(peak) or peak < .60 or cv2.minMaxLoc(score)[1] > peak - .02:
-            raise ValueError('Target lost or ambiguous. Shorten the clip or select a more distinctive area.')
-        x, y = left + dx + rx, top + dy + ry
-        yield x / w, y / h
+    """Translation-only callers use the same ambiguity and texture checks."""
+    from .object_match import track_arbitrary_region
+    try:
+        points, lost = track_arbitrary_region(images, (*center, *size), cancel=cancel, min_confidence=.6)
+    except ValueError as exc:
+        if 'lacks visible texture' in str(exc):
+            raise ValueError('Choose a textured target with a distinct edge.') from exc
+        raise
+    if lost:
+        raise ValueError('Target lost or ambiguous. Shorten the clip or select a more distinctive area.')
+    for point in points:
+        yield point.cx, point.cy
 
 
 def track_mask(project, clip_id, start, cancel, progress):
-    """Track through the selected clip's remaining timeline frames, before transform."""
-    from .color_picker_source import _source_identity
-    from .ui_media_bins import local_import_path
-    clip = next(c for c in project.clips if c.id == clip_id)
-    media = next(m for m in project.media if m.id == clip.media_id)
-    if (not project.is_video_track(clip.track) or media.compound_id or not clip.mask.is_active()
+    """Add position keys to a manually placed static mask, preserving its geometry."""
+    from .object_binding import _centres
+    from .object_tracking import track_clip_object
+
+    view = deepcopy(project)
+    clip = next((c for c in view.clips if c.id == clip_id), None)
+    if (not clip or not view.is_video_track(clip.track) or not clip.mask.is_active()
             or clip.stabilization.enabled or not clip.start <= start < clip.end-1):
         raise ValueError('Select an active mask on a local unstabilized clip with at least two frames remaining.')
-    duration = clip.end - start
-    if duration > 18000:
-        raise ValueError('Track up to 18000 frames at once.')
-    path = local_import_path(media.path)
-    before = _source_identity(path)
-    # Masks operate on the fitted, padded canvas before clip geometry.
-    scale = min(project.width / media.width, project.height / media.height)
-    fit_x = media.width * scale / project.width
-    fit_y = media.height * scale / project.height
-    local = start - clip.start
-    x, y = clip.mask.center_at(local)
-    center = (.5+(x-.5)/fit_x, .5+(y-.5)/fit_y)
-    size = (clip.mask.width/fit_x, clip.mask.height/fit_y)
-    images = _frames(media, clip, project.fps, start, duration, cancel, progress)
-    try:
-        samples = [(local+i, .5+(cx-.5)*fit_x, .5+(cy-.5)*fit_y)
-                   for i, (cx, cy) in enumerate(_follow(images, center, size, cancel))]
-    finally:
-        images.close()
-    if cancel.is_set():
-        raise InterruptedError('Tracking cancelled.')
-    if before != _source_identity(path) or len(samples) != duration:
-        raise ValueError('The source changed during tracking. Try again.')
-    preserved = [key for key in clip.mask.center_keys if key.frame < local or key.frame >= clip.duration]
-    # A later start should hold a previously static mask until the first key.
-    if not preserved and local > 0:
-        preserved.append(MaskCenterKey(0, *clip.mask.center_at(0)))
-    if len(preserved) > 126:
-        raise ValueError('Clear some mask keys before tracking.')
-    points = compress(samples, limit=min(96,128-len(preserved)), tolerance=.001)
-    keys = preserved + [MaskCenterKey(*point) for point in points]
-    result = replace(clip.mask, center_keys=sorted(keys, key=lambda k:k.frame))
-    validate_clip_mask(result)
-    return result
+    mask = clip.mask
+    if mask.center_keys:
+        raise ValueError('This mask has position keys. Clear the path explicitly before tracking.')
+    if mask.shape not in ('rectangle', 'ellipse'):
+        raise ValueError('Choose a rectangle or ellipse for the tracking mask.')
+    if mask.rotation or not clip.transform.is_identity() or clip.motion_keyframes or clip.composite.split_side:
+        raise ValueError('Track an unrotated mask on a clip without transforms, motion keys or split screen.')
+    # Analyze the fitted picture before applying the existing alpha mask.
+    # Its feather, inversion, shape and size remain a deliberate user choice.
+    clip.mask = ClipMask()
+    box = (mask.center_x, mask.center_y, mask.width, mask.height)
+    result = track_clip_object(view, clip_id, start, box, cancel=cancel, progress=progress)
+    if result.lost_frames or any(p.confidence < .60 for p in result.points):
+        raise ValueError('Target lost or ambiguous. Shorten the clip or select a more distinctive area.')
+    selected = (result.points[i] for i in _centres(result.points))
+    keys = [MaskCenterKey(p.frame, p.cx, p.cy) for p in selected]
+    if start > clip.start:
+        # Do not animate the mask before the requested start, even when the
+        # analysis raster rounded the user's normalized rectangle by a pixel.
+        keys.insert(0, MaskCenterKey(start - clip.start - 1, mask.center_x, mask.center_y))
+    if len(keys) > 128:
+        raise ValueError('Accurate tracking would exceed 128 keyframes. Try a shorter clip.')
+    updated = replace(mask, center_keys=keys)
+    validate_clip_mask(updated)
+    return updated

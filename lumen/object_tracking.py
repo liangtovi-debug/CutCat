@@ -1,29 +1,41 @@
-"""Clean-room general arbitrary object tracker (multi-scale NCC + velocity prediction + occlusion hold).
+"""Track a single video clip in canvas coordinates, independent of the UI preview.
 
-Tracks any user-selected bounding box (non-face objects, logos, vehicles, hands, signs)
-through a timeline clip without requiring any external neural model downloads.
-Tracked trajectories bind cleanly to Video Masks, Stickers (Overlays), or Captions.
+Use the editor's RGB grade, temporal sampling and transform path, including
+the original clip's local animation clock. Never follow another video layer,
+a proxy, a caption or an overlaid sticker. No result certifies redaction.
 """
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, replace
-import math
+from itertools import chain
+import hashlib
+import os
+import shutil
+import sys
 
 import numpy as np
 
-from .clip_mask import MaskCenterKey, validate_clip_mask
-from .tracking_motion import _frames, compress
+from .object_binding import bind_track_to_caption, bind_track_to_mask, bind_track_to_overlay
+from .object_match import TrackPoint, track_arbitrary_region
+
+__all__ = ['ObjectTrackResult', 'TrackPoint', 'track_arbitrary_region', 'track_clip_object',
+           'tracking_reference', 'verify_tracking_source', 'bind_track_to_caption',
+           'bind_track_to_mask', 'bind_track_to_overlay']
+
+_SELECT = 'Select a local video clip containing the playhead to track an object.'
+_CHANGED = 'The source changed during tracking. Try again.'
+_UNSUPPORTED = ('Track a single video without transitions, split screen, stabilization, beauty, '
+                'masks, keying, interpolation, blend modes or unsupported effects.')
+_SPACE = 'Not enough space for the RGB render cache. Shorten the range or free space on the temporary disk.'
 
 
 @dataclass(frozen=True)
-class TrackPoint:
+class _Reference:
     frame: int
-    cx: float
-    cy: float
-    w: float
-    h: float
-    confidence: float
+    source: tuple
+    pixels: bytes
 
 
 @dataclass(frozen=True)
@@ -32,226 +44,184 @@ class ObjectTrackResult:
     start_frame: int
     points: tuple[TrackPoint, ...]
     lost_frames: int = 0
+    source_token: _Reference | None = None
 
 
-def track_arbitrary_region(
-    frames_iter,
-    init_box_norm: tuple[float, float, float, float],
-    *,
-    cancel=None,
-    min_confidence: float = 0.45,
-) -> tuple[list[TrackPoint], int]:
-    """Track normalized box (cx, cy, w, h) in [0..1] across an RGB uint8 frame stream.
-
-    Uses multi-scale normalized cross-correlation (TM_CCOEFF_NORMED) with
-    linear velocity prediction, bounded drift-safe template refresh at high
-    confidence, and graceful occlusion hold instead of diverging.
-    """
-    import cv2
-
-    cx0, cy0, bw0, bh0 = (float(v) for v in init_box_norm)
-    cx0 = max(0.02, min(0.98, cx0))
-    cy0 = max(0.02, min(0.98, cy0))
-    bw0 = max(0.03, min(0.90, bw0))
-    bh0 = max(0.03, min(0.90, bh0))
-
-    source = iter(frames_iter)
-    try:
-        first_rgb = next(source)
-    except StopIteration:
-        raise ValueError('Object tracker requires at least one decoded frame.')
-    first = cv2.cvtColor(first_rgb, cv2.COLOR_RGB2GRAY)
-    ih, iw = first.shape
-    x = int(round(cx0 * iw))
-    y = int(round(cy0 * ih))
-    rx = max(6, min(72, int(round(bw0 * iw * 0.5)), x, iw - x))
-    ry = max(6, min(72, int(round(bh0 * ih * 0.5)), y, ih - y))
-    if rx < 4 or ry < 4:
-        raise ValueError('Choose a larger tracking box inside the visible video frame.')
-
-    template = first[y - ry:y + ry, x - rx:x + rx].astype(np.float32)
-    if float(np.std(template)) < 3.0:
-        raise ValueError('Selected object region lacks visible texture or edges.')
-    anchor_template = template.copy()
-
-    points = [TrackPoint(0, x / iw, y / ih, (2.0 * rx) / iw, (2.0 * ry) / ih, 1.0)]
-    vx, vy = 0.0, 0.0
-    lost_frames = 0
-    radius_base = max(24, int(max(rx, ry) * 1.4))
-
-    for frame_idx, rgb in enumerate(source, start=1):
-        if cancel is not None and cancel.is_set():
-            raise InterruptedError('Object tracking cancelled.')
-        pred_x = int(round(max(rx, min(iw - rx, x + vx))))
-        pred_y = int(round(max(ry, min(ih - ry, y + vy))))
-        rad = radius_base if lost_frames == 0 else min(max(iw, ih) // 3, int(radius_base * 1.75))
-        left = max(0, pred_x - rx - rad)
-        top = max(0, pred_y - ry - rad)
-        right = min(iw, pred_x + rx + rad)
-        bottom = min(ih, pred_y + ry + rad)
-        patch = cv2.cvtColor(rgb[top:bottom, left:right], cv2.COLOR_RGB2GRAY).astype(np.float32)
-        if patch.shape[0] < template.shape[0] or patch.shape[1] < template.shape[1]:
-            lost_frames += 1
-            points.append(TrackPoint(frame_idx, x / iw, y / ih, (2.0 * rx) / iw, (2.0 * ry) / ih, 0.0))
-            continue
-
-        # Multi-template match (blend adaptive + anchor to prevent slow drift)
-        score = cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)
-        _, peak, _, (dx, dy) = cv2.minMaxLoc(score)
-        conf = float(peak) if math.isfinite(peak) else 0.0
-        if conf >= min_confidence:
-            nx = left + dx + rx
-            ny = top + dy + ry
-            vx = 0.5 * vx + 0.5 * (nx - x)
-            vy = 0.5 * vy + 0.5 * (ny - y)
-            x, y = nx, ny
-            lost_frames = 0
-            # Gentle anchor-stabilized appearance update only at strong confidence
-            if conf >= 0.78 and y - ry >= 0 and y + ry <= ih and x - rx >= 0 and x + rx <= iw:
-                cand = patch[dy:dy + template.shape[0], dx:dx + template.shape[1]]
-                if cand.shape == template.shape:
-                    template = 0.85 * anchor_template + 0.15 * cand
-        else:
-            lost_frames += 1
-            vx *= 0.65
-            vy *= 0.65
-        points.append(TrackPoint(
-            frame_idx,
-            max(0.0, min(1.0, x / iw)),
-            max(0.0, min(1.0, y / ih)),
-            (2.0 * rx) / iw,
-            (2.0 * ry) / ih,
-            max(0.0, min(1.0, conf)),
-        ))
-    return points, lost_frames
+def _selected(project, clip_id):
+    clip = next((c for c in project.clips if c.id == clip_id), None)
+    if clip is None or not project.is_video_track(clip.track):
+        raise ValueError(_SELECT)
+    media = next((m for m in project.media if m.id == clip.media_id), None)
+    if media is None or not media.has_video or media.compound_id:
+        raise ValueError(_SELECT)
+    if project.is_track_edit_locked(clip.track):
+        raise ValueError('Track is edit-locked. Unlock the track before editing it.')
+    return clip, media
 
 
-def track_clip_object(
-    project,
-    clip_id: str,
-    start_frame: int,
-    init_box_norm: tuple[float, float, float, float],
-    cancel=None,
-    progress=None,
-) -> ObjectTrackResult:
-    """Track an arbitrary object box across a clip's remaining timeline frames."""
+def _identity(project, clip_id):
     from .color_picker_source import _source_identity
+    from .final_frame_preview import project_signature
     from .ui_media_bins import local_import_path
 
-    clip = next(c for c in project.clips if c.id == clip_id)
-    media = next(m for m in project.media if m.id == clip.media_id)
-    if (not project.is_video_track(clip.track) or media.compound_id
-            or not clip.start <= start_frame < clip.end):
-        raise ValueError('Select a local video clip containing the playhead to track an object.')
-    duration = clip.end - start_frame
-    if duration > 18000:
-        raise ValueError('Track up to 18000 frames at once.')
-    path = local_import_path(media.path)
-    before = _source_identity(path)
+    clip, media = _selected(project, clip_id)
+    grade = clip.grade
+    lut = None
+    if grade.enabled and grade.lut_path and grade.lut_strength > 0:
+        lut = _source_identity(local_import_path(grade.lut_path))
+    return (clip_id, project_signature(project), _source_identity(local_import_path(media.path)), lut)
 
-    scale = min(project.width / max(1, media.width), project.height / max(1, media.height))
-    fit_x = (media.width * scale) / max(1, project.width)
-    fit_y = (media.height * scale) / max(1, project.height)
-    cx, cy, bw, bh = init_box_norm
-    src_box = (
-        0.5 + (cx - 0.5) / max(1e-4, fit_x),
-        0.5 + (cy - 0.5) / max(1e-4, fit_y),
-        bw / max(1e-4, fit_x),
-        bh / max(1e-4, fit_y),
-    )
 
-    local_start = start_frame - clip.start
-    images = _frames(media, clip, project.fps, start_frame, duration, cancel, progress)
+def verify_tracking_source(project, clip_id, token):
+    """Quick pre-apply check, including the file identity and current grade LUT."""
     try:
-        raw_pts, lost = track_arbitrary_region(images, src_box, cancel=cancel)
-    finally:
-        images.close()
+        if not isinstance(token, _Reference) or token.source != _identity(project, clip_id):
+            raise ValueError(_CHANGED)
+    except (ValueError, OSError) as exc:
+        raise ValueError(_CHANGED) from exc
+
+
+def _cancelled(cancel):
     if cancel is not None and cancel.is_set():
         raise InterruptedError('Object tracking cancelled.')
-    if before != _source_identity(path):
-        raise ValueError('The source changed during tracking. Try again.')
-
-    mapped = tuple(
-        TrackPoint(
-            frame=local_start + pt.frame,
-            cx=max(0.0, min(1.0, 0.5 + (pt.cx - 0.5) * fit_x)),
-            cy=max(0.0, min(1.0, 0.5 + (pt.cy - 0.5) * fit_y)),
-            w=max(0.02, min(1.0, pt.w * fit_x)),
-            h=max(0.02, min(1.0, pt.h * fit_y)),
-            confidence=pt.confidence,
-        )
-        for pt in raw_pts
-    )
-    return ObjectTrackResult(clip_id=clip_id, start_frame=start_frame, points=mapped, lost_frames=lost)
 
 
-def bind_track_to_mask(clip, result: ObjectTrackResult, *, shape: str = 'rectangle'):
-    """Convert an ObjectTrackResult into validated ClipMask center_keys."""
-    if not result.points:
-        raise ValueError('No tracked object points available.')
-    first = result.points[0]
-    samples = [(pt.frame, pt.cx, pt.cy) for pt in result.points]
-    compressed = compress(samples, limit=96, tolerance=0.0015)
-    preserved = [k for k in clip.mask.center_keys if k.frame < first.frame or k.frame >= clip.duration]
-    if not preserved and first.frame > 0:
-        preserved.append(MaskCenterKey(0, first.cx, first.cy))
-    keys = sorted(preserved + [MaskCenterKey(int(f), float(x), float(y)) for f, x, y in compressed], key=lambda k: k.frame)
-    updated = replace(
-        deepcopy(clip.mask),
-        shape=shape if not clip.mask.is_active() else clip.mask.shape,
-        center_x=first.cx,
-        center_y=first.cy,
-        width=max(0.05, min(1.0, first.w)),
-        height=max(0.05, min(1.0, first.h)),
-        center_keys=keys[:128],
-    )
-    validate_clip_mask(updated)
-    return updated
+def _batch_size(directory, width, height):
+    # Keep one private, bounded FFV1 segment. Re-check free space between
+    # batches and reserve headroom on the Mac startup disk.
+    startup = sys.platform == 'darwin' and os.stat(directory).st_dev == os.stat('/private/tmp').st_dev
+    free = shutil.disk_usage(directory).free - (8192 if startup else 256) * 1024**2
+    count = min(free, 1024**3) // (width * height * 10 + 8192)
+    if count < 1:
+        raise ValueError(_SPACE)
+    return min(count, 240)
 
 
-def bind_track_to_caption(caption, clip, result: ObjectTrackResult):
-    """Bind tracked object coordinates onto a Caption's per-frame tracking_keyframes."""
-    samples = []
-    for pt in result.points:
-        timeline_f = clip.start + pt.frame
-        if caption.start <= timeline_f < caption.end:
-            samples.append((timeline_f - caption.start, pt.cx, pt.cy))
-    if not samples:
-        raise ValueError('Selected caption does not overlap the tracked clip span.')
-    compressed = compress(samples, limit=96, tolerance=0.0015)
-    keys = [
-        {'frame': int(f), 'x': round(float(x), 5), 'y': round(float(y), 5), 'interpolation': 'linear'}
-        for f, x, y in compressed
-    ]
-    updated = deepcopy(caption)
-    updated.pos_x = keys[0]['x']
-    updated.pos_y = keys[0]['y']
-    updated.tracking_keyframes = keys
-    return updated
+def _rgb(frame, width, height, check):
+    import cv2
+
+    planes = np.frombuffer(frame, '<u2').reshape(3, height, width)
+    rgb = np.empty((height, width, 3), np.uint8)
+    for i, channel in enumerate((2, 0, 1)):
+        check()
+        rgb[..., i] = (planes[channel].astype(np.uint32) + 128) // 257
+    # Resize only AFTER rendering on the real canvas. The selection dialog
+    # uses exactly this same raster, including any fit bars.
+    ratio = 960 / max(width, height)
+    if ratio < 1:
+        rgb = cv2.resize(rgb, (max(1, round(width * ratio)), max(1, round(height * ratio))),
+                         interpolation=cv2.INTER_AREA)
+    return rgb
 
 
-def bind_track_to_overlay(overlay, clip, result: ObjectTrackResult):
-    """Bind tracked object coordinates onto a Sticker Overlay's per-frame OverlayKeyframes."""
-    from .model import OverlayKeyframe
-    samples = []
-    for pt in result.points:
-        timeline_f = clip.start + pt.frame
-        if overlay.start <= timeline_f < overlay.end:
-            samples.append((timeline_f - overlay.start, pt.cx, pt.cy))
-    if not samples:
-        raise ValueError('Selected sticker does not overlap the tracked clip span.')
-    compressed = compress(samples, limit=96, tolerance=0.0015)
-    base_scale = overlay.keyframes[0].scale if overlay.keyframes else 1.0
-    base_opacity = overlay.keyframes[0].opacity if overlay.keyframes else 1.0
-    updated = deepcopy(overlay)
-    updated.keyframes = [
-        OverlayKeyframe(
-            frame=int(f),
-            x=round(float(x), 5),
-            y=round(float(y), 5),
-            scale=float(base_scale),
-            opacity=float(base_opacity),
-        )
-        for f, x, y in compressed
-    ]
-    return updated
+def _frames(project, clip, media, start, stop, cancel, progress):
+    from . import png_sequence as rgb
+    from .render import RenderCancelled, RenderError, _cancel_check
+    from .video_transition import plan_video_transitions
+
+    check = _cancel_check(cancel)
+    view = replace(project, clips=[clip], captions=[], overlays=[], effect_clips=[], video_transitions=[])
+    # FX-track distortions are applied after video compositing but before
+    # screen-space captions and stickers. Never bind across such a layer.
+    unsafe_fx = any(layer.enabled and layer.start < clip.end and layer.end > start
+                    and any(fx.enabled and fx.amount and fx.kind not in rgb.RGB16_EFFECTS
+                            for fx in layer.effects)
+                    for layer in project.effect_clips)
+    if (unsafe_fx or clip.composite.split_side or rgb.has_active_beauty(clip)
+            or any(clip.id in (p.left.id, p.right.id) and p.end > start and p.start < clip.end
+                   for p in plan_video_transitions(project))):
+        raise ValueError(_UNSUPPORTED)
+    try:
+        rgb._validate(view, [])
+    except RenderError as exc:
+        raise ValueError(_UNSUPPORTED) from exc
+    w, h = view.width, view.height
+    if w*h > 16_777_216 or max(w, h) > 7680:
+        raise ValueError('Tracking supports up to 16,777,216 pixels and 7680 pixels per side.')
+    first, count = start, stop - start
+    try:
+        while first < stop:
+            check()
+            engine = rgb._PictureEngine()
+            try:
+                end = min(first + _batch_size(engine._cache_dir.name, w, h), stop)
+
+                def prepared(fraction):
+                    progress(.98 * ((first - start) + fraction * (end - first)) / count)
+
+                command = rgb._prepare(engine, project, view, [], first, end, {media.id: media},
+                                       cancel, check, prepared)
+                with closing(rgb._read_frames(command, w, h, end-first, engine.timeout, check)) as reader:
+                    for i, (frame, guard) in enumerate(reader):
+                        yield _rgb(frame, w, h, guard)
+                        prepared(.55 + .45 * (i + 1) / (end - first))
+                        check()
+            finally:
+                engine.close()
+            first = end
+    except RenderCancelled as exc:
+        raise InterruptedError('Object tracking cancelled.') from exc
+
+
+def _run(original, clip_id, start, box, cancel, progress, expected):
+    _cancelled(cancel)
+    project = deepcopy(original)
+    project.validate()
+    clip, media = _selected(project, clip_id)
+    if type(start) is not int or not clip.start <= start < clip.end:
+        raise ValueError(_SELECT)
+    if clip.end - start > 18000:
+        raise ValueError('Track up to 18000 frames at once.')
+    source = _identity(project, clip_id)
+    if expected is not None:
+        verify_tracking_source(project, clip_id, expected)
+        if expected.frame != start:
+            raise ValueError(_CHANGED)
+    # A local playlist can change its children while its own stat stays
+    # unchanged. Admit the same self-contained formats as final-frame preview.
+    from .final_frame_preview import _self_contained_source, _Guard, _deadline, FinalFramePreviewError
+    deadline = _deadline(30)
+    try:
+        _self_contained_source(source[2][0], _Guard(cancel, deadline), deadline)
+    except FinalFramePreviewError as exc:
+        _cancelled(cancel)
+        raise ValueError('Tracking requires a supported self-contained local video.') from exc
+    notify = progress if progress is not None else lambda _: None
+    notify(0.)
+    stop = start + 1 if box is None else clip.end
+    with closing(_frames(project, clip, media, start, stop, cancel, notify)) as frames:
+        image = next(frames)
+        token = _Reference(start, source, hashlib.sha256(image).digest())
+        if expected is not None and token != expected:
+            raise ValueError(_CHANGED)
+        if box is None:
+            # Exhaust the decoder and verify its exit status even for a single frame.
+            if next(frames, None) is not None:
+                raise ValueError(_CHANGED)
+            result = image, token
+        else:
+            points, lost = track_arbitrary_region(chain((image,), frames), box, cancel=cancel)
+            if len(points) != stop - start:
+                raise ValueError(_CHANGED)
+            samples = tuple(replace(p, frame=p.frame + start - clip.start) for p in points)
+            result = ObjectTrackResult(clip_id, start, samples, lost, token)
+    _cancelled(cancel)
+    verify_tracking_source(original, clip_id, token)
+    notify(1.)
+    _cancelled(cancel)
+    if progress is not None:
+        verify_tracking_source(original, clip_id, token)
+    return result
+
+
+def tracking_reference(project, clip_id, start_frame, cancel=None, progress=None):
+    """Return the selected picture and its identity at the timeline playhead."""
+    return _run(project, clip_id, start_frame, None, cancel, progress, None)
+
+
+def track_clip_object(project, clip_id, start_frame, init_box_norm, cancel=None, progress=None,
+                      *, expected_source=None) -> ObjectTrackResult:
+    """Track from a timeline frame to clip end. Sample indices are clip-local."""
+    if init_box_norm is None:
+        raise ValueError('Select an object region.')
+    return _run(project, clip_id, start_frame, init_box_norm, cancel, progress, expected_source)

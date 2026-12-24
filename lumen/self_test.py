@@ -571,6 +571,9 @@ def _run(folder):
                   'physical_audio_output_tested': False, 'model_inference_tested': False}
         if hub_smoke is not None:
             result['model_hub_smoke'] = hub_smoke
+        if os.environ.get('CUTCAT_REQUIRE_TRACK_SMOKE') == '1':
+            from .object_tracking_smoke import object_tracking_checks
+            result['object_tracking'] = object_tracking_checks(folder)
         if os.environ.get('CUTCAT_REQUIRE_PNG_SMOKE') == '1':
             from .png_smoke import png_checks
             result['png_sequence'] = png_checks(folder)

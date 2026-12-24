@@ -15,7 +15,7 @@ from .clip_mask import (
     BLEND_MODES, ClipMask, MASK_SHAPES, SPATIAL_KEY_MODES, SpatialKeySettings,
 )
 from .color_widgets import ResolveSliderBar
-from .i18n import locale_events, tr
+from .i18n import locale_events, tr, tr_error
 from .i18n_widgets import QCheckBox, QGroupBox, QLabel
 from .ui_asset_gallery import AssetGallery, TITLE
 from .ui_card_icons import mask_shape_icon
@@ -151,7 +151,7 @@ class MaskKeyPanelMixin:
         mp_v.addLayout(m_act)
         self.mask_track_button = self._button(tr('Track object'), self.track_mask_object, True)
         self.mask_track_button.setToolTip(tr(
-            'Place the mask over a distinctive target. Track translation from the playhead to the clip end. This replaces position keys in that interval.'))
+            'Track the position of a static mask. Size stays fixed. Review every frame. This does not guarantee redaction.'))
         mp_v.addWidget(self.mask_track_button)
         row = QHBoxLayout()
         self.mask_previous = self._button('‹', lambda: self._jump_mask_key(-1))
@@ -527,23 +527,34 @@ class MaskKeyPanelMixin:
         if (not clip or self.closing or self.jobs or not self._preview_tab_is_current()
                 or not clip.mask.is_active() or self.project.is_track_edit_locked(clip.track)):
             return
+        from .object_tracking import _identity
+        from .ui_object_tracking import apply_checked_tracking
         editor, clip_id = self.editor, clip.id
-        state = editor.session_id, editor.revision, self.revision, self._preview_tab_epoch, self.selection_generation
+        context = self._tracking_context(), self.selection_generation
         start = self.timeline.playhead
         snapshot = copy.deepcopy(self.project)
+
         def current():
-            return (not self.closing and self.editor is editor and self._preview_tab_is_current()
-                    and editor.session_id == state[0] and self._preview_tab_epoch == state[3])
+            return not self.closing and self.editor is editor and self._preview_tab_is_current()
+
         def operation(cancel, progress):
-            return track_mask(snapshot, clip_id, start, cancel, progress)
-        def accept(updated):
-            if (current() and state == (editor.session_id, editor.revision, self.revision,
-                                        self._preview_tab_epoch, self.selection_generation)
-                    and self._selected_mask_clip() is clip and self.project == snapshot and updated != clip.mask):
-                result = self.edit(lambda: editor.update_clip(clip_id, mask=updated))
-                if result:
-                    self.statusBar().showMessage(tr('Tracked mask with {count} editable position keys.',
-                                                    count=len(updated.center_keys)), 6000)
+            source = _identity(snapshot, clip_id)
+            return source, track_mask(snapshot, clip_id, start, cancel, progress)
+
+        def accept(outcome):
+            source, updated = outcome
+            try:
+                if (not current() or context != (self._tracking_context(), self.selection_generation)
+                        or self.timeline.playhead != start or self._selected_mask_clip() is not clip
+                        or self.project != snapshot or _identity(self.project, clip_id) != source):
+                    self.statusBar().showMessage(tr('Tracking discarded. The project, selection or playhead changed. Reopen the tracker.'), 6500)
+                    return
+                if apply_checked_tracking(self, clip_id, 'mask_position', clip_id, {'mask': updated}):
+                    self.statusBar().showMessage(tr('Tracked {count} mask position keys. Size stays fixed. Review every frame.',
+                                                    count=len(updated.center_keys)), 7000)
+            except Exception as exc:
+                self.statusBar().showMessage(tr_error(exc), 6500)
+
         return self.start_job(tr('Tracking mask position…'), operation, accept, 'mask_tracking', is_current=current)
 
     def _commit_mask_field(self, field_name: str, value) -> None:

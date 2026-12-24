@@ -129,7 +129,7 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Export mixed audio (WAV / MP3)…'), 'export audio wav mp3 混音 音频', window.export_mixed_audio_ui),
         (tr('Export timeline (FCPXML / EDL)…'), 'fcpxml edl xml 工程 互通', window.export_timeline_interchange_ui),
         (tr('Export queue…'), 'export batch queue render 批量 导出 队列', lambda: __import__('lumen.ui_delivery_queue', fromlist=['open_queue']).open_queue(window)),
-        (tr('General Object Tracker…'), 'object track follow censor 通用 物体 追踪 打码', lambda: __import__('lumen.ui_object_tracking', fromlist=['open_object_tracker']).open_object_tracker(window)),
+        (tr('General Object Tracker…'), 'object track follow sticker mask caption 通用 物体 追踪 贴纸 蒙版 字幕', lambda: __import__('lumen.ui_object_tracking', fromlist=['open_object_tracker']).open_object_tracker(window)),
         (tr('Proxy media manager…'), 'proxy media 720p fast preview 代理 媒体', lambda: __import__('lumen.ui_proxy_media', fromlist=['open_proxy_media']).open_proxy_media(window)),
         (tr('Track mixer…'), 'audio mixer eq compressor denoise 混音台 均衡 降噪', lambda: __import__('lumen.ui_mixer', fromlist=['open_mixer']).open_mixer(window)),
         (tr('Offline Brand Kit & Templates…'), 'brand kit template preset font lut 品牌包 模板', lambda: __import__('lumen.ui_brand_kit', fromlist=['open_brand_kit_dialog']).open_brand_kit_dialog(window)),

@@ -362,3 +362,35 @@ def test_only_soundtrack_still_routes_visual_to_music(make_editor, app, tmp_path
     wait_until(app, lambda: not w.jobs and routed)
     assert routed == [(4, {'music_ids': (ids[2],)})]
     assert w.project.to_dict() == before
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh-CN'])
+def test_agent_action_text_fits_narrow_sidebar(make_editor, app, locale):
+    from PySide6.QtWidgets import QScrollArea, QStyle, QStyleOptionButton
+    from lumen.i18n import get_locale, set_locale
+
+    original = get_locale()
+    w = make_editor(shortcut_platform='macos')
+    try:
+        set_locale(locale)
+        w.open_asset_panel(w.ai_panel)
+        w.left_asset_stack.setFixedWidth(320)
+        app.processEvents()
+        scroll = w.ai_panel if isinstance(w.ai_panel, QScrollArea) else w.ai_panel.findChild(QScrollArea)
+        scroll.ensureWidgetVisible(w.agent_replace_timeline, 5, 90)
+        app.processEvents()
+        assert scroll.horizontalScrollBar().maximum() == 0
+        assert not w.agent_replace_timeline.isChecked()
+        assert w.agent_replace_timeline.width() >= w.agent_replace_timeline.sizeHint().width()
+        controls = [w.agent_voice_button, w.agent_send_button, w.agent_clear_button, w.agent_undo_button]
+        for i, button in enumerate(controls):
+            option = QStyleOptionButton()
+            button.initStyleOption(option)
+            content = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+            text_width = button.fontMetrics().horizontalAdvance(button.text())
+            print(locale, button.text(), 'text/available', text_width, content.width())
+            assert button.isVisible() and text_width <= content.width()
+            assert button.parentWidget().rect().contains(button.geometry())
+            assert not any(other.geometry().intersects(button.geometry()) for other in controls[:i])
+    finally:
+        set_locale(original)

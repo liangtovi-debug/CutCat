@@ -5,7 +5,7 @@ import difflib
 import json
 from pathlib import Path
 from PySide6.QtCore import QMetaObject, QObject, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFileDialog,QFormLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QSizePolicy,QVBoxLayout,QWidget)
+from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFileDialog,QFormLayout,QGridLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QSizePolicy,QVBoxLayout,QWidget)
 from .ai_config_store import (
     default_ai_config_path, load_api_session, load_mcp_preferences,
     quick_record_intact, save_api_session, save_mcp_preferences,
@@ -202,7 +202,9 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_replace_timeline = QCheckBox(tr('Replace timeline for next movie'))
         self.agent_replace_timeline.setToolTip(tr('Off opens a separate draft tab. Replacing the timeline requires confirmation.'))
         agent_v.addWidget(self.agent_replace_timeline)
-        ag_btns = QHBoxLayout(); ag_btns.setContentsMargins(0, 0, 0, 0); ag_btns.setSpacing(4)
+        ag_btns = QGridLayout()
+        ag_btns.setContentsMargins(0, 0, 0, 0)
+        ag_btns.setSpacing(4)
         self.agent_voice_button = self._button(tr('Voice Cut'), self.toggle_agent_voice_command)
         self.agent_voice_button.setObjectName('soundCatChip')
         self.agent_voice_button.setToolTip(tr('Click to speak an editing command (Talk-to-Edit via local Whisper or configured API), click again to execute.'))
@@ -212,10 +214,14 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         for btn in (self.agent_voice_button, self.agent_send_button, self.agent_clear_button, self.agent_undo_button):
             btn.setMinimumWidth(0)
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        ag_btns.addWidget(self.agent_voice_button, 2)
-        ag_btns.addWidget(self.agent_send_button, 2)
-        ag_btns.addWidget(self.agent_clear_button, 1)
-        ag_btns.addWidget(self.agent_undo_button, 1)
+        # Four compressed buttons can clip the command and Undo labels
+        # even when the asset panel has no horizontal scrollbar.
+        ag_btns.addWidget(self.agent_voice_button, 0, 0)
+        ag_btns.addWidget(self.agent_send_button, 0, 1)
+        ag_btns.addWidget(self.agent_clear_button, 1, 0)
+        ag_btns.addWidget(self.agent_undo_button, 1, 1)
+        ag_btns.setColumnStretch(0, 1)
+        ag_btns.setColumnStretch(1, 1)
         agent_v.addLayout(ag_btns)
         self._voice_recorder = None
         layout.addWidget(agent_box)

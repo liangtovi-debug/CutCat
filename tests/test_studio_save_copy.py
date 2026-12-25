@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 from PySide6.QtCore import Qt
@@ -21,8 +22,9 @@ def edited(w, tmp_path):
     return source, clip.id
 
 
-def test_copy_current_dirty_edit_without_switching_active_file(app, make_editor, tmp_path, monkeypatch):
-    w = make_editor()
+@pytest.mark.parametrize("profile", ["windows", "macos"])
+def test_copy_current_dirty_edit_without_switching_active_file(app, make_editor, tmp_path, monkeypatch, profile):
+    w = make_editor(shortcut_platform=profile)
     source, clip = edited(w, tmp_path)
     original = tmp_path / "working.lumen"
     w.project_path = original
@@ -38,7 +40,15 @@ def test_copy_current_dirty_edit_without_switching_active_file(app, make_editor,
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_, **kw: (str(copy), ""))
     w.timeline.setFocus()
     app.processEvents()
-    QTest.keyClick(w.timeline, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+    # The profiles represent physical Ctrl and Command, while Qt swaps
+    # ControlModifier and MetaModifier on macOS. Verify both the binding
+    # and actual dispatch without consulting the production mapper.
+    primary = "Cmd" if profile == "macos" else "Ctrl"
+    assert w.shortcuts.bindings["file.save_copy"] == (f"{primary}+Alt+S",)
+    control = (profile == "macos") == (sys.platform == "darwin")
+    key = Qt.KeyboardModifier.ControlModifier if control else Qt.KeyboardModifier.MetaModifier
+    assert app.focusWidget() is w.timeline
+    QTest.keyClick(w.timeline, Qt.Key.Key_S, key | Qt.KeyboardModifier.AltModifier)
     app.processEvents()
     assert copy.is_file()
     restored = Project.load(copy)

@@ -7714,11 +7714,25 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.start_job(tr('Exporting project snapshot…'), operation, success, 'export')
 
     def confirm_discard(self):
-        if not self.dirty: return True
-        result = QMessageBox.question(self, tr('Save project changes?'), tr('Save your edits before continuing?'), QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
-        if result == QMessageBox.StandardButton.Cancel: return False
-        if result == QMessageBox.StandardButton.Save: return self.save_project()
-        return True
+        if self._confirming_discard or self.closing:
+            return False
+        if not self.dirty:
+            return True
+        if not self._can_review_project():
+            return False
+        state = self._dialog_state()
+        self._confirming_discard = True
+        try:
+            result = QMessageBox.question(
+                self, tr('Save project changes?'), tr('Save your edits before continuing?'),
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel)
+            if result == QMessageBox.StandardButton.Cancel or not self._still_reviewing(state):
+                return False
+            if result == QMessageBox.StandardButton.Save:
+                return self.save_project()
+            return result == QMessageBox.StandardButton.Discard
+        finally:
+            self._confirming_discard = False
 
     def new_project(self):
         self.cancel_range_preview(close=True)
@@ -7733,7 +7747,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         close_loudness_proposal(self)
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.')); return
-        if not self.confirm_discard(): return
+        if not self._can_review_project() or not self.confirm_discard(): return
+        state = self._dialog_state()
         from .ui_project_manager import ProjectSpecDialog
         if QInputDialog.getItem is not _ORIGINAL_QINPUT_GET_ITEM:
             # Older UI automation patched the legacy preset picker. Honor that
@@ -7764,6 +7779,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
             name, w, h, n, d, is_auto = dlg.values()
+        if not self._still_reviewing(state): return
         invalidate_source_viewer(self, close=True)
         close_audio_analysis(self)
         close_master_gain(self)
@@ -7805,13 +7821,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         close_loudness_proposal(self)
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.')); return
-        if not self.confirm_discard(): return
+        if not self._can_review_project() or not self.confirm_discard(): return
+        state = self._dialog_state()
         path, _ = QFileDialog.getOpenFileName(self, tr('Open project'), '', tr('Lumen project (*.lumen);;JSON (*.json)'))
-        if not path: return
+        if not path or not self._still_reviewing(state): return
         self.open_project_path(path, confirm_discard=False)
 
     def open_project_path(self, path, *, confirm_discard: bool = True) -> bool:
         # Recent-project and tab actions can bypass the file picker.
+        if not self._can_review_project():
+            return False
         close_loudness_proposal(self)
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.'))
@@ -7826,7 +7845,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             for page in tabs.pages():
                 if page is not self and page.project_path is not None:
                     try:
-                        if page.project_path.resolve() == target_resolved:
+                        if self._same_project_file(page.project_path, target_resolved):
                             tabs.tabs.setCurrentWidget(page)
                             return True
                     except OSError:
@@ -7875,43 +7894,70 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         return True
 
     def save_project(self, save_as=False):
+        if not self._can_review_project():
+            return False
         path = self.project_path
+        require_new = self._recovered_copy
         if path is None or save_as:
-            state = (self.editor, self.editor.revision, self.revision, path, self._preview_tab_epoch)
+            state = self._dialog_state()
             filename, _ = QFileDialog.getSaveFileName(self, tr('Save project'), str(path or Path.home() / 'Untitled.lumen'), tr('Lumen project (*.lumen)'))
             if not filename or self.closing:
                 return False
             # A modal picker can still dispatch background jobs or a project switch.
-            if state != (self.editor, self.editor.revision, self.revision,
-                         self.project_path, self._preview_tab_epoch):
+            if not self._still_reviewing(state):
                 self.statusBar().showMessage(
                     tr('The project changed while the save dialog was open. Review your edits and save again.'), 7000)
                 return False
-            path = Path(filename if filename.endswith('.lumen') else filename + '.lumen')
+            path = Path(filename)
+            if path.suffix.lower() != '.lumen':
+                # The picker never asked about an existing file at this name.
+                path = Path(filename + '.lumen')
+                require_new = True
+            if not os.path.lexists(path):
+                require_new = True
         try:
             destination = path.resolve()
             self.guard_recovery_destination(destination)
-            if destination in self._protected_draft_projects:
+            if path.is_symlink() and (save_as or self.project_path is None):
+                raise FileExistsError(str(path))
+            if any(self._same_project_file(p, destination) for p in self._protected_draft_projects):
                 raise ValueError(tr("The draft cannot replace its source project. Choose a different filename."))
             tabs = getattr(self, '_project_tabs', None)
             if tabs and any(p is not self and p.project_path is not None
-                            and p.project_path.resolve() == destination for p in tabs.pages()):
+                            and self._same_project_file(p.project_path, destination) for p in tabs.pages()):
                 raise ValueError(tr('This project is already open in another tab. Choose a different filename.'))
             # Project saves may replace only project files; never a source or LUT.
             protected = [Path(m.path).resolve() for m in self.project.media if not getattr(m, 'compound_id', '')] + [Path(c.grade.lut_path).resolve() for c in self.project.clips if c.grade.lut_path]
             if destination in protected: raise ValueError(tr('Cannot replace source media or a LUT with a project file.'))
-            self.project.save(path, source_project=self.project_path); self.project_path = path; self.dirty = False; self.recovery_saved()
+            if require_new:
+                self.project.save(path, source_project=self.project_path or self.recovery_original_path,
+                                  require_new=True, allow_verified_create=not self._recovered_copy)
+            else:
+                self.project.save(path, source_project=self.project_path)
+            self.project_path = path
+            self.dirty = False
+            self.recovery_saved()
             try:
                 self.record_current_project_in_library(mark_opened=False)
             except OSError:
                 pass
-            self.refresh(); self.statusBar().showMessage(tr('Project saved atomically.'), 5000); return True
-        except Exception as exc: QMessageBox.warning(self, tr('Could not save project'), tr_error(exc)); return False
+            self.refresh()
+            self.statusBar().showMessage(tr('Project saved.') if require_new else tr('Project saved atomically.'), 5000)
+            return True
+        except ProjectCopyUnsupportedError:
+            QMessageBox.warning(self, tr('Could not save project'), tr(
+                'This drive cannot safely save a new project copy. Choose another drive.'))
+        except FileExistsError:
+            QMessageBox.warning(self, tr('Could not save project'),
+                                tr('The destination already exists or belongs to an open project. Choose a new filename.'))
+        except Exception as exc:
+            QMessageBox.warning(self, tr('Could not save project'), tr_error(exc))
+        return False
 
     def save_project_copy(self):
-        if self.closing:
+        if not self._can_review_project():
             return False
-        state = (self.editor, self.editor.revision, self.project_path)
+        state = self._dialog_state()
         base = self.project_path or Path.home() / 'Untitled.lumen'
         suggested = base.with_name(tr('{name} - Copy', name=base.stem) + '.lumen')
         filename, _ = QFileDialog.getSaveFileName(
@@ -7919,7 +7965,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             options=QFileDialog.Option.DontConfirmOverwrite)
         if not filename or self.closing:
             return False
-        if state != (self.editor, self.editor.revision, self.project_path):
+        if not self._still_reviewing(state):
             self.statusBar().showMessage(
                 tr('The project changed. No project copy was saved.'), 7000)
             return False
@@ -7934,7 +7980,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             if (destination in self._protected_draft_projects
                     or any(p is not None and p.resolve() == destination for p in owned)):
                 raise FileExistsError(str(path))
-            self.project.save(path, overwrite=False, source_project=self.project_path)
+            self.project.save(path, overwrite=False, source_project=self.project_path or self.recovery_original_path)
         except ProjectCopyUnsupportedError:
             QMessageBox.warning(self, tr('Could not save project'), tr(
                 'This drive cannot safely save a new project copy. Choose another drive.'))
@@ -8160,11 +8206,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self._sync_top_bar_responsive()
 
     def closeEvent(self, event):
+        tabs = getattr(self, '_project_tabs', None)
+        if (getattr(tabs, '_confirming_close', False) and not tabs._closing_group) or self._restoring:
+            event.ignore()
+            return
         self.timeline.cancel_gestures()
         if not self.closing:
             if self.jobs and any(not getattr(job, '_source_cleanup', False) for job in self.jobs):
+                state = self._dialog_state()
                 answer = QMessageBox.question(self, tr('Cancel active work?'), tr('Cancel the current job and close after cleanup?'))
-                if answer != QMessageBox.StandardButton.Yes: event.ignore(); return
+                if answer != QMessageBox.StandardButton.Yes or not self._still_reviewing(state): event.ignore(); return
             if not getattr(self, '_project_tabs_close_confirmed', False) and not self.confirm_discard():
                 event.ignore(); return
         # Closing is approved, including repeated attempts while owned workers

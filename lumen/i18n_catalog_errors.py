@@ -5,6 +5,11 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Verified creation requires a new current document': '仅新建当前项目文件时可使用校验写入。',
+    'Recovery entry changed; refresh the recovery list': '恢复快照已变更，请刷新恢复列表。',
+    'Too many recovery files to confirm discard': '恢复文件过多，无法安全确认丢弃。',
+    'Recovery storage is full; review existing recovery sessions first': '恢复存储已满，请先检查已有的恢复会话。',
+    'Recovery is open in another editor': '另一编辑器已打开此恢复会话。',
     'Tracking requires a supported self-contained local video.': '跟踪需要使用支持的独立本地视频文件。请勿使用播放列表或文件序列。',
     'Object tracking requires consistent RGB frames.': '跟踪所用的 RGB 视频帧必须格式和尺寸一致。',
     'Tracking confidence must be between zero and one.': '跟踪置信度阈值须大于 0 且不超过 1。',

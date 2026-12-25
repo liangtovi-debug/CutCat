@@ -1,5 +1,9 @@
 """Explicit labels for local autosave and crash recovery."""
 ZH_CN = {
+    'Project saved.': '项目已保存。',
+    'Selection changed. Refresh the recovery list.': '选择已改变，请刷新恢复列表。',
+    'The project or active tab changed. Review your edits and try again.': '项目或当前标签页已变更。请检查编辑内容后重试。',
+    'Close the compound editor before restoring a project.': '请先关闭复合片段编辑器，再恢复项目。',
     'The project changed while the save dialog was open. Review your edits and save again.': '选择保存位置时，项目已变更。请确认编辑内容后重新保存。',
     'A recovered copy cannot replace its original project. Choose a different filename.': '恢复的副本不能覆盖原项目。请选择其他文件名。',
     'Refresh': '刷新',

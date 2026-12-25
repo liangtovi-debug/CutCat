@@ -1781,11 +1781,20 @@ class Project:
 
         return generated_identity(path) or getattr(self, "_saved_derived_digests", {}).get(str(path))
 
-    def save(self, path: str | Path, *, overwrite: bool = True, source_project=None) -> None:
+    def save(self, path: str | Path, *, overwrite: bool = True, source_project=None,
+             require_new: bool = False, allow_verified_create: bool = False) -> None:
+        """Adopt a new path only after publication. Copies and restores require atomicity.
+
+        Only a fresh ordinary Save As can opt into exclusive, read-back-verified
+        creation when macOS external drives lack atomic no-replace operations.
+        """
+        if allow_verified_create and not (require_new and overwrite):
+            raise ValueError("Verified creation requires a new current document")
         from .derived_media import archive_generated, managed_source
 
         destination = Path(path).expanduser()
-        if overwrite:
+        new_file = require_new or not overwrite
+        if not new_file:
             destination = destination.resolve()
         else:
             # Resolve the directory but never follow the final filename:
@@ -1836,7 +1845,7 @@ class Project:
         # to different bytes. Use paths for identities across nested projects.
         inputs = [item for item, key in _serialized_paths(data) if key == "path"]
         derived = {path: self.derived_media_digest(path) for path in dict.fromkeys(m["path"] for m in inputs)}
-        if not overwrite and any(m.get("sound_provenance") or derived[m["path"]] for m in inputs):
+        if new_file and not allow_verified_create and any(m.get("sound_provenance") or derived[m["path"]] for m in inputs):
             _preflight_project_copy(destination.parent)
         # Sound-library files travel with a saved project. No source is changed,
         # and unrelated imported video/audio retain the existing relink behavior.
@@ -1882,12 +1891,20 @@ class Project:
                     copy_sound_asset(source, provenance["output_sha256"], target)
             for source, folder, digest in dict.fromkeys(pending_derived):
                 archive_generated(source, folder, digest)
-            if overwrite:
+            if new_file:
+                try:
+                    _publish_project_copy(temporary, destination)
+                except ProjectCopyUnsupportedError:
+                    import sys
+                    if not allow_verified_create or sys.platform != 'darwin':
+                        raise
+                    from .archive_publish import publish_archive
+                    publish_archive(Path(temporary), destination, as_zip=True, selected_at_start=None)
+            else:
                 os.replace(temporary, destination)
+            if overwrite:
                 self._last_saved_path = destination
                 self._saved_derived_digests = {raw: digest for raw, digest in derived.items() if digest}
-            else:
-                _publish_project_copy(temporary, destination)
         finally:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)

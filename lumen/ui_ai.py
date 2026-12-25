@@ -426,7 +426,10 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             if not online:
                 self.agent_attach_frame.setChecked(False)
                 self.agent_voice_upload.setChecked(False)
-                status = tr('Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)', tools=len(MCP_TOOLS))
+                if self.movie_engine_choice.currentData() == 'local_vision':
+                    status = tr('Local vision requires review. The server may forward your data.')
+                else:
+                    status = tr('Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)', tools=len(MCP_TOOLS))
             elif sess.base_url and sess.model:
                 status = tr('API · {model} · Sends your request and timeline summary. Edits run on reply.',
                             model=sess.model)
@@ -593,7 +596,11 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             self._agent_note(tr('Remove the API key from your request.'))
             return None
         from .movie_assembly import wants_movie, visual_request, check_music_policy
-        if wants_movie(text):
+        from .ui_local_vision import vision_context
+        from .movie_assembly import MUSIC
+        vision = not online and self.movie_engine_choice.currentData() == 'local_vision'
+        if wants_movie(text) or (vision and (visual_request(text) or MUSIC.search(text))):
+            guard = (self._dialog_state(), vision_context(self)) if vision else None
             # Movie prompts never enter the generic provider tool loop and never
             # attach the current timeline frame. Review the exact samples first.
             if open_new_tab is None:
@@ -623,6 +630,11 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
                     return
                 self.agent_chat_log.appendPlainText(f'▶ {text}')
                 return self._begin_movie_prompt_routing('api', config, text, replace_timeline=not open_new_tab)
+            if vision:
+                if guard != (self._dialog_state(), vision_context(self)):
+                    self._agent_note(tr('Agent canceled.'))
+                    return
+                return self._open_sentence_movie(text, local_agent=True, replace_timeline=not open_new_tab)
             if visual_request(text):
                 self._agent_note(tr('This request needs visual analysis. Choose an image-capable API model. No speech draft was substituted.'))
                 return

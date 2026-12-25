@@ -13,6 +13,8 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QVBoxLayou
 from .i18n import get_locale, tr, tr_error
 from .i18n_widgets import QComboBox, QDialog, QLabel, QPlainTextEdit, QPushButton
 from .model import Editor
+from .ui_local_vision import (LocalVisionFlow, LocalVisionSession, VISION_DEFAULT, TRUST_NOTE,
+                              DISCLOSURE, CHECKED, add_fields, vision_context)
 from .movie_assembly import (MUSIC, STALE, apply_reviewed_draft, check_music_policy, check_visual_request,
                              check_visual_result, ordered_music_prompt, quick_soundtrack, visual_request)
 
@@ -20,7 +22,7 @@ ONE_SENTENCE = 'Edit with one sentence'
 ONE_CLICK = 'One-click movie'
 ONE_CLICK_DEFAULT = 'Choose visually engaging moments and decide the best total duration based on the footage and pacing.'
 LOCAL_ONE_CLICK_DEFAULT = 'Assemble the selected videos in order. If one soundtrack is selected, cut to its beats.'
-MOVIE_ENGINES = (('quick', 'Quick assembly'), ('local', 'Local model'), ('api', 'API'))
+MOVIE_ENGINES = (('quick', 'Quick assembly'), ('local', 'Local model'), ('api', 'API'), ('local_vision', 'Local vision'))
 API_ERRORS = {
     'tool_response': 'The API model did not return a valid CutCat tool call. Select a model or endpoint with function calling.',
     'auth': 'The API rejected authentication. Check the key in Settings.',
@@ -95,7 +97,7 @@ class QuickMovieMixin:
     def open_sentence_movie(self):
         self._open_sentence_movie('')
 
-    def _open_sentence_movie(self, initial_request, *, one_click=False):
+    def _open_sentence_movie(self, initial_request, *, one_click=False, local_agent=False, replace_timeline=False):
         if self.closing or not self._preview_tab_is_current():
             return
         from .movie_intent import MovieIntentError, parse_movie_intent
@@ -106,16 +108,19 @@ class QuickMovieMixin:
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
+        opened = self._dialog_state(), vision_context(self)
+        notes = []
         for idx, label in enumerate(('Type an editing request',
                       'Draft uses the selected videos, or all imported videos if no video is selected.',
                       'Select one audio track to cut to its beats and mute the video source audio.',
-                      'Visual montage: type a visual request such as “Make a 30-second emotional montage”. Use an API model with image input.',
+                      'For visual montage, choose Local vision or an API model with image input.',
                       'Draft opens in a separate tab. The original project stays unchanged.')):
             note = QLabel(tr(label)); note.setWordWrap(True)
             if idx == 0:
                 note.setStyleSheet('font-size: 13pt; font-weight: 600; color: #f2efff;')
             else:
                 note.setProperty('secondaryText', True)
+            notes.append(note)
             layout.addWidget(note)
         editor = QPlainTextEdit()
         editor.setObjectName('sentenceMovieRequest')
@@ -131,11 +136,13 @@ class QuickMovieMixin:
                 if editor.toPlainText() == initial_request:
                     mode = mode_choice.currentData()
                     initial_request = tr({'quick': 'Quick assembly', 'local': LOCAL_ONE_CLICK_DEFAULT,
-                                          'api': ONE_CLICK_DEFAULT}[mode])
+                                          'api': ONE_CLICK_DEFAULT, 'local_vision': VISION_DEFAULT}[mode])
                     editor.setPlainText(initial_request)
                     editor.selectAll()
             mode_choice.currentIndexChanged.connect(update_default)
+        mode_choice.setEnabled(not local_agent)
         layout.addWidget(mode_choice)
+        url, model, overwrite = add_fields(self, mode_choice, layout, notes, agent=local_agent, replace=replace_timeline)
         layout.addWidget(editor)
         status = QLabel('')
         status.setObjectName('sentenceMovieStatus')
@@ -155,6 +162,10 @@ class QuickMovieMixin:
                 self.agent_prompt_input.setText(req_text)
                 self.agent_prompt_input.setFocus()
         open_agent_btn.clicked.connect(_open_in_agent)
+        def chat_visibility():
+            open_agent_btn.setVisible(not local_agent and mode_choice.currentData() != 'local_vision')
+        mode_choice.currentIndexChanged.connect(chat_visibility)
+        chat_visibility()
         actions.addWidget(open_agent_btn)
         actions.addStretch()
         cancel_btn = QPushButton(tr('Cancel'))
@@ -166,10 +177,23 @@ class QuickMovieMixin:
         layout.addLayout(actions)
 
         pending = []
+        vision = []
 
         def submit():
             mode = mode_choice.currentData()
             request = editor.toPlainText()
+            if mode == 'local_vision':
+                try:
+                    if opened != (self._dialog_state(), vision_context(self)):
+                        raise ValueError(STALE)
+                    flow = LocalVisionFlow(self, request, url.text(), model.text(), overwrite.isChecked())
+                except (ValueError, OSError) as exc:
+                    status.setText(tr_error(exc))
+                    return
+                flow.bind()
+                vision.append(flow)
+                dialog.accept()
+                return
             if one_click and request == initial_request and (
                     mode == 'quick' or (mode == 'local' and request == tr(LOCAL_ONE_CLICK_DEFAULT))):
                 try:
@@ -182,7 +206,7 @@ class QuickMovieMixin:
                 self._publish_movie_draft_when_ready(draft, False)
                 return
             if mode == 'quick' and visual_request(request):
-                status.setText(tr('Visual montage needs an API model with image input. Select API here; no speech draft will be substituted.'))
+                status.setText(tr('For visual montage, choose Local vision or an API model with image input.'))
                 return
             if mode != 'quick':
                 try:
@@ -225,7 +249,9 @@ class QuickMovieMixin:
             editor.selectAll()
         dialog.exec()
         dialog.deleteLater()
-        if pending and not self.closing:
+        if vision and not self.closing:
+            vision[0].start()
+        elif pending and not self.closing:
             self._begin_movie_prompt_routing(*pending[0])
 
     def make_one_click_movie(self):
@@ -234,7 +260,7 @@ class QuickMovieMixin:
             if mode != 'quick':
                 # Keep the draft request visible and editable. Use the same
                 # intent routing and provider review as One-Sentence Edit.
-                default = LOCAL_ONE_CLICK_DEFAULT if mode == 'local' else ONE_CLICK_DEFAULT
+                default = {'local': LOCAL_ONE_CLICK_DEFAULT, 'local_vision': VISION_DEFAULT}.get(mode, ONE_CLICK_DEFAULT)
                 self._open_sentence_movie(tr(default), one_click=True)
                 return
             draft = self._prepare_movie_draft(None, 'keep')
@@ -318,7 +344,8 @@ class QuickMovieMixin:
             raise ValueError(tr('No video is available for movie creation. Import a video file into the media library.'))
         sound_id = self._selected_movie_soundtrack(ids)
         if mode == 'local' and sound_id is not None:
-            raise ValueError(tr('This model can pick spoken highlights, not visual moments, music or effects.'))
+            raise ValueError(tr('This model can pick spoken highlights, not visual moments, music or effects.') + ' ' +
+                             tr('For visual montage, choose Local vision or an API model with image input.'))
         if mode == 'api':
             from .api_settings import ApiSettingsValidationError, validated_session
             current = self.api_settings_session
@@ -449,20 +476,23 @@ class QuickMovieMixin:
         details.toggled.connect(schema.setVisible)
         layout.addWidget(schema)
 
-    def _approve_visual_movie(self, config, visual, request, tool):
+    def _approve_visual_movie(self, config, visual, request, tool, *, replace_timeline=False):
         from PySide6.QtGui import QPixmap
-        from PySide6.QtWidgets import QGridLayout, QScrollArea, QWidget
+        from PySide6.QtWidgets import QCheckBox, QGridLayout, QScrollArea, QWidget
         dialog = QDialog(self)
         dialog.setObjectName('visualMovieConsent')
         dialog.setWindowTitle(tr('Review sampled pictures before sending'))
         dialog.resize(790, 675)
         layout = QVBoxLayout(dialog)
+        local = isinstance(config, LocalVisionSession)
         for line in (tr('Send to {url} · model {model}', url=config.base_url, model=config.model),
+                     tr(TRUST_NOTE) + ' ' + tr(DISCLOSURE) if local else
                      tr('These sampled pictures, their time ranges, and your request will go to the model. No full video, audio, or filenames are attached. This is not a whole-video analysis. The provider may charge.')):
             label = QLabel(line); label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True); layout.addWidget(label)
         if visual.music:
-            note = QLabel(tr('A separate soundtrack will replace the video source audio.'))
+            note = QLabel(tr('Beat editing mutes video audio and uses a continuous track from the beginning up to the draft length.')
+                          if local else tr('A separate soundtrack will replace the video source audio.'))
             note.setWordWrap(True)
             layout.addWidget(note)
         canvas = QWidget()
@@ -487,10 +517,24 @@ class QuickMovieMixin:
         self._add_movie_tool_review(layout,request,tool,'visualMoviePayload',show_context=True)
         go = QPushButton(tr('Send these pictures and create draft'))
         go.setObjectName('confirmVisualMovieSend')
+        if local:
+            if replace_timeline:
+                alert = QLabel(tr('Replace all timeline clips, effects, transitions, captions and markers in one edit? The media library stays intact.'))
+                alert.setWordWrap(True)
+                layout.addWidget(alert)
+                go.setText(tr('Send pictures and replace this timeline'))
+            trust = QCheckBox(tr(CHECKED))
+            trust.setObjectName('localVisionTrust')
+            layout.addWidget(trust)
+            go.setEnabled(False)
+            go.setAutoDefault(False)
+            trust.toggled.connect(go.setEnabled)
         go.clicked.connect(dialog.accept); layout.addWidget(go)
         cancel = QPushButton(tr('Cancel'))
         cancel.clicked.connect(dialog.reject); layout.addWidget(cancel); cancel.setFocus()
-        approved = dialog.exec() == QDialog.DialogCode.Accepted
+        if local:
+            cancel.setDefault(True)
+        approved = dialog.exec() == QDialog.DialogCode.Accepted and (not local or trust.isChecked())
         dialog.deleteLater()
         return approved
 

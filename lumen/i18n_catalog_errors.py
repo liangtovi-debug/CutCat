@@ -1192,3 +1192,18 @@ ZH_CN.update({
     'Some of these tracks are already in this project. No tracks were added.':
         '部分音轨已在此工程中，本次未添加音轨。',
 })
+
+ZH_CN.update({
+    'Use self-contained local media files for local vision.': '本地视觉只支持独立的本机媒体文件。',
+    'Select one separate audio file for beat editing. No soundtrack is chosen automatically.': '卡点剪辑请单独选中一份音频，不会自动选用配乐。',
+    'Use http://127.0.0.1:PORT/v1 or http://[::1]:PORT/v1 and enter the exact local model ID.': '请填写 http://127.0.0.1:端口/v1 或 http://[::1]:端口/v1，并输入准确的本地模型 ID。',
+    'Review the request and sampled pictures before trying again.': '请再次核对要求和采样图像。',
+    'The local model failed the image check. No project pictures were sent.': '本地模型未通过图像检查，未发送工程画面。',
+    'The local vision server must keep the verified connection open.': '本地视觉服务必须保持已验证的连接。',
+    'The local vision server is unavailable or returned an invalid response.': '本地视觉服务不可用或响应无效。',
+    'The local model returned an invalid editing plan.': '本地模型返回了无效的剪辑方案。',
+    'The local vision request timed out.': '本地视觉请求超时。',
+    'The local vision request was cancelled.': '本地视觉请求已取消。',
+})
+
+ZH_CN['Beat editing mutes video audio and uses a continuous track from the beginning up to the draft length.'] = '卡点模式会静音视频原声，从选中音轨开头连续使用到草稿结束。'

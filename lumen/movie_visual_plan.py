@@ -14,6 +14,16 @@ from .movie_model_plan import (MAX_VISUAL_SAMPLES, Candidate, PlanInput, _finger
 from .quick_movie import _allocation, _ordered_video
 from .source_overwrite import complete_source_frames
 
+VISUAL_PACING = (
+    'Select distinct shots in emotional story order. Use create_paced_edit_draft to choose a cadence: '
+    'build makes shots progressively shorter, relaxed lengthens them and steady keeps an even rhythm. '
+    'Select enough distinct shots for the short climax; do not substitute spoken highlights.')
+MUSIC_SYNC = (
+    'Choose at least two shots in story order. Use the last row of music_shot_limits '
+    'whose first value is at most your seconds. Its second value is the maximum number '
+    'of shots one soundtrack could fit; choose fewer when ranges are short. '
+    'CutCat validates spacing and syncs cuts to detected beats locally.')
+
 VISUAL_INTENT = re.compile(
     r'情绪漫剪|情緒漫剪|漫剪|动漫混剪|動漫混剪|按(?:画面|畫面|镜头|鏡頭)|挑(?:表情|眼神|动作|動作)|'
     r'(?:anime|visual|cinematic|emotional)\s+montage|visual highlights',re.I)
@@ -195,15 +205,11 @@ def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_
                'images_per_candidate': per,
                'sample_frames': list(sample_frames)}
     if len(rows)>=3:
-        details['pacing'] = 'Select distinct shots in emotional story order. Use create_paced_edit_draft to choose a cadence: build makes shots progressively shorter, relaxed lengthens them and steady keeps an even rhythm. Select enough distinct shots for the short climax; do not substitute spoken highlights.'
+        details['pacing'] = VISUAL_PACING
     if music:
         from .movie_music import music_shot_limits
         details['music_shot_limits'] = music_shot_limits(music, fps, len(rows))
-        details['music_sync'] = (
-            'Choose at least two shots in story order. Use the last row of music_shot_limits '
-            'whose first value is at most your seconds. Its second value is the maximum number '
-            'of shots one soundtrack could fit; choose fewer when ranges are short. '
-            'CutCat validates spacing and syncs cuts to detected beats locally.')
+        details['music_sync'] = MUSIC_SYNC
     prompt = (
         'Design an emotional montage based only on the sampled images. No whole video or audio is available. '
         'Candidate rows are [id, anonymous source number, start frame, exclusive end frame]. '

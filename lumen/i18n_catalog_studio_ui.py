@@ -1288,3 +1288,21 @@ ZH_CN = {
     'Minimal Soft Caption': '柔和底框说明字',
     'End Credits Thanks': '片尾鸣谢字幕',
 }
+
+ZH_CN.update({
+    'Choose pictures for an emotional montage. Set the length and pacing to suit the footage.': '请根据画面选择镜头，剪一段情绪漫剪，按素材决定时长和节奏。',
+    'Enter a trusted running server and its exact image model ID. Settings last only in this window.': '请输入已启动且受信任的服务地址和视觉模型的准确 ID，仅在此窗口记住。',
+    'Only use a trusted image server. A loopback server can save or forward data. CutCat cannot verify offline operation. No API key is sent.': '请只使用可信的图像服务。回环服务也能保存或转发内容，剪辑猫无法保证它离线运行。不会发送 API 密钥。',
+    'A random color chart is checked first. Then the server receives this request, sampled pictures including visible text, timing and tool rules. No videos, audio or file paths are attached. Canceling cannot recall data already sent.': '先用随机色卡检查读图能力。通过后将发送你的原话、抽帧图像（包括可见文字）、时间信息和剪辑规则。不会附加完整视频、音频或文件路径。取消无法撤回已发内容。',
+    'Replace this timeline in one edit': '一次替换当前时间线',
+    'I trust this server with the request and reviewed images.': '我信任此服务，同意发送上述要求和已查看的图像。',
+    'Visual draft from sampled images · {seconds}s. Review the cuts before exporting.': '根据抽帧图像生成了 {seconds} 秒草稿。导出前请检查剪辑点。',
+    'Local vision': '本地视觉',
+    'Loopback URL': '回环地址',
+    'Image model ID': '视觉模型 ID',
+    'Send pictures and replace this timeline': '发送图片并替换当前时间线',
+    'Sampling pictures locally': '正在本机采样画面',
+    'Checking the local image model and planning cuts': '正在检查本地视觉模型并规划剪辑',
+    'For visual montage, choose Local vision or an API model with image input.': '按画面混剪，请选择“本地视觉”或支持图片输入的 API 模型。',
+    'Local vision requires review. The server may forward your data.': '本地视觉需要你确认，服务端可能转发数据。',
+})

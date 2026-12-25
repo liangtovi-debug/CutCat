@@ -2756,6 +2756,14 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         eng_idx = self.movie_engine_choice.findData(saved_engine)
         if eng_idx >= 0:
             self.movie_engine_choice.setCurrentIndex(eng_idx)
+        self._vision_epoch = 0
+
+        def invalidate_vision(*_):
+            self._vision_epoch += 1
+
+        self.bin.itemSelectionChanged.connect(invalidate_vision)
+        self.movie_engine_choice.currentIndexChanged.connect(invalidate_vision)
+        self.movie_engine_choice.currentIndexChanged.connect(self._refresh_agent_and_mcp_status)
         self.movie_engine_choice.currentIndexChanged.connect(
             lambda *_: save_movie_engine(str(self.movie_engine_choice.currentData() or 'quick'), self._ai_config_path)
         )

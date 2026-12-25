@@ -6,7 +6,7 @@ configuration is written to disk, projects, telemetry or logs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QFrame, QSizePolicy
 
 from .api_settings import (ApiSettingsSession, ApiSettingsValidationError,
@@ -17,7 +17,7 @@ from .i18n import tr
 from .i18n_widgets import (QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton,
                            QScrollArea, QWidget)
 # Explicit import also makes this optional panel's catalog visible to bundlers.
-from .i18n_catalog_api_settings import VALIDATION_MESSAGES, MODEL_FETCH_MESSAGES
+from .i18n_catalog_api_settings import DISCOVERY_NOTICES, MODEL_FETCH_MESSAGES, VALIDATION_MESSAGES
 
 
 def _label(text, *, muted=False):
@@ -40,6 +40,8 @@ class ApiSettingsDialog(QDialog):
         self._prior_keys = {self.original_session.api_key} - {''}
         self._finished = False
         self._fetch = None
+        self._provider_revision = 0
+        self._list_revision = None
         self._picked_model_route = None
         self._active_step = 0
         self.setWindowTitle(tr('Custom model API'))
@@ -133,6 +135,9 @@ class ApiSettingsDialog(QDialog):
         self.model_picker.setPlaceholderText(tr('Choose a fetched model'))
         self.model_picker.activated.connect(self._select_model)
         self.model_picker.hide(); model.addWidget(self.model_picker)
+        self.catalog_notice = _label('', muted=True)
+        self.catalog_notice.hide()
+        model.addWidget(self.catalog_notice)
         model.addWidget(_label(tr('If your provider does not list models, enter its exact model ID below.'), muted=True))
         self._field(model, 'model', tr('Model ID'), tr('For example: gpt-4.1-mini'))
         self.step_bodies[3].layout().addWidget(_label(tr('The Agent starts in local mode. In API mode, sending a frame is optional.')))
@@ -184,12 +189,10 @@ class ApiSettingsDialog(QDialog):
         for name, field in self.fields.items():
             value = getattr(self.original_session, name)
             field.setText(value if isinstance(value, str) else '')
-            if name in ('base_url', 'api_key'):
-                field.textChanged.connect(self._provider_changed)
-            elif name == 'model':
+            if name == 'model':
                 field.textChanged.connect(self._model_changed)
             else:
-                field.textChanged.connect(self.invalidate)
+                field.textChanged.connect(self._provider_changed)
         self._refresh_steps()
 
     def _apply_provider_preset(self, index: int) -> None:
@@ -275,11 +278,23 @@ class ApiSettingsDialog(QDialog):
 
     def _model_route(self):
         try:
-            return normalize_base_url(self.fields['base_url'].text()), self.protocol.currentData()
+            return (normalize_base_url(self.fields['base_url'].text()), self.protocol.currentData(),
+                    self.fields['provider_name'].text().strip())
         except ApiSettingsValidationError:
             return None
 
+    def _clear_catalog(self):
+        self._list_revision = None
+        self.model_picker.clear()
+        self.model_picker.hide()
+        self.model_picker.setAccessibleDescription('')
+        self.catalog_notice.clear()
+        self.catalog_notice.hide()
+
     def _provider_changed(self, *_):
+        # Invalidate even on a change back to the same values. Never retain
+        # a key in a request identity or associate old rows with a new key.
+        self._provider_revision += 1
         origin = provider_origin(self.fields['base_url'].text())
         previous, self._key_origin = self._key_origin, origin
         if previous is not None and previous != origin and self.fields['api_key'].text():
@@ -289,15 +304,21 @@ class ApiSettingsDialog(QDialog):
             with QSignalBlocker(self.fields['api_key']):
                 self.fields['api_key'].clear()
         self._cancel_fetch()
-        self.model_picker.clear()
-        self.model_picker.hide()
+        self._clear_catalog()
         if self._picked_model_route is not None and self._picked_model_route != self._model_route():
             self._picked_model_route = None
             self.fields['model'].clear()
             self.invalidate()
-            self.status.setText(tr('API address or protocol changed. Fetch the model list again or enter a model ID.'))
+            if self.sender() is self.fields['provider_name']:
+                self.status.setText(tr('Provider changed. Fetch the model list again or enter a model ID.'))
+            else:
+                self.status.setText(tr('API address or protocol changed. Fetch the model list again or enter a model ID.'))
         else:
             self.invalidate()
+            # Keep editable text on same-route key rotation, as for manual
+            # entry. Its original URL/protocol still constrain a prior pick.
+            if self.sender() is self.fields['api_key'] and self.fields['model'].text():
+                self.status.setText(tr('The key changed. The existing model ID is unverified with this key.'))
 
     def _model_changed(self, text):
         # A direct edit is an explicit manual model override, not a pick from the list.
@@ -306,9 +327,11 @@ class ApiSettingsDialog(QDialog):
         self.invalidate()
 
     def _select_model(self, index):
-        if 0 <= index < self.model_picker.count():
+        if self._list_revision == self._provider_revision and 0 <= index < self.model_picker.count():
             self.fields['model'].setText(self.model_picker.itemText(index))
             self._picked_model_route = self._model_route()
+            if self._active_step == 2:
+                QTimer.singleShot(0, self, self._reveal_catalog)
 
     def fetch_models(self):
         if self._finished or self._fetch is not None or not self._provider_ready():
@@ -320,33 +343,55 @@ class ApiSettingsDialog(QDialog):
             self._show_error(exc); return
         except ModelListError as exc:
             self.status.setText(tr(MODEL_FETCH_MESSAGES[str(exc)])); return
-        self.model_picker.clear(); self.model_picker.hide()
+        self._clear_catalog()
         worker = ModelListFetch(plan, data['base_url'], data['api_key'], self)
         self._fetch = worker
-        worker.completed.connect(lambda ids, code: self._fetch_finished(worker, ids, code))
+        revision = self._provider_revision
+        worker.completed.connect(lambda ids, code: self._fetch_finished(worker, revision, ids, code))
         self._refresh_steps()
         self.status.setText(tr('Fetching the model list…'))
         worker.start()
 
-    def _fetch_finished(self, worker, ids, code):
-        if self._fetch is not worker:
+    def _fetch_finished(self, worker, revision, ids, code):
+        if self._fetch is not worker or revision != self._provider_revision or self._finished:
             return
         self._fetch = None
         worker.deleteLater()
-        if code:
-            self.status.setText(tr(MODEL_FETCH_MESSAGES[code]))
+        if code not in DISCOVERY_NOTICES or not ids:
+            self.status.setText(tr(MODEL_FETCH_MESSAGES.get(code, MODEL_FETCH_MESSAGES['incomplete'])))
         else:
+            self._list_revision = revision
             self.model_picker.addItems(ids)
             self.model_picker.setCurrentIndex(self.model_picker.findText(self.fields['model'].text()))
             self.model_picker.show()
-            self.status.setText(tr('Model list ready. Choose a model.'))
-            self.model_picker.setFocus()
+            notice = tr(DISCOVERY_NOTICES[code])
+            self.model_picker.setAccessibleDescription(notice)
+            self.catalog_notice.setText(notice)
+            self.catalog_notice.show()
+            self.status.setText(tr('Choose a model from the partial list or enter an ID.')
+                                if code else tr('Model list ready. Choose a model.'))
+            if self._active_step == 2:
+                self.model_picker.setFocus()
+                # Wait for wrapped text and the scroll range to settle.
+                QTimer.singleShot(0, self, self._reveal_catalog)
         self._refresh_steps()
+
+    def _reveal_catalog(self):
+        if self._list_revision == self._provider_revision and self.catalog_notice.isVisible():
+            # Prefer showing the exact ID field together with its picker.
+            # For very short viewports keep the warning next to the picker.
+            field = self.fields['model']
+            if field.geometry().bottom() - self.model_picker.y() + 17 <= self.scroll.viewport().height():
+                self.scroll.ensureWidgetVisible(field, 0, 8)
+            self.scroll.ensureWidgetVisible(self.catalog_notice, 0, 8)
+            self.scroll.ensureWidgetVisible(self.model_picker, 0, 8)
 
     def show_step(self, number):
         if number == 1 or (number == 2 and self._provider_ready()):
             self._active_step = number
             self._refresh_steps()
+            if number == 2 and self._list_revision is not None:
+                QTimer.singleShot(0, self, self._reveal_catalog)
 
     def _show_error(self, error):
         if error.code == 'base_url_https':

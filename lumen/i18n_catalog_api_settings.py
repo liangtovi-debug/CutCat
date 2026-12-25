@@ -13,7 +13,19 @@ VALIDATION_MESSAGES = {
     'model_invalid': 'Use a model ID of up to 256 characters without spaces or control characters.',
 }
 MODEL_FETCH_MESSAGES = {'key': 'The key cannot be used in an API header. Paste the key again.', 'format': 'The provider did not return a supported model list. Check the base address and protocol, or enter the model ID manually.', 'large': 'The model response exceeded the allowed size. Enter the model ID manually.', 'incomplete': 'The provider returned too many or repeated model pages. Enter the model ID manually.', 'timeout': 'The model lookup timed out. Try again or enter the model ID manually.', 'redirect': 'The provider redirected the request. Enter its final HTTPS API base address and try again.', 'auth': 'The provider did not accept authentication (401). Check the key and protocol.', 'forbidden': 'The provider refused access (403). Check its access policy, key permissions or network requirements.', 'unsupported': 'The provider did not expose a model list at this address. Check the base address or enter the model ID manually.', 'busy': 'The provider is rate limiting requests (429). Try again later.', 'network': 'Could not get the model list. Check the network and HTTPS API address, or enter the model ID manually.', 'empty': 'The provider returned no selectable models. Enter the model ID manually if you have it.'}
+DISCOVERY_NOTICES = {
+    'loop': 'Incomplete list. Pagination loop detected. Access and model capabilities are unverified.',
+    'page_limit': 'Incomplete list. Page limit reached. Access and model capabilities are unverified.',
+    '': 'Provider-reported IDs only. Access, image, audio and tool support are unverified.',
+}
+
 ZH_CN = {
+    'Incomplete list. Pagination loop detected. Access and model capabilities are unverified.': '列表不完整，检测到分页循环。尚未验证模型调用权限和实际能力。',
+    'Incomplete list. Page limit reached. Access and model capabilities are unverified.': '列表不完整，已达页数上限。尚未验证模型调用权限和实际能力。',
+    'Provider-reported IDs only. Access, image, audio and tool support are unverified.': '仅显示服务商返回的模型 ID。尚未验证调用权限及图片、音频或工具能力。',
+    'Provider changed. Fetch the model list again or enter a model ID.': '服务商已变更。请重新拉取模型列表，或手动填写模型 ID。',
+    'The key changed. The existing model ID is unverified with this key.': '密钥已变更。尚未验证当前密钥能否使用已填的模型 ID。',
+    'Choose a model from the partial list or enter an ID.': '可从不完整的列表中选择模型，或手动填写 ID。',
     'API address or protocol changed. Fetch the model list again or enter a model ID.': 'API 地址或协议已变更。请重新获取模型列表，或手动填写模型名称。',
     'Remove the API key from the provider address.': '请从服务商地址中移除 API 密钥。',
     'Custom model API': '自定义模型 API',

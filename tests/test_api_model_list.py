@@ -63,7 +63,7 @@ def app():
 
 
 @pytest.fixture(scope='module')
-def tls_pair(tmp_path_factory):
+def tls_pair(tmp_path_factory, request):
     openssl = shutil.which('openssl')
     if not openssl and os.name == 'nt':
         candidate = Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Git/usr/bin/openssl.exe'
@@ -71,14 +71,43 @@ def tls_pair(tmp_path_factory):
             openssl = str(candidate)
     if not openssl or not QSslSocket.supportsSsl():
         pytest.skip('disposable TLS fixture needs OpenSSL CLI and Qt TLS support')
-    root = tmp_path_factory.mktemp('catalog-cert')
-    cert, key = root/'localhost.pem', root/'localhost-key.pem'
-    # Give the disposable localhost identity an explicit TLS server purpose.
-    subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256',
-                    '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
-                    '-addext', 'extendedKeyUsage=serverAuth',
-                    '-keyout', str(key), '-out', str(cert)], capture_output=True, check=True, timeout=15)
-    return cert, key
+    # Use an IP SAN matching the IPv4 listener. localhost can resolve to ::1
+    # first on macOS and fail before the IPv4 server accepts a connection.
+    fault = getattr(request, 'param', None)
+    address = '127.0.0.2' if fault == 'wrong-host' else '127.0.0.1'
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=tmp_path_factory.mktemp('catalog-cert')) as folder:
+        root = Path(folder)
+        ca, ca_key = root/'ca.pem', root/'ca-key.pem'
+        csr, ext = root/'localhost.csr', root/'server.cnf'
+        cert, key = root/'localhost.pem', root/'localhost-key.pem'
+
+        def issue(*args):
+            subprocess.run([openssl, *map(str, args)], capture_output=True, check=True, timeout=15)
+
+        issue('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '1',
+              '-subj', '/CN=CutCat fixture CA', '-keyout', ca_key, '-out', ca,
+              '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+              '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+              '-addext', 'subjectKeyIdentifier=hash')
+        issue('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-sha256',
+              '-subj', '/CN=localhost', '-keyout', key, '-out', csr)
+        ext.write_text('basicConstraints=critical,CA:FALSE\n'
+                       'keyUsage=critical,digitalSignature,keyEncipherment\n'
+                       f'subjectAltName=IP:{address}\n'
+                       'extendedKeyUsage=serverAuth\n'
+                       'subjectKeyIdentifier=hash\n'
+                       'authorityKeyIdentifier=keyid,issuer\n', encoding='ascii')
+        issue('x509', '-req', '-in', csr, '-CA', ca, '-CAkey', ca_key, '-CAcreateserial',
+              '-days', '1', '-sha256', '-extfile', ext, '-out', cert)
+        issue('verify', '-CAfile', ca, '-purpose', 'sslserver', cert)
+        if fault == 'untrusted':
+            ca = root/'unrelated-ca.pem'
+            issue('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '1',
+                  '-subj', '/CN=Unrelated CA', '-keyout', root/'unrelated-key.pem', '-out', ca,
+                  '-addext', 'basicConstraints=critical,CA:TRUE',
+                  '-addext', 'keyUsage=critical,keyCertSign,cRLSign')
+        yield ca, cert, key
 
 
 @pytest.fixture
@@ -97,7 +126,7 @@ def fixture(app, tls_pair, monkeypatch):
             status, payload = steps.pop(0)
             if status == 302:
                 self.send_response(302)
-                self.send_header('Location', f'https://localhost:{self.server.server_port}/must-not-follow')
+                self.send_header('Location', f'https://127.0.0.1:{self.server.server_port}/must-not-follow')
                 body = b''
             else:
                 self.send_response(status)
@@ -107,8 +136,14 @@ def fixture(app, tls_pair, monkeypatch):
             self.end_headers()
             self.wfile.write(body)
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    cert, key = tls_pair
+    class Loopback(ThreadingHTTPServer):
+        def server_bind(self):
+            from socketserver import TCPServer
+            TCPServer.server_bind(self)  # no reverse lookup
+            self.server_port = self.server_address[1]
+
+    server = Loopback(('127.0.0.1', 0), Handler)
+    ca, cert, key = tls_pair
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(str(cert), str(key))
     server.socket = tls.wrap_socket(server.socket, server_side=True)
@@ -118,7 +153,13 @@ def fixture(app, tls_pair, monkeypatch):
     class TestManager(QNetworkAccessManager):
         def get(self, request):
             ssl_config = QSslConfiguration.defaultConfiguration()
-            ssl_config.addCaCertificates(str(cert))
+            assert request.url().scheme() == 'https'
+            assert request.url().host() == '127.0.0.1'
+            assert request.url().port() == server.server_port
+            anchor = QSslCertificate(ca.read_bytes())
+            assert not anchor.isNull()
+            ssl_config.setCaCertificates([anchor])
+            ssl_config.setPeerVerifyMode(QSslSocket.PeerVerifyMode.VerifyPeer)
             request.setSslConfiguration(ssl_config)
             return super().get(request)
 
@@ -130,7 +171,7 @@ def fixture(app, tls_pair, monkeypatch):
         return job
 
     monkeypatch.setattr(ui, 'ModelListFetch', worker)
-    yield f'https://localhost:{server.server_port}', steps, seen
+    yield f'https://127.0.0.1:{server.server_port}', steps, seen
     server.shutdown()
     server.server_close()
     thread.join(timeout=2)
@@ -341,7 +382,7 @@ def test_model_selected_from_catalog_must_be_rechosen_after_route_change(fixture
         elif change == "protocol":
             d.protocol.setCurrentIndex(d.protocol.findData("gemini"))
         else:
-            d.fields["base_url"].setText(base.replace("localhost", "127.0.0.1") + "/gateway")
+            d.fields["base_url"].setText(base.replace("127.0.0.1", "localhost") + "/gateway")
             assert not d.fields["api_key"].text()
         assert not d.model_picker.count() and not d.fields["model"].text()
         assert d.status.text() == ui.tr(
@@ -349,7 +390,7 @@ def test_model_selected_from_catalog_must_be_rechosen_after_route_change(fixture
         assert not d.apply_button.isEnabled()
         assert len(seen) == 1 and not d.session.model
         if change == "origin":
-            # The certificate is deliberately issued only for localhost.
+            # The certificate is deliberately issued only for 127.0.0.1.
             return
 
         if change == "protocol":
@@ -389,3 +430,72 @@ def test_manual_model_override_survives_route_change_without_showing_old_selecti
     finally:
         d.reject()
         d.deleteLater()
+
+
+@pytest.mark.parametrize('tls_pair', ['wrong-host', 'untrusted'], indirect=True)
+def test_discovery_rejects_bad_tls_before_sending_key(fixture, tls_pair, monkeypatch):
+    from PySide6.QtNetwork import QNetworkReply
+    base, steps, seen = fixture
+    failures = []
+    worker = ui.ModelListFetch
+
+    def observe(*args):
+        job = worker(*args)
+        job._manager.finished.connect(lambda reply: failures.append(reply.error()))
+        return job
+
+    monkeypatch.setattr(ui, 'ModelListFetch', observe)
+    d = setup_dialog(base)
+    try:
+        steps.append((200, {'data': [{'id': 'untrusted'}]}))
+        d.fetch_button.click()
+        wait_done(d)
+        assert failures == [QNetworkReply.NetworkError.SslHandshakeFailedError]
+        assert seen == [] and len(steps) == 1
+        assert not d.model_picker.count() and not d.fields['model'].text()
+        assert KEY not in d.status.text() and not d.apply_button.isEnabled()
+    finally:
+        d.reject()
+        d.deleteLater()
+
+
+@pytest.mark.parametrize('protocol', ['anthropic', 'gemini'])
+def test_authenticated_partial_list_does_not_cross_key_versions(fixture, protocol):
+    base, steps, seen = fixture
+    dialog = setup_dialog(base, protocol)
+    replacement = 'fixture-new-credential'
+    header = 'x-api-key' if protocol == 'anthropic' else 'x-goog-api-key'
+
+    def page(name):
+        if protocol == 'anthropic':
+            return {'data': [{'id': name}], 'has_more': True, 'last_id': 'same'}
+        return {'models': [{'name': 'models/' + name}], 'nextPageToken': 'same'}
+
+    try:
+        steps.extend([(200, page('one')), (200, page('two'))])
+        dialog.fetch_button.click()
+        wait_done(dialog)
+        assert [dialog.model_picker.itemText(i) for i in range(2)] == ['one', 'two']
+        assert 'pagination loop' in dialog.model_picker.accessibleDescription().lower()
+        dialog.model_picker.activated.emit(1)
+        assert dialog.fields['model'].text() == 'two'
+        dialog.fields['api_key'].setText(replacement)
+        assert dialog.model_picker.isHidden() and not dialog.model_picker.count()
+        assert not dialog.model_picker.accessibleDescription() and dialog.catalog_notice.isHidden()
+        assert 'unverified' in dialog.status.text() and dialog.fields['model'].text() == 'two'
+        assert not dialog.session.model
+        steps.extend([(200, page('other')), (401, {'error': replacement})])
+        dialog.fetch_button.click()
+        wait_done(dialog)
+        assert '401' in dialog.status.text() and replacement not in dialog.status.text()
+        assert not dialog.model_picker.count() and dialog.catalog_notice.isHidden()
+        assert len(seen) == 4
+        assert all(headers.get(header) == (KEY if i < 2 else replacement)
+                   and 'authorization' not in headers and 'cookie' not in headers
+                   and KEY not in path and replacement not in path
+                   for i, (path, headers) in enumerate(seen))
+        dialog.fields['provider_name'].setText('different')
+        assert not dialog.fields['model'].text() and not dialog.apply_button.isEnabled()
+    finally:
+        dialog.reject()
+        dialog.deleteLater()

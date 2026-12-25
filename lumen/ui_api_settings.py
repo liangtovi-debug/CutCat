@@ -389,6 +389,9 @@ class ApiSettingsDialog(QDialog):
         end = field.mapTo(content, QPoint(0, field.height())).y()
         if end - top <= height:
             bottom = end
+        button = self.fetch_button.mapTo(content, QPoint()).y()
+        if bottom - button <= height:
+            top = button
         margin = max(0, min(8, (height - (bottom - top)) // 2))
         bar = self.scroll.verticalScrollBar()
         bar.setValue(min(top - margin, max(bar.value(), bottom + margin - height)))

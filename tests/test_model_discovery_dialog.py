@@ -172,7 +172,7 @@ def test_partial_notice_is_readable_with_picker(gateway, locale, size):
         fetch(d)
         check_notice(d, locale, 'first')
         assert d.scroll.horizontalScrollBar().maximum() == 0
-        for widget in (d.model_picker, d.catalog_notice):
+        for widget in (d.fetch_button, d.model_picker, d.catalog_notice):
             assert widget.visibleRegion().boundingRect() == widget.rect()
         assert d.catalog_notice.height() >= d.catalog_notice.heightForWidth(d.catalog_notice.width())
         assert d.model_picker.accessibleName() and d.model_picker.focusPolicy() != Qt.FocusPolicy.NoFocus

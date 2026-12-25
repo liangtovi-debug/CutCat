@@ -64,7 +64,8 @@ def test_demucs_uses_only_selected_local_model_and_verified_outputs(voice,tmp_pa
         for name in ('vocals.wav','no_vocals.wav'):
             shutil.copyfile(folder/'input.wav', out/name)
     monkeypatch.setattr(stems, '_run', fake_backend)
-    result = stems.process_clip_audio(m,c,fps,tmp_path/'cache','demucs',model=model,executable=backend)
+    result = stems.process_clip_audio(m,c,fps,tmp_path/'cache','demucs',model=model,executable=backend,
+                                      model_stamp=stems.local_stamp(model), executable_stamp=stems.local_stamp(backend))
     assert len(result)==2 and all(Path(item.path).is_file() for item in result)
 
 
@@ -88,23 +89,28 @@ def test_incorrect_model_checksum_stops_before_backend_launch(tmp_path,monkeypat
     model.write_bytes(b'incomplete model')
     monkeypatch.setattr(stems, '_run', lambda *a, **k: pytest.fail('checkpoint mismatch'))
     with pytest.raises(AudioImportError, match='checksum'):
-        stems._demucs(backend, model, tmp_path, None)
+        stems._demucs(backend, model, tmp_path, None, model_stamp=stems.local_stamp(model),
+                       executable_stamp=stems.local_stamp(backend))
 
 
 def test_mid_side_button_imports_both_stems_in_one_undo(window,app,voice,tmp_path,monkeypatch):
     from PySide6.QtWidgets import QInputDialog
+    from lumen.i18n import tr
     m, c, fps, _ = voice
     window.editor.add_media(m)
     current = window.editor.add_clip(m.id, 2)
     window.changed()
     window.select_clip(current.id)
     monkeypatch.setattr(window, '_audio_import_cache_dir', lambda: tmp_path/'library')
-    monkeypatch.setattr(QInputDialog, 'getItem', lambda w,t,p,choices,*args: (choices[0], True))
+    monkeypatch.setattr(QInputDialog, 'getItem', lambda w, t, p, choices, *args: (
+        next(x for x in choices if 'Mid / Side' in x), True))
     assert window.voice_stems_button.isEnabled()
     before = window.project.to_dict()
     window.voice_stems_button.click()
     pump_until(app, lambda: not window.jobs, timeout=12)
     assert not window.test_warnings
     assert len(window.project.media) == 3 and len(window.project.clips)==1
+    assert [item.name.rsplit(' · ', 1)[-1] for item in window.project.media[1:]] == [
+        tr('Mid channel'), tr('Side channel')]
     window.undo()
     assert window.project.to_dict() == before

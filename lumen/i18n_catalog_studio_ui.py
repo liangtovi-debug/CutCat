@@ -1,6 +1,8 @@
 """Default Simplified Chinese strings for Studio editing, previews and drafts."""
 
 ZH_CN = {
+    'Show previous timeline tools': '显示上一组时间线工具',
+    'Show next timeline tools': '显示下一组时间线工具',
     'Import LUT folder': '导入 LUT 文件夹',
     'Bundled technical · {name}': '内置技术参考 · {name}',
     'Scan a local folder and validate every .cube LUT before adding it to the color library.': '扫描本地文件夹，校验每个 .cube LUT 后加入调色库。',
@@ -992,8 +994,6 @@ ZH_CN = {
     'Compressor': '动态压缩',
     'Full Mixer…': '完整多轨混音台…',
     'Reset Strip': '重置通道',
-    'Built-in · Vocal & Accompaniment split (no model)': '内置引擎 · 人声与伴奏分离（免模型）',
-    'Built-in · Speech denoise (no model)': '内置引擎 · 智能人声降噪（免模型）',
     'AI Portrait Cutout': 'AI 透明人像抠像',
     'One-click no-green-screen AI portrait cutout with transparent alpha compositing over lower video tracks.': '一键免绿幕 AI 人像抠像，支持透明 Alpha 通道直接叠加在下方视频画面之上。',
     'Enable transparent cutout': '启用 AI 透明人像抠像',

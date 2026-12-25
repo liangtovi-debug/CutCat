@@ -1176,3 +1176,13 @@ ZH_CN.update({
     'Invalid compound media reference.': '复合片段的媒体引用无效。',
     'Choose an empty folder for project archive.': '请选择一个空文件夹用于保存工程归档。',
 })
+
+# Only accept the full set of files for a selected-clip audio job.
+ZH_CN.update({
+    'The window did not respond in time. No audio was added. Please try again.':
+        '窗口响应超时，未添加音频。请重试。',
+    'Audio import discarded because the selection or project changed.':
+        '所选片段或工程已更改，未导入音频。',
+    'Some of these tracks are already in this project. No tracks were added.':
+        '部分音轨已在此工程中，本次未添加音轨。',
+})

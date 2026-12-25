@@ -809,7 +809,7 @@ class MediaBinsMixin:
             return results, errors
         self._start_media_import(operation)
 
-    def _start_media_import(self, operation, *, audio=False, share=False):
+    def _start_media_import(self, operation, *, audio=False, share=False, accept_if=None, require_all=False):
         """Use the shared import slot for progress, cancellation and one commit."""
         editor = self.editor
         session = editor.session_id
@@ -821,12 +821,55 @@ class MediaBinsMixin:
             label = tr('Reading public Douyin music details… This can take up to 45 seconds.')
         warning = tr('Some audio could not be imported') if audio else tr('Some media could not be imported')
         lifecycle = {}
+        from .audio_links import AudioImportError
+        lease = None
+        if audio:
+            from .audio_cache import ImportBatch
+            from .ui_ai import _MainThreadInvoker
+            lease = ImportBatch()
+            # No server is started. Use the bounded, cancel-safe Qt bridge
+            # for this worker alone, independent of any localhost connection.
+            bridge = _MainThreadInvoker()
+
+        def prepare(cancel, progress):
+            if lease is None:
+                return operation(cancel, progress)
+            # Keep this job alive until commit or cleanup. Never make the GUI
+            # wait for a full digest or rollback, even on stale/cancelled jobs.
+            with lease, lease.capture():
+                result = operation(cancel, progress)
+                if cancel.is_set():
+                    return
+                try:
+                    # Drain queued GUI edits before the last digest pass.
+                    if not bridge.invoke(current):
+                        return
+                    lease.check()
+                    if not cancel.is_set():
+                        bridge.invoke(lambda: receive(result))
+                except AudioImportError as error:
+                    return str(error)
+                except TimeoutError as exc:
+                    raise AudioImportError(
+                        'The window did not respond in time. No audio was added. Please try again.') from exc
+
+        def started(job):
+            lifecycle['job'] = job
+            if lease is not None and hasattr(job, 'finished'):
+                job.finished.connect(bridge.deleteLater)
+
         def current():
             job = lifecycle.get('job')
             return (job is not None and self.import_job is job and not self.closing
                     and self.editor is editor and editor.session_id == session
                     and generation == self._media_import_generation)
         def success(result):
+            if lease is None:
+                receive(result)
+            elif result:
+                QMessageBox.warning(self, warning, tr(result))
+
+        def receive(result):
             job = lifecycle.get('job')
             if lifecycle.get('accepted') or not current() or job.cancel.is_set(): return
             lifecycle['accepted'] = True
@@ -837,7 +880,26 @@ class MediaBinsMixin:
                 if errors: QMessageBox.warning(self, warning, '\n'.join(errors))
                 return
             try:
+                if accept_if is not None and not accept_if():
+                    raise AudioImportError('Audio import discarded because the selection or project changed.')
+                if require_all:
+                    if errors or not media:
+                        if errors:
+                            QMessageBox.warning(self, warning, '\n'.join(errors))
+                        return
+                    present = {os.path.normcase(m.path) for m in editor.project.media}
+                    incoming = {os.path.normcase(m.path) for m in media}
+                    if len(incoming) != len(media) or present.intersection(incoming):
+                        raise AudioImportError('Some of these tracks are already in this project. No tracks were added.')
+                if lease is not None:
+                    lease.check_identity([Path(m.path) for m in media] if require_all else None)
+                if job.cancel.is_set() or not current():
+                    return
                 added = editor.import_media_batch(media, destination)
+                if lease is not None:
+                    lease.accept()
+            except AudioImportError as exc:
+                added = []; errors.append(tr(str(exc)))
             except Exception as exc:
                 added = []; errors.append(tr_error(exc))
             if added:
@@ -855,8 +917,7 @@ class MediaBinsMixin:
                     if item.data(ROLE) in imported:
                         self.bin.setCurrentItem(item, QtCoreSelection.NoUpdate); item.setSelected(True)
             if errors: QMessageBox.warning(self, warning, '\n'.join(errors))
-        self.start_job(label, operation, success, 'import',
-                       before_start=lambda job: lifecycle.update(job=job), is_current=current)
+        self.start_job(label, prepare, success, 'import', before_start=started, is_current=current)
 
     def import_audio_dialog(self):
         """Import audio files or videos into the dedicated Audio library."""
@@ -903,7 +964,7 @@ class MediaBinsMixin:
                     break
                 linked = allow_links and audio_media_import.is_media_url(source)
                 try:
-                    item = source if linked else str(local_import_path(source).resolve())
+                    item = source if linked else str(local_import_path(source).absolute())
                     key = item if linked else os.path.normcase(item)
                     if key not in seen:
                         seen.add(key)

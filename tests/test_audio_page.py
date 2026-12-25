@@ -151,3 +151,11 @@ def test_malformed_oversized_and_playlist_metadata_ignored():
             '<audio src="/bad" type="text/html"></audio>'
             '<audio src="#" src="/shadow"></audio><audio src="/good"></audio>')
     assert media_candidates(html, PAGE) == ['https://studio.example.com/good']
+
+
+def test_unsupported_marked_section_aborts_candidates_before_and_after():
+    assert media_candidates('<audio src="/first"/><![unknown[><audio src="/last"/>', PAGE) == []
+    assert media_candidates('<!DOCTYPE html><!-- <![mock[> --><audio src="/ok"/>', PAGE) == [
+        'https://studio.example.com/ok']
+    assert media_candidates('<script>const demo="<![unknown[>";</script><audio src="/ok"/>', PAGE) == [
+        'https://studio.example.com/ok']

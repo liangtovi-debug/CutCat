@@ -171,6 +171,11 @@ def normalize_media_fps(fps_num: int, fps_den: int) -> tuple[int, int]:
         return 30, 1
     if val > 120.0:
         return 120, 1
+    # 24/30/60 also fall inside the tolerance of the preceding NTSC rate.
+    # Never retime an exact source clock just because it appears later.
+    for _, _, sn, sd in PROJECT_FRAME_RATES:
+        if fps_num * sd == sn * fps_den:
+            return sn, sd
     for _, _, sn, sd in PROJECT_FRAME_RATES:
         target = sn / sd
         if abs(val - target) <= max(0.03, target * 0.002):

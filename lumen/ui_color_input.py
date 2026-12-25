@@ -5,6 +5,11 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QGroupBox, QFormLayout, QCom
 from .i18n import tr, tr_error
 from .i18n_widgets import QComboBox, QFormLayout, QGroupBox, QLabel
 
+
+def log_stabilization_tip():
+    return tr('Apple Log 1 stabilization · experimental. Tagged ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels, no rotation. Match the original canvas and constant frame rate. Use 1× speed without extra effects. Up to 3840 × 2160, 60 seconds, 1,800 frames and 1 GiB per source.')
+
+
 class InputColorPanelMixin:
     def build_input_color_controls(self):
         outer = QWidget()
@@ -30,7 +35,7 @@ class InputColorPanelMixin:
         norm_tip = tr('Normalized to the SDR Rec.709 working space before grading. Before/After and correction bypass keep this normalization.')
         boundary_tip = tr('SDR pipeline: RGB16 decode → float32 grade → clipped RGB16 → delivery. Preview/scopes use an 8-bit H.264 proxy, not a 10-bit monitor. Untagged input is an assumption, not Log detection.')
         apple_tip = tr('Apple Log 1 / BT.2020 is experimental and tested with synthetic inputs only. No Apple Log 2, camera compatibility or manufacturer LUT matching claim. Output remains clipped SDR Rec.709; no HDR mastering.')
-        apple_stab_tip = tr('Experimental Apple Log input does not support active stabilization.')
+        apple_stab_tip = log_stabilization_tip()
         self.input_color_group.setToolTip(tr('{a}\n{b}', a=norm_tip, b=boundary_tip))
         note = QLabel(norm_tip)
         note.setWordWrap(True)

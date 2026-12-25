@@ -120,7 +120,7 @@ class FinalFramePreviewDialog(QDialog):
         layout.addWidget(self.metadata)
         self.profile = self._label(tr('Matches H.264/playback 8-bit composition before encoding; not a ProRes 10-bit, HDR or calibrated-monitor reference.'))
         layout.addWidget(self.profile)
-        self.precision = self._label(tr('Original SDR canvas, up to 1920 × 1080 or 1080 × 1920. Full composition, not realtime playback or a proxy. Active stabilization, cross dissolves and unsupported combinations require Build full timeline preview.'))
+        self.precision = self._label(tr('Original SDR canvas up to 1920 × 1080 or 1080 × 1920. Stabilization here requires a compatible Apple Log 1 clip. For other stabilization or cross dissolves, build the full timeline preview.'))
         layout.addWidget(self.precision)
         self.freshness = self._label(tr('Source, LUT and sticker checks run in the background. This separate 8-bit display does not replace playback, scopes or reference stills.'))
         layout.addWidget(self.freshness)

@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import numpy as np
+from . import log_stabilization as log_stab
 from .media import ffmpeg_available, ffmpeg_binary, ffprobe_binary, probe
 from .render_command import render_command
 
@@ -143,10 +144,16 @@ def _n(value):
     return format(value, '.12g')
 
 
-def _aac_output_clock(project, frame_window, duration):
+def _aac_output_clock(project, frame_window, duration, *, delivery_rate=None):
     # MP4/MOV edit lists use movie ticks. Milliseconds can discard valid
     # AAC tail samples even at integer rates (e.g. 16 frames at 24 fps).
-    clock = ['-movie_timescale', '48000']
+    # 48 kHz alone rounds the video edit list at 29.97/59.94 fps.
+    # Use the smallest clock covering each frame and PCM sample. Limit
+    # the change to standard clocks, keeping legacy custom rates bounded.
+    rate = project.fps if delivery_rate is None else delivery_rate
+    timescale = (math.lcm(48000, rate.numerator)
+                 if rate in (Fraction(30000, 1001), Fraction(60000, 1001)) else 48000)
+    clock = ['-movie_timescale', str(timescale)]
     if duration is None:
         return clock
     # The graph trims PCM at absolute project sample boundaries. The global
@@ -268,13 +275,14 @@ class RenderEngine:
         source = Path(media.path).expanduser().resolve(strict=True)
         stat = source.stat()
         stabilization = prepared_stabilization
-        if (clip.grade.input_encoding == 'apple_log_bt2020' and
-                clip.stabilization.enabled and clip.stabilization.strength > 0):
-            raise RenderError('Experimental Apple Log input does not support active stabilization.')
+        log_active = log_stab.active_log(clip)
         if clip.stabilization.enabled and clip.stabilization.strength > 0:
             if stabilization is None:
                 from .stabilization_render import prepare_stabilization
-                stabilization = prepare_stabilization(self, source, clip, project, cancel)
+                stabilization = prepare_stabilization(self, source, clip, project, cancel,
+                    window_frames=frame_window[1] - frame_window[0] if frame_window is not None else None)
+            if log_active and not stabilization.report['algorithm'].endswith('+' + log_stab.ALGORITHM):
+                raise RenderError(log_stab.LIMIT)
             source = stabilization.source
         probe_options = self._probe_options(cancel, frame_window)
         if clip.grade.input_encoding == 'apple_log_bt2020':
@@ -298,7 +306,7 @@ class RenderEngine:
         if frame_window is not None:
             if (type(first) is not int or type(end) is not int
                     or not 0 <= first < end <= clip.duration
-                    or exact_video_frames or stabilization is not None):
+                    or exact_video_frames or (stabilization is not None and not log_active)):
                 raise RenderError('Unsupported bounded grade frame window.')
             fingerprint.append(('bounded-original-local-clock-v3', first, end))
         restoration_decoder = None
@@ -397,7 +405,20 @@ class RenderEngine:
                     bridge_options['preserve_decoded_frames'] = True
                 if first:
                     bridge_options['output_frame_offset'] = first
-                if stabilization is not None:
+                grade = clip.grade
+                if log_active:
+                    # This path admits only a proven native CFR grid. Both
+                    # analysis and delivery index frames from the same origin.
+                    # No geometry filters are allowed on the encoded Log codes.
+                    filters = [*temporal, *rgb, 'setsar=1']
+                    bridge_options.update(
+                        preserve_decoded_frames=True,
+                        pre_grade_transform=log_stab.linear_picture_transform(
+                            stabilization, project, clip, cancel))
+                    # The linear picture transform already rendered SDR. Only
+                    # the local creative evaluator takes this Rec.709 copy.
+                    grade = replace(grade, input_encoding='rec709')
+                elif stabilization is not None:
                     from .stabilization_render import float_picture_transform
                     geometry = stabilization.geometry
                     filters = [*temporal,
@@ -443,7 +464,7 @@ class RenderEngine:
                     from .foreground_matting import portrait_alpha_transform
                     bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)
                 try:
-                    grade_segment(source, temporary, clip.grade, project.width, project.height,
+                    grade_segment(source, temporary, grade, project.width, project.height,
                                   filters, rate, self.timeout, cancel, RenderError, RenderCancelled,
                                   sample_indices=sample_indices, **bridge_options)
                     if exact_video_frames:
@@ -529,6 +550,8 @@ class RenderEngine:
         if spec is None:
             return []
         sub = Project.from_dict(spec.sub_project)
+        if any(log_stab.active_log(c) for c in sub.clips):
+            raise RenderError(log_stab.LIMIT)
         out = []
         for sm in sub.media:
             if getattr(sm, 'compound_id', ''):
@@ -674,6 +697,7 @@ class RenderEngine:
         if frame_window is not None:
             sound_only = {c.id for c in audio_mix.clips if c.end <= range_start or c.start >= range_end}
             participating = replace(participating, clips=[c for c in participating.clips if c.id not in sound_only])
+        log_stab.preflight(project, frame_window)
         assets = self._verify_overlay_sources(participating, cancel)
         if project.width % 2 or project.height % 2:
             raise RenderError('SDR export requires even width and height.' if profile.high_bit else 'H.264 4:2:0 export requires even width and height.')
@@ -760,12 +784,13 @@ class RenderEngine:
             check_cancel()
             if clip.id in sound_only:
                 continue
-            if (project.is_video_track(clip.track) and clip.grade.input_encoding == 'apple_log_bt2020' and
-                    clip.stabilization.enabled and clip.stabilization.strength > 0):
-                raise RenderError('Experimental Apple Log input does not support active stabilization.')
             if project.is_video_track(clip.track) and clip.stabilization.enabled and clip.stabilization.strength > 0:
                 from .stabilization_render import prepare_stabilization
-                prepared = prepare_stabilization(self, source_snapshots.get(clip.media_id, Path(media[clip.media_id].path)), clip, project, cancel)
+                count = (None if frame_window is None else
+                         min(clip.end, range_end) - max(clip.start, range_start))
+                prepared = prepare_stabilization(
+                    self, source_snapshots.get(clip.media_id, Path(media[clip.media_id].path)),
+                    clip, project, cancel, window_frames=count)
                 previous = stabilized_source_snapshots.get(clip.media_id)
                 if previous is not None and previous != prepared.source:
                     raise RenderError('Source changed while preparing stabilization.')
@@ -824,7 +849,8 @@ class RenderEngine:
                 graded_inputs[index] = len(clips) + len(graded_inputs)
                 prepared = stabilized_clips.get(clip.id)
                 segment = (self._graded_segment(m, clip, project, cancel,
-                               frame_window=(max(0, range_start - clip.start), min(clip.duration, range_end - clip.start)))
+                               frame_window=(max(0, range_start - clip.start), min(clip.duration, range_end - clip.start)),
+                               **({'prepared_stabilization': prepared} if prepared is not None else {}))
                            if frame_window is not None else
                            self._graded_segment(m, clip, project, cancel, prepared_stabilization=prepared)
                            if prepared is not None else self._graded_segment(m, clip, project, cancel))
@@ -1240,6 +1266,7 @@ class RenderEngine:
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
         from .audio_crossfade import publication_guard
+        check_log = log_stab.publication_guard(project, frame_window=frame_window if preview else None)
         try:
             verify_publication = publication_guard(project, frame_window=frame_window if preview else None)
         except ValueError as exc:
@@ -1297,7 +1324,7 @@ class RenderEngine:
         # A global stop can clip tails or suppress the last CFR bin on
         # rate conversions and deliveries already bounded by the graph.
         limit = None if change_rate or main10 or is_8k or delivery_window is not None else duration
-        stop = _aac_output_clock(project, frame_window, limit)
+        stop = _aac_output_clock(project, frame_window, limit, delivery_rate=rate)
         if main10:
             graph += f';{video_map}{output_filters(software)}[vmain10]'
             video_map = '[vmain10]'
@@ -1398,6 +1425,7 @@ class RenderEngine:
                 if main10 or change_rate or is_8k or delivery_window is not None:
                     self._verify_delivery_timing(temporary, project, timing, frame_window=delivery_window,
                                                  exact=main10, check_cancel=check_delivery)
+                check_log()
                 if verify_publication:
                     try:
                         verify_publication()
@@ -1550,6 +1578,8 @@ class RenderEngine:
         project.validate()
         if cancel is not None and cancel.is_set():
             raise RenderCancelled('Render cancelled.')
+        log_stab.preflight(project)
+        check_log = log_stab.publication_guard(project)
         # Stat metadata is insufficient for imported assets: always re-hash the
         # manifest and its PNG dependencies before returning even a cache hit.
         self._verify_overlay_sources(project, cancel)
@@ -1602,9 +1632,6 @@ class RenderEngine:
                     else read_source_color(p, self.timeout, RenderError))
         fingerprint['source_color'] = {key: asdict(value) for key, value in color_sources.items()}
         for c in project.clips:
-            if (project.is_video_track(c.track) and c.grade.input_encoding == 'apple_log_bt2020' and
-                    c.stabilization.enabled and c.stabilization.strength > 0):
-                raise RenderError('Experimental Apple Log input does not support active stabilization.')
             if project.is_video_track(c.track) and c.stabilization.enabled and c.stabilization.strength > 0:
                 from .stabilization_render import prepare_stabilization
                 media = next(m for m in project.media if m.id == c.media_id)
@@ -1627,8 +1654,14 @@ class RenderEngine:
         with self._cache_lock:
             if not target.exists():
                 self.render(project, target, progress=progress, cancel=cancel, preview=True)
+                try:
+                    check_log()
+                except RenderError:
+                    _remove_render_temporary(target, 'stale preview')
+                    raise
             else:
                 self._verify_generated_sources(project, cancel)
+                check_log()
         return target
 
     def frame(self, project, frame_index, width=640) -> bytes:

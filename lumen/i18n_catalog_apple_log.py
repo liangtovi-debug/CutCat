@@ -37,6 +37,14 @@ ZH_CN.update({
     'Experimental Apple Log 1 / BT.2020 → CutCat SDR shoulder v1 → Rec.709. Synthetic decoder validation only; not Apple Log 2 or manufacturer LUT matching.': '实验性 Apple Log 1 / BT.2020 → 剪辑猫 SDR 高光肩部映射 v1 → Rec.709。仅以合成素材验证解码；不支持 Apple Log 2，不声称与厂商官方 LUT 一致。',
     'Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.': '素材标记为 Apple Log 2，不能按实验性 Apple Log 1 读取。',
     'Experimental Apple Log input does not support active stabilization.': '实验性 Apple Log 输入不支持启用防抖。',
+    'Apple Log stabilization requires tagged Apple Log 1 ProRes 422, 10-bit limited BT.2020, square pixels, matching canvas and frame rate, normal speed and no additional effects.': '防抖要求带 Apple Log 1 标记的 ProRes 422、10 位有限范围 BT.2020 和方形像素。请匹配源画幅及帧率，使用原速并关闭额外效果。',
+    'Apple Log 1 stabilization · experimental. Tagged ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels, no rotation. Match the original canvas and constant frame rate. Use 1× speed without extra effects. Up to 3840 × 2160, 60 seconds, 1,800 frames and 1 GiB per source.': 'Apple Log 1 防抖为实验性功能。仅限带标记的 ProRes 422 或 HQ MOV，10 位有限范围 BT.2020、方形像素、无旋转。请匹配原画幅和固定帧率，使用原速并关闭额外效果。单个源文件上限为 3840 × 2160、60 秒、1,800 帧、1 GiB。',
+    'Apple Log 1 · Apply checks the source. Use Build and play to analyze motion and render an SDR Rec.709 preview.': 'Apple Log 1 · 点击「应用画面稳定」检查源文件，再点「渲染并播放」分析运动并生成 SDR Rec.709 预览。',
+    'Smoothing radius in source frames. Apple Log 1 requires normal speed.': '平滑半径以原片帧数计。Apple Log 1 防抖要求原速。',
+    'Checking Apple Log 1 for stabilization…': '正在检查 Apple Log 1 素材能否防抖…',
+    'Not enough temporary disk space for Apple Log stabilization.': '临时磁盘空间不足，无法为 Apple Log 素材防抖。',
+    'Stabilization was not applied. The source, selection or project changed.': '未应用防抖。源文件、选择或工程已更改。',
+    'Original SDR canvas up to 1920 × 1080 or 1080 × 1920. Stabilization here requires a compatible Apple Log 1 clip. For other stabilization or cross dissolves, build the full timeline preview.': '原尺寸 SDR 画布，最高 1920 × 1080 或 1080 × 1920。此处防抖仅适用于符合条件的 Apple Log 1 片段。其他防抖或交叉溶解请构建完整时间线预览。',
 })
 
 # Include exact import wrappers without translating arbitrary diagnostic text.

@@ -40,6 +40,7 @@ ERROR_ZH_CN = {
     'Legacy clips cannot contain stabilization settings': '旧版片段不能包含画面稳定设置。',
     'Unknown stabilization property': '未知的画面稳定属性。',
     'Analysis timeout must be finite and positive.': '分析超时时间必须为有限正数。',
+    'Stabilization analysis does not match the source frame count.': '画面稳定分析结果与源素材帧数不符。',
     'Stabilization analysis cancelled.': '画面稳定分析已取消。',
     'Stabilization analysis timed out.': '画面稳定分析超时。',
     'Local stabilization process failed: {detail}': '本地画面稳定处理失败：{detail}',

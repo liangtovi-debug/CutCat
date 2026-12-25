@@ -66,7 +66,7 @@ from .ui_linked_av_roll import LinkedAVRollMixin
 from .ui_interval_preview import plain_label
 from .ui_clip_groups import (ClipGroupsMixin, clip_group, group_membership_token,
                              reconcile_group_ids, GROUP_TRIM_HELP)
-from .ui_color_input import InputColorPanelMixin
+from .ui_color_input import InputColorPanelMixin, log_stabilization_tip
 from .beauty import has_active_beauty
 from .clip_mask import has_active_mask, has_active_spatial_key
 from .effect_track import MAX_FX_TRACKS
@@ -5198,6 +5198,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def build_stabilization_controls(self):
         self._stabilization_draft = StabilizationSettings()
         self.stabilization_group = QGroupBox(tr('Picture stabilization'))
+        self.log_stabilization_job = None
         stab_tip = tr('Reduces camera shake using translation and rotation. Disabled by default. Apply settings, then build preview to check the result.')
         stab_proc_tip = tr('Local CPU analysis covers the entire source, even after trimming. Limits: 600 seconds and 18,000 frames at the project frame rate. Temporary disk space is needed for a source copy and analysis proxies.')
         stab_border_tip = tr('Crop uses one fixed zoom across the entire source, including all shots. If the required zoom exceeds the cap, rendering stops: reduce strength, raise the cap or choose Black. Black fills exposed edges with black.')
@@ -5205,8 +5206,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.stabilization_group.setToolTip(stab_tip + '\n' + stab_limits_tip)
         form = QFormLayout(self.stabilization_group)
         self.stabilization_enabled = QCheckBox(tr('Enable stabilization'))
-        self.stabilization_enabled.setToolTip(stab_tip + '\n' + stab_proc_tip)
         form.addRow(self.stabilization_enabled)
+        self.log_stabilization_note = QLabel(tr('Apple Log 1 · Apply checks the source. Use Build and play to analyze motion and render an SDR Rec.709 preview.'))
+        self.log_stabilization_note.setWordWrap(True)
+        self.log_stabilization_note.setMinimumWidth(0)
+        self.log_stabilization_note.setToolTip(log_stabilization_tip())
+        self.log_stabilization_note.hide()
+        form.addRow(self.log_stabilization_note)
         self.stabilization_strength = QDoubleSpinBox()
         self.stabilization_strength.setRange(0, 1)
         self.stabilization_strength.setDecimals(3); self.stabilization_strength.setSingleStep(.05)
@@ -5221,14 +5227,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.stabilization_note = QLabel(stab_tip, self._hidden_notes_holder)
         self.stabilization_note.setWordWrap(True); self.stabilization_note.hide()
         self.stabilization_advanced_toggle = QCheckBox(tr('Advanced · smoothing and borders'))
-        self.stabilization_advanced_toggle.setToolTip(stab_border_tip + '\n' + stab_proc_tip)
+        self._stabilization_tips = stab_tip, stab_proc_tip, stab_border_tip
         form.addRow(self.stabilization_advanced_toggle)
         self.stabilization_advanced = QWidget()
         advanced = QFormLayout(self.stabilization_advanced)
         advanced.setContentsMargins(0, 0, 0, 0)
         self.stabilization_smoothing = QSpinBox(); self.stabilization_smoothing.setRange(1, 120)
         self.stabilization_smoothing.setKeyboardTracking(False)
-        self.stabilization_smoothing.setToolTip(tr('Radius in source-grid frames at the project frame rate. The same source-wide motion path is used after trim, split or playback-speed edits.'))
         advanced.addRow(tr('Smoothing radius · frames'), self.stabilization_smoothing)
         self.stabilization_max_zoom = QDoubleSpinBox(); self.stabilization_max_zoom.setRange(1, 1.5)
         self.stabilization_max_zoom.setDecimals(3); self.stabilization_max_zoom.setSingleStep(.01)
@@ -5263,6 +5268,15 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         media = next((m for m in self.project.media if c and m.id == c.media_id), None)
         available = bool(c and self.project.is_video_track(c.track) and media and media.has_video)
         self.stabilization_group.setEnabled(available)
+        is_log = available and 'apple_log_bt2020' in (c.grade.input_encoding, media.input_encoding)
+        self.log_stabilization_note.setVisible(is_log)
+        basic, processing, borders = self._stabilization_tips
+        limits = log_stabilization_tip() if is_log else processing
+        self.stabilization_enabled.setToolTip(tr('{a}\n{b}', a=basic, b=limits))
+        self.stabilization_advanced_toggle.setToolTip(tr('{a}\n{b}', a=borders, b=limits))
+        self.stabilization_smoothing.setToolTip(
+            tr('Smoothing radius in source frames. Apple Log 1 requires normal speed.') if is_log else
+            tr('Radius in source-grid frames at the project frame rate. The same source-wide motion path is used after trim, split or playback-speed edits.'))
         self._stabilization_draft = copy.deepcopy(c.stabilization) if c else StabilizationSettings()
         settings = self._stabilization_draft
         self.stabilization_enabled.setChecked(settings.enabled)
@@ -5280,7 +5294,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.stabilization_advanced.setEnabled(settings.enabled)
         self.stabilization_max_zoom.setEnabled(settings.enabled and settings.border == 'crop')
         c = self.selected_parameter_clip()
-        self.apply_stabilization_button.setEnabled(bool(c and settings != c.stabilization))
+        self.apply_stabilization_button.setEnabled(bool(c and settings != c.stabilization
+                                                       and self.log_stabilization_job is None))
         self.reset_stabilization_button.setEnabled(bool(c and (
             c.stabilization != StabilizationSettings() or settings != StabilizationSettings())))
 
@@ -5292,9 +5307,71 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
     def apply_stabilization(self):
         c = self.selected_parameter_clip()
-        if not c or self._stabilization_draft == c.stabilization:
+        if not c or self._stabilization_draft == c.stabilization or self.log_stabilization_job:
             return
+        if self._stabilization_draft.enabled and self._stabilization_draft.strength > 0:
+            media = next(m for m in self.project.media if m.id == c.media_id)
+            if 'apple_log_bt2020' in (c.grade.input_encoding, media.input_encoding):
+                self._check_log_stabilization(c, media)
+                return
         self.edit(lambda: self.editor.update_clip(c.id, stabilization=self._stabilization_draft))
+
+    def _check_log_stabilization(self, clip, media):
+        from .color_picker_source import _source_identity
+        from .color_source import validate_input_assignment
+        from .log_stabilization import check_space, validate_log_stabilization, verify_log_source
+        from .ui_media_bins import local_import_path
+
+        if self.jobs or not self._can_review_project():
+            self.statusBar().showMessage(tr('Select a video clip and finish any current task first.'), 5000)
+            return
+        if self.project.is_track_edit_locked(clip.track):
+            self.explain_track_edit_lock()
+            return
+        # Probe only the proposed edit, before pushing anything to Undo. A
+        # saved project can outlive the file originally inspected at import.
+        snapshot = copy.deepcopy(self.project)
+        candidate = next(c for c in snapshot.clips if c.id == clip.id)
+        candidate.stabilization = copy.deepcopy(self._stabilization_draft)
+        source = next(m for m in snapshot.media if m.id == media.id)
+        context = self._tracking_context(), self.selection_generation, project_fingerprint(self.project)
+        try:
+            validate_input_assignment(source, candidate.grade.input_encoding)
+            validate_log_stabilization(snapshot, candidate, source)
+            path = local_import_path(source.path)
+            identity = _source_identity(path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, tr('Picture stabilization'), tr_error(exc))
+            return
+
+        def check(cancel, progress):
+            try:
+                check_space(path, snapshot, candidate)
+                verify_log_source(path, snapshot, candidate, source, cancel=cancel)
+            except (OSError, RuntimeError, ValueError) as exc:
+                return str(exc)
+            return None
+
+        def complete(error):
+            try:
+                current = (self._can_review_project() and self.selected_parameter_clip() is clip
+                           and self._stabilization_draft == candidate.stabilization
+                           and context == (self._tracking_context(), self.selection_generation,
+                                           project_fingerprint(self.project))
+                           and _source_identity(path) == identity)
+            except (OSError, RuntimeError, ValueError):
+                current = False
+            if not current:
+                self.statusBar().showMessage(tr('Stabilization was not applied. The source, selection or project changed.'), 7000)
+                return
+            if error is not None:
+                QMessageBox.warning(self, tr('Picture stabilization'), tr_error(error))
+                return
+            self.edit(lambda: self.editor.update_clip(clip.id, stabilization=candidate.stabilization))
+
+        self.start_job(tr('Checking Apple Log 1 for stabilization…'), check, complete, 'log_stabilization',
+                       before_start=lambda job: job.finished.connect(self.update_stabilization_controls))
+        self.update_stabilization_controls()
 
     def reset_stabilization(self):
         c = self.selected_parameter_clip()
@@ -5990,8 +6067,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.scope_feed.refresh()
         self.update_reference_controls()
         self.update_preview_play_button()
-        self.preview_button.setEnabled(bool(self.project.clips) and self.preview_job is None and self.export_job is None and self.audio_analysis_job is None)
-        self.export_button.setEnabled(bool(self.project.clips) and self.export_job is None and self.preview_job is None and self.audio_analysis_job is None)
+        can_render = (bool(self.project.clips) and self.preview_job is None and self.export_job is None
+                      and self.audio_analysis_job is None and self.log_stabilization_job is None)
+        self.preview_button.setEnabled(can_render)
+        self.export_button.setEnabled(can_render)
         self.cancel_button.setEnabled(self._cancelable_progress_job() is not None)
         self.asr_button.setEnabled((self.asr_source.currentIndex() == 1 or self.selected_clip() is not None)
             and not any(getattr(self,n,None) for n in ("asr_job","tts_job","assistant_job","semantic_job")))
@@ -7527,6 +7606,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def dropEvent(self, event): self.import_paths([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
 
     def change_preview_mode(self, index):
+        from .log_stabilization import active_log
+
         self.preview_mode = 'bypass' if index else 'graded'
         self.invalidate_preview_frame(new_source=True)
         self.preview_request += 1
@@ -7534,9 +7615,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.preview_job:
             self.preview_job.cancel.set(); self.preview_pending = True
         cached = self.preview_paths.get((self.revision, self.preview_mode))
-        # Revision alone cannot identify an external LUT. Rebuild on
-        # a worker instead of reading tables on the GUI thread.
-        if cached and self._has_external_look():
+        # Revision alone cannot identify a LUT or confirm the camera tags of
+        # a replaced file. Revalidate on a worker before showing another mode.
+        if cached and (self._has_external_look() or any(active_log(c) for c in self.project.clips)):
             cached = None
         if cached and Path(cached).exists():
             self.preview_pending = False
@@ -7624,6 +7705,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.build_preview(autoplay=True)
 
     def build_preview(self, *, autoplay=False):
+        if self.log_stabilization_job:
+            self.statusBar().showMessage(tr('Checking Apple Log 1 for stabilization…'), 5000)
+            return
         if self.audio_analysis_job is not None:
             self.statusBar().showMessage(tr('Wait for audio analysis to finish or cancel it before preview or export.'), 5000)
             return
@@ -7658,6 +7742,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.start_job(tr('Building timeline preview…'), operation, success, 'preview')
 
     def export_dialog(self):
+        if self.log_stabilization_job:
+            self.statusBar().showMessage(tr('Checking Apple Log 1 for stabilization…'), 5000)
+            return
         if self.audio_analysis_job is not None:
             self.statusBar().showMessage(tr('Wait for audio analysis to finish or cancel it before preview or export.'), 5000)
             return

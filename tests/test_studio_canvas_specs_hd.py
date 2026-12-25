@@ -244,7 +244,16 @@ def test_monitor_zoom_pan_and_on_canvas_sticker_caption_drag_with_export_filters
         # Verify FFmpeg drawtext filters generate valid expressions for both custom & style-offset captions
         cache_dir = tmp_path / 'cap_cache'
         cache_dir.mkdir()
-        rt_proj.caption_style = CaptionStyle(font_family='Microsoft YaHei' if sys.platform == 'win32' else 'DejaVu Sans')
+        # These captions contain Chinese characters, including on macOS.
+        if 'LUMEN_TEST_CJK_FONT_DIR' in os.environ:
+            from scripts.provision_test_font import FONT_FAMILY, verify_fixture
+            from lumen.caption_render import font_identity
+            verified = verify_fixture(os.environ['LUMEN_TEST_CJK_FONT_DIR'])
+            rt_proj.caption_style = CaptionStyle(font_family=FONT_FAMILY, font_directory=verified['font_directory'])
+            assert Path(font_identity(rt_proj.caption_style)[0]) == Path(verified['font_file'])
+        else:
+            family = {'win32': 'Microsoft YaHei', 'darwin': 'PingFang SC'}.get(sys.platform, 'Noto Sans CJK SC')
+            rt_proj.caption_style = CaptionStyle(font_family=family)
         flt = caption_filters(rt_proj, cache_dir)
         assert len(flt) == 1
         assert 'max(' in flt[0] and '-text_w/2' in flt[0] and '-text_h/2' in flt[0]

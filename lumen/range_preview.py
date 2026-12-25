@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 
+from .log_stabilization import active_log, validate_log_stabilization
 from .color_picker_source import _source_identity, _grade_lut_identity, _run
 from .final_frame_preview import project_signature, _self_contained_source
 from .media import ffmpeg_binary, ffprobe_binary
@@ -129,10 +130,15 @@ def validate_range(project, start_frame, end_frame, *, monitor_still=False):
     for clip in clips:
         if project.is_audio_track(clip.track) or clip.end <= start_frame or clip.start >= end_frame:
             continue
-        if clip.stabilization.enabled and clip.stabilization.strength > 0:
+        if active_log(clip):
+            try:
+                validate_log_stabilization(project, clip, media[clip.media_id])
+            except ValueError as exc:
+                raise RangePreviewError(str(exc)) from exc
+        elif clip.stabilization.enabled and clip.stabilization.strength > 0:
             raise RangePreviewError('Range preview does not support active stabilization. ' + FALLBACK)
-        if (clip.grade.input_encoding == 'apple_log_bt2020'
-                or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
+        elif (clip.grade.input_encoding == 'apple_log_bt2020'
+              or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
             raise RangePreviewError('Range preview supports original SDR input, not Apple Log. ' + FALLBACK)
         last = min(clip.duration, end_frame - clip.start) - 1
         source_end = (clip.timing.source_in + last * clip.timing.speed + 1) / project.fps

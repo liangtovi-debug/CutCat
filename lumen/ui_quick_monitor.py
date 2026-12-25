@@ -22,11 +22,19 @@ from .gpu_layers import MonitorGPU, eligible_layers
 from . import gpu_playback, live_stream
 from .ui_live_playback import LiveOutput, live_quality, decoder_preference, matte_preference
 from .i18n import tr, tr_error
+from .log_stabilization import active_log
 from .preview_color import preview_frame_image
 
 
 _LOCAL_PLAY_SECONDS = 4
 _CAPTURE_KINDS = ('first', 'ahead', 'local', 'local_ahead', 'local_cpu', 'proxy_first', 'music_next')
+
+
+def _native_log_still(project, frame):
+    # Even the small scrub would analyze the entire Log source and warp at
+    # native resolution. Queue just the final still once the seek settles.
+    span = backend._scrub_video_span(project, frame)
+    return span is not None and active_log(span.clip)
 
 
 class _Work(NamedTuple):
@@ -421,8 +429,10 @@ class QuickMonitor(QObject):
             if backend.needs_composite_still(self.window.project, frame):
                 # Show a bounded picture first for higher-resolution projects.
                 # Keep only the latest seek, then upgrade to the native frame.
-                if (max(self.window.project.width, self.window.project.height) > 640
-                        or eligible_layers(self.window.project, frame)):
+                if _native_log_still(self.window.project, frame):
+                    self.window.video.clear_proxy()
+                elif (max(self.window.project.width, self.window.project.height) > 640
+                      or eligible_layers(self.window.project, frame)):
                     self._queue('scrub', (frame, bypass), delay=.025)
                 self._schedule_crisp_still(frame, bypass=bypass, delay=.06)
                 return
@@ -504,12 +514,13 @@ class QuickMonitor(QObject):
         if backend.needs_composite_still(w.project, target):
             if not self.enabled() or self.active or not backend.scrub_frame_available(w.project, target):
                 return False
-            self.stop(keep_picture=True, keep_local=True)
+            native_log = _native_log_still(w.project, target)
+            self.stop(keep_picture=not native_log, keep_local=True)
             self.detached = None
             self.context = self._context()
             bypass = bool(force_bypass or w.preview_mode == 'bypass')
-            if beauty_override is None and (max(w.project.width, w.project.height) > 640
-                                            or eligible_layers(w.project, target)):
+            if not native_log and beauty_override is None and (
+                    max(w.project.width, w.project.height) > 640 or eligible_layers(w.project, target)):
                 self._queue('scrub', (target, bypass), delay=.025)
                 self._schedule_crisp_still(target, bypass=bypass, delay=.12)
             else:

@@ -9,6 +9,7 @@ The legacy renderer remains the independent reference. Its final 8-bit YUV420
 composition order/precision is reproduced here, not replaced by an RGB blend.
 Input normalization and full-canvas grading use the existing one-frame ingress;
 its float output crosses the SAME round/clamp RGB16 boundary as grade_segment.
+Stabilized Apple Log uses the native-grid final graph for a single frame.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import time
 
 import numpy as np
 
+from .log_stabilization import active_log, validate_log_stabilization
 from .color_picker_source import (
     _grade_lut_identity, _source_identity, _run, PickerSourceError,
     PickerSourceCancelled,
@@ -130,11 +132,16 @@ def _plan(project, frame, *, monitor=False):
                          key=lambda c: (v_order.get(c.track, c.track), c.start, c.id)))
     media = {m.id: m for m in project.media}
     for clip in clips:
-        if clip.stabilization.enabled and clip.stabilization.strength > 0:
+        if active_log(clip):
+            try:
+                validate_log_stabilization(project, clip, media[clip.media_id])
+            except ValueError as exc:
+                raise FinalFramePreviewError(str(exc)) from exc
+        elif clip.stabilization.enabled and clip.stabilization.strength > 0:
             raise FinalFramePreviewError('Final-frame preview does not support active '
                                          'stabilization. ' + FALLBACK)
-        if (clip.grade.input_encoding == 'apple_log_bt2020'
-                or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
+        elif (clip.grade.input_encoding == 'apple_log_bt2020'
+              or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
             raise FinalFramePreviewError('Final-frame preview currently supports original '
                                          'SDR input, not Apple Log. ' + FALLBACK)
     overlays = tuple(o for o in project.overlays if o.enabled and o.start <= frame < o.end)
@@ -320,7 +327,8 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
 
 def _needs_range_graph(project, frame, clips):
     from .clip_mask import has_active_mask, has_active_spatial_key
-    return (any(ec.enabled and ec.start <= frame < ec.end
+    return (any(active_log(c) for c in clips)
+            or any(ec.enabled and ec.start <= frame < ec.end
                 and (active_layer_lut(ec) or any(e.enabled and e.amount > 0 for e in ec.effects))
                 for ec in project.effect_clips)
             or any(has_active_mask(c) or has_active_spatial_key(c)
@@ -340,7 +348,7 @@ def _range_picture_graph(project, frame, clips, inputs, guard, source_frames, cl
     from .range_preview import _RangeEngine, _guard, _size
     active_fx = [ec for ec in project.effect_clips if ec.enabled and ec.start <= frame < ec.end]
     pictures = replace(project, clips=[replace(c, muted=True) for c in clips],
-                       av_links=[], clip_groups=[], timeline_markers=[], video_transitions=[],
+                       av_links=[], clip_groups=[], timeline_markers=[], video_transitions=[], audio_crossfades=[],
                        solo_track_id=None, solo_original_mutes={}, effect_clips=active_fx,
                        muted_tracks=[], track_clip_mutes={}, audio_strips={},
                        overlays=[], captions=[])

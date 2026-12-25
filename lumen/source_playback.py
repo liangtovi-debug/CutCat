@@ -347,12 +347,13 @@ def needs_composite_still(project, frame):
            and (active_layer_lut(ec) or any(e.enabled and e.amount > 0 for e in ec.effects))
            for ec in project.effect_clips):
         return True
+    from .log_stabilization import active_log
     count = 0
     for clip in project.clips:
         if not project.is_video_track(clip.track) or not clip.start <= frame < clip.end:
             continue
         count += 1
-        if (count > 1 or clip.motion_keyframes or not clip.composite.is_legacy()
+        if (count > 1 or active_log(clip) or clip.motion_keyframes or not clip.composite.is_legacy()
                 or any(m.id == clip.media_id and _limited_rgb(m) for m in project.media)
                 or has_active_mask(clip) or has_active_spatial_key(clip)
                 or any(e.enabled and e.amount > 0 for e in clip.effects)
@@ -371,7 +372,18 @@ def _composited_still(project, frame, span, size, cancel, bypass, beauty_overrid
     detached = deepcopy(project)
     detached.overlays = []
     detached.captions = []
-    if size != (project.width, project.height):
+    from .log_stabilization import active_log
+    # Log resampling belongs in linear light, at the analyzed native size.
+    # Resize only the composited SDR display copy, never Log input codes.
+    native = active_log(span.clip)
+    if native:
+        from .log_stabilization import validate_log_stabilization
+        from .range_preview import RangePreviewError
+        try:
+            validate_log_stabilization(project, span.clip, span.media)
+        except ValueError as exc:
+            raise RangePreviewError(str(exc)) from exc
+    if not native and size != (project.width, project.height):
         # Render at the requested scrub size instead of rendering UHD then
         # discarding almost every pixel. Shape coordinates are normalized,
         # while translation and blur sigma are measured in canvas pixels.
@@ -393,6 +405,10 @@ def _composited_still(project, frame, span, size, cancel, bypass, beauty_overrid
         elif beauty_override is not None and clip.id == (beauty_clip_id or span.clip.id):
             clip.beauty = deepcopy(beauty_override)
     snapshot = capture_final_frame_preview(detached, frame, cancel=cancel, timeout=30, _monitor=True)
+    if native and size != (snapshot.width, snapshot.height):
+        from PIL import Image
+        picture = Image.frombytes('RGB', (snapshot.width, snapshot.height), snapshot.rgb_bytes)
+        return size[0], size[1], picture.resize(size, Image.Resampling.LANCZOS).tobytes()
     return snapshot.width, snapshot.height, snapshot.rgb_bytes
 
 

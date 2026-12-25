@@ -68,6 +68,8 @@ def verify(snapshot, project, cancel):
     record = snapshot.identity
     guard = _guard(cancel, 10)
     try:
+        from . import render_work
+        render_work.check(snapshot._directory, contents=True)
         if cancel.is_set() or project_signature(project) != record.project_signature:
             return False
         clips = validate_range(project, record.start_frame, record.end_frame)
@@ -223,7 +225,7 @@ def _commands(project, layers, media, start, end, path, mix):
     return read, write, w, h
 
 
-def _pump(gpu, project, layers, media, start, end, mix, path, guard):
+def _pump(gpu, project, layers, media, start, end, mix, path, guard, private=None):
     read, write, w, h = _commands(project, layers, media, start, end, path, mix)
     children = []
     finished = threading.Event()
@@ -245,8 +247,12 @@ def _pump(gpu, project, layers, media, start, end, mix, path, guard):
         reader = subprocess.Popen(read, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL)
         children.append(reader)
+        options = {}
+        if private is not None:
+            write = private.command(write)
+            options['pass_fds'] = (private.fd,)
         writer = subprocess.Popen(write, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
+                                  stderr=subprocess.DEVNULL, **options)
         children.append(writer)
         watcher = threading.Thread(target=watch,daemon=True)
         watcher.start()
@@ -309,9 +315,15 @@ def capture(gpu, project, start, end, cancel):
         media = _checked_media(project,gpu,before,guard)
         verify_generated_sources(replace(project,clips=list(clips)),guard)
         mix = compile_range_audio_mix(project,media,start,end)
-        folder = tempfile.TemporaryDirectory(prefix='cutcat-gl-play-')
+        from . import render_work
+        folder = render_work.temporary('cutcat-gl-play-', {'proxy.mov', 'proxy.ffgraph'}.__contains__)
         path = Path(folder.name)/'proxy.mov'
-        size = _pump(gpu,project,layers,media,start,end,mix,path,guard)
+        if render_work.current() is None:
+            size = _pump(gpu,project,layers,media,start,end,mix,path,guard)
+        else:
+            with render_work.PrivateVideo(folder, path) as private:
+                size = _pump(gpu,project,layers,media,start,end,mix,path,guard,private)
+                private.finish()
         v,a = _metadata(path,guard,decode=True)
         samples = sample_boundary(end,project.fps)-sample_boundary(start,project.fps)
         if (path.stat().st_size > _LIMIT or not v or not a
@@ -325,6 +337,7 @@ def capture(gpu, project, start, end, cancel):
                 or _identities(project,start,end) != before or project_signature(project) != signature):
             return None
         guard.check()
+        render_work.check(folder, contents=True)
         record = RangePreviewIdentity(signature,start,end,before,_source_identity(path))
         work = RangePreviewWork(tuple(c.id for c in clips),len(layers)*(end-start),
                                 0,end-start,samples,path.stat().st_size)

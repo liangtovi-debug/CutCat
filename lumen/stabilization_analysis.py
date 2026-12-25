@@ -559,7 +559,12 @@ def analyze_motion(path, *, fps_num: int, fps_den: int, project_width: int,
     try:
         # Resolve once; reject special files when taking the actual snapshot.
         source = Path(path).expanduser().resolve(strict=True)
-        with tempfile.TemporaryDirectory(prefix='lumen-motion-') as directory:
+        # Keep the (potentially large) source copy on the cache volume too.
+        if cache_dir is not None:
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            if Path(cache_dir).is_symlink():
+                raise StabilizationAnalysisError('Motion cache folder changed.')
+        with tempfile.TemporaryDirectory(prefix='lumen-motion-', dir=cache_dir) as directory:
             cwd = Path(directory)
             owned = cwd / 'source.media'
             source_hash, source_state = _snapshot(source, owned, budget, min(MAX_SOURCE_BYTES, max_bytes))

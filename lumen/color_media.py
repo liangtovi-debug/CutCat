@@ -230,7 +230,7 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                   post_grade_transform=None,
                   preserve_decoded_frames=False, output_frame_offset=0, bounded_preview=False,
                   input_seek_seconds=None, input_duration_seconds=None, alpha_transform=None,
-                  expected_frames=None):
+                  expected_frames=None, output_fd=None):
     """Preserve compiler frame selection, grading one RGB48 frame at a time."""
     processes = []
     finished = threading.Event()
@@ -294,8 +294,9 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                 '-protocol_whitelist', 'file,pipe', '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3',
                 '-pix_fmt', 'gbrap16le' if alpha_transform else 'gbrp16le', '-threads', '1', '-color_range', 'pc',
                 '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb',
-                '-f', 'matroska', str(target)],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_log)
+                '-f', 'matroska', str(target) if output_fd is None else f'/dev/fd/{output_fd}'],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_log,
+                **({'pass_fds': (output_fd,)} if output_fd is not None else {}))
             processes.append(encoder)
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()

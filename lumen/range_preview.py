@@ -75,7 +75,8 @@ class RangePreviewSnapshot:
 
     def close(self):
         """Idempotent owned-cache cleanup. UI calls this only on a worker."""
-        self._directory.cleanup()
+        from .render_work import release_snapshot
+        release_snapshot(self)
 
 
 class _Guard:
@@ -275,7 +276,7 @@ class _RangeEngine(RenderEngine):
         self._range_audio_capability = capability
 
 
-def _encode(engine, project, start, end, output, guard):
+def _encode(engine, project, start, end, output, guard, *, session=None):
     guard.check()
     inputs, graph, duration = engine._compile(project, cancel=guard, frame_window=(start, end),
                                                filter_complex_threads=1)
@@ -291,7 +292,8 @@ def _encode(engine, project, start, end, output, guard):
                '-movflags', '+faststart', str(output)]
     command = render_command(prefix, inputs, graph, suffix, engine._cache_dir.name,
                              engine._cache_lock, force_file=True)
-    _run(command, 65536, guard, guard.deadline)
+    from . import render_work
+    render_work.encode(_run, command, guard, session)
     guard.check()
     import json
     result = json.loads(_run([ffprobe_binary(), '-v', 'error', '-count_frames',
@@ -324,19 +326,27 @@ def capture_range_preview(project, start_frame, end_frame, cancel=None, timeout=
             raise RangePreviewError('Project changed before range preparation.')
         clips = validate_range(detached, start_frame, end_frame)
         before = _dependencies(detached, start_frame, end_frame, guard)
-        directory = tempfile.TemporaryDirectory(prefix='cutcat-range-')
+        from . import render_work
+        directory = render_work.temporary('cutcat-range-', lambda rel: rel == 'range.mp4')
         decoder = next(entry[1] for entry in before if entry[0] == 'decoder')
         engine = _RangeEngine(guard, decoder)
         output_directory = directory.name
         def watch_budget():
             while not finished.wait(.1):
+                try:
+                    render_work.check(directory)
+                    engine._check_cache()
+                except OSError:
+                    guard.resource_error = 'Range preview cache unavailable.'
+                    return
                 if _size(engine._cache_dir.name) + _size(output_directory) > MAX_CACHE_BYTES:
                     guard.resource_error = 'Range preview exceeded its 1 GiB session-cache budget.'
                     return
         watcher = threading.Thread(target=watch_budget, daemon=True)
         watcher.start()
         output = Path(directory.name) / 'range.mp4'
-        _encode(engine, detached, start_frame, end_frame, output, guard)
+        options = {'session': directory} if engine.workspace is not None else {}
+        _encode(engine, detached, start_frame, end_frame, output, guard, **options)
         after = _dependencies(detached, start_frame, end_frame, guard)
         guard.check()
         if before != after or project_signature(project) != signature:
@@ -351,6 +361,8 @@ def capture_range_preview(project, start_frame, end_frame, cancel=None, timeout=
             frames if any(o.enabled and o.start < end_frame and o.end > start_frame for o in detached.overlays) else 0,
             frames, sample_boundary(end_frame, detached.fps, 48000) - sample_boundary(start_frame, detached.fps, 48000),
             bytes_used)
+        render_work.check(directory, contents=True)
+        engine._check_cache(contents=True)
         snapshot = RangePreviewSnapshot(output, RangePreviewIdentity(signature, start_frame, end_frame,
             after, _source_identity(output)), work, directory)
         directory = None  # ownership moves to snapshot only on successful publication
@@ -383,6 +395,8 @@ def verify_range_preview(snapshot, project, cancel=None, timeout=30):
         detached = deepcopy(project)
         if project_signature(detached) != snapshot.identity.project_signature:
             return False
+        from . import render_work
+        render_work.check(snapshot._directory, contents=True)
         current = _dependencies(detached, snapshot.identity.start_frame, snapshot.identity.end_frame, guard)
         return (current == snapshot.identity.dependencies
                 and _source_identity(snapshot.path) == snapshot.identity.output_identity

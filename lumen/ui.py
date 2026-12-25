@@ -41,6 +41,8 @@ from .clip_transform import ClipTransform
 from .clip_composite import ClipComposite
 from .media import probe
 from .render import ExportCancellation, RenderEngine
+from .ui_work_cache import (WorkCacheError, cache_matches, preview_target, release_previews,
+                            selected_workspace, workspace_error)
 from .ui_color_export import choose_export_settings
 from .ui_grade_transfer import GradeTransferPanelMixin
 from .ui_white_balance import WhiteBalancePanelMixin
@@ -2296,6 +2298,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.source_viewer_dialog = None
         self.pending_speech = None
         self.cache = Path(tempfile.mkdtemp(prefix='lumen-preview-'))
+        self._automatic_cache_identity = self.cache.lstat()
+        self._workspace_previews = {}
         self.closing = False
         self._job_close_timer = QTimer(self)
         self._job_close_timer.setSingleShot(True)
@@ -5098,6 +5102,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.component_setup_action.triggered.connect(lambda: open_component_setup(self))
         menus["Settings"].addAction(self.component_setup_action)
         menus['Settings'].addAction(self.proxy_media_action)
+        if sys.platform == 'darwin':
+            from .ui_work_cache import TITLE as CACHE_TITLE, open_work_cache
+            self.work_cache_action = menus['Settings'].addAction(
+                tr(CACHE_TITLE), lambda: open_work_cache(self))
         from .ui_brand_kit import open_brand_kit_dialog
         self.brand_kit_action = menus['Settings'].addAction(tr('Offline Brand Kit & Templates…'), lambda: open_brand_kit_dialog(self))
         from .ui_model_hub import open_model_hub
@@ -7512,6 +7520,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
     def job_finished(self, job, kind):
         self.jobs.discard(job)
+        lease = getattr(job, '_workspace_preview', None)
+        if lease is not None and not lease.retained:
+            # The worker has stopped and no player or cache entry owns this
+            # failed, cancelled or superseded result. Never touch live previews.
+            self._workspace_previews.pop(lease.path, None)
+            lease.cleanup()
         current = getattr(job, '_is_current', lambda: True)()
         if getattr(self, kind + '_job', None) is job: setattr(self, kind + '_job', None)
         if self._progress_job is job:
@@ -7623,6 +7637,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.preview_job:
             self.preview_job.cancel.set(); self.preview_pending = True
         cached = self.preview_paths.get((self.revision, self.preview_mode))
+        if cached:
+            try:
+                if not cache_matches(self, cached):
+                    cached = None
+            except WorkCacheError as exc:
+                self.preview_pending = False
+                self.preview_revision = -1
+                self.video.clear_current()
+                self.scopes.clear()
+                self.preview_label.setText(workspace_error(exc))
+                self.statusBar().showMessage(workspace_error(exc), 10000)
+                self.update_playback_controls()
+                return
         # Revision alone cannot identify a LUT or confirm the camera tags of
         # a replaced file. Revalidate on a worker before showing another mode.
         if cached and (self._has_external_look() or any(active_log(c) for c in self.project.clips)):
@@ -7731,15 +7758,36 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 clip.grade.enabled = False
                 clip.restoration.enabled = False
                 clip.beauty.enabled = False
-        target = self.cache / f'{uuid.uuid4().hex}.mp4'
+        try:
+            workspace = selected_workspace(self)
+            target, lease = preview_target(self, workspace, f'{uuid.uuid4().hex}.mp4')
+        except WorkCacheError as exc:
+            self.preview_label.setText(workspace_error(exc))
+            self.statusBar().showMessage(workspace_error(exc), 10000)
+            return
         def operation(cancel, progress):
-            engine = RenderEngine()
-            try: return engine.render(snapshot, target, progress=progress, cancel=cancel, preview=True)
+            engine = RenderEngine(workspace=workspace) if workspace is not None else RenderEngine()
+            try:
+                opts = {'preview_session': lease.session} if lease is not None else {}
+                path = engine.render(snapshot, target, progress=progress, cancel=cancel, preview=True, **opts)
+                if lease is not None:
+                    lease.record(path, engine._preview_files.get(target))
+                return path
             finally: engine.close()
         def success(path):
             if revision != self.revision:
                 self.preview_label.setText(tr('Edits changed while rendering. Build preview again for the latest version.')); return
             if request != self.preview_request or mode != self.preview_mode: return
+            try:
+                if not cache_matches(self, path):
+                    self.preview_label.setText(tr('Cache location changed. Build the preview again.'))
+                    return
+            except WorkCacheError as exc:
+                self.preview_label.setText(workspace_error(exc))
+                self.statusBar().showMessage(workspace_error(exc), 10000)
+                return
+            if lease is not None:
+                lease.retained = True
             self.preview_paths[(revision, mode)] = path
             if (self.activate_preview(path, revision, mode) and autoplay
                     and tab_epoch == self._preview_tab_epoch and self._preview_tab_is_current()
@@ -7747,7 +7795,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self._preview_autoplay = self._autoplay_context()
                 self._maybe_autoplay_preview()
         self.preview_label.setText(tr('Rendering BEFORE · bypass restoration and grades… Timeline stays editable.') if mode == 'bypass' else tr('Rendering AFTER · all corrections… Timeline stays editable.'))
-        self.start_job(tr('Building timeline preview…'), operation, success, 'preview')
+        options = {}
+        if lease is not None:
+            options['before_start'] = lambda job: setattr(job, '_workspace_preview', lease)
+        self.start_job(tr('Building timeline preview…'), operation, success, 'preview', **options)
 
     def export_dialog(self):
         if self.log_stabilization_job:
@@ -7789,9 +7840,14 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if not path.lower().endswith(suffix): path += suffix
         if Path(path).exists():
             QMessageBox.warning(self, tr('Choose a new filename'), tr('This editor does not overwrite exports or source files. Choose a new filename.')); return
+        try:
+            workspace = selected_workspace(self)
+        except WorkCacheError as exc:
+            self.statusBar().showMessage(workspace_error(exc), 10000)
+            return
         snapshot = copy.deepcopy(project)
         def operation(cancel, progress):
-            engine = RenderEngine()
+            engine = RenderEngine(workspace=workspace) if workspace is not None else RenderEngine()
             try: return engine.render(snapshot, path, progress=progress, cancel=cancel,
                                       export_profile=profile, output_size=settings.output_size,
                                       output_rate=settings.output_rate, optical_flow=settings.optical_flow,
@@ -8402,7 +8458,15 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.sound_audition.stop()
         self.shortcuts.detach()
         self.invalidate_preview_frame(new_source=True, clear_reference=True)
-        self.player.stop(); self.player.setSource(QUrl()); shutil.rmtree(self.cache, ignore_errors=True)
+        self.player.stop(); self.player.setSource(QUrl())
+        release_previews(self)
+        # The automatic folder also owns voice auditions. Never switch it to
+        # a selected root, or recurse into a replacement after a move.
+        try:
+            if os.path.samestat(self.cache.lstat(), self._automatic_cache_identity):
+                shutil.rmtree(self.cache, ignore_errors=True)
+        except OSError:
+            pass
         tabs = getattr(self, '_project_tabs', None)
         if tabs is not None:
             tabs.page_closed(self)

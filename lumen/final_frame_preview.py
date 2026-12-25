@@ -411,7 +411,9 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
         if scalar_blur:
             ensure_composite_rgb8_blur_support(max(.001, deadline-time.monotonic()), guard,
                                                FinalFramePreviewError, FinalFramePreviewCancelled)
-        with tempfile.TemporaryDirectory(prefix='cutcat-final-frame-') as name, ExitStack() as cleanup:
+        from . import render_work
+        scratch = render_work.temporary('cutcat-final-frame-', render_work.still_entry)
+        with scratch as name, ExitStack() as cleanup:
             directory = Path(name)
             inputs, source_frames = [], []
             if _needs_range_graph(project, timeline_frame, clips):
@@ -476,6 +478,7 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
                         '-f', 'rawvideo', 'pipe:1'], project.width * project.height * 3, guard, deadline)
             if len(rgb) != project.width * project.height * 3:
                 raise FinalFramePreviewError('Final display conversion returned an incomplete frame.')
+            render_work.check(scratch, contents=True)
             after, _ = _dependencies(project, timeline_frame, guard, deadline, monitor=_monitor)
             if after != dependencies:
                 raise FinalFramePreviewError('A final-frame dependency changed during capture. Refresh again.')

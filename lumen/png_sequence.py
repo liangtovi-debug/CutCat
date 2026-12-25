@@ -325,8 +325,14 @@ def _prepare(engine, project, view, joins, first, stop, media, cancel, check, pr
     graph.adjustments(engine)
     if assets:
         segment = Path(engine._cache_dir.name) / 'stickers.mkv'
-        render_overlay_segment(view, assets, segment, engine.timeout, cancel,
-                               lambda n: progress(.45 + n * .1), frame_window=(first, stop), rgb16=True)
+        options = dict(frame_window=(first, stop), rgb16=True)
+        notify_overlay = lambda n: progress(.45 + n * .1)
+        if engine.workspace is None:
+            render_overlay_segment(view, assets, segment, engine.timeout, cancel, notify_overlay, **options)
+        else:
+            with engine._segment(segment, None, 'stickers') as (path, fd):
+                render_overlay_segment(view, assets, path, engine.timeout, cancel, notify_overlay,
+                                       output_fd=fd, **options)
         graph.stickers(segment)
     check()
     progress(.55)
@@ -424,6 +430,7 @@ def export_sequence(project, output_dir, prefix, frame_window, bit_depth, cancel
                 _budget(engine._cache_dir.name, dest, view, joins, media, first, stop, bit_depth)
                 command = _prepare(engine, project, view, joins, first, stop, media, cancel, check, notify)
                 _stream(command, project.width, project.height, bit_depth, count, engine.timeout, check, emit)
+                engine._check_cache(contents=True)
                 _ensure_unchanged(media, luts, snapshot)
                 engine._verify_overlay_sources(view, cancel)
                 check()

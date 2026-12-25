@@ -1,6 +1,7 @@
 """One FFmpeg timeline compiler for playback, still previews, and delivery."""
 from __future__ import annotations
 from .audio_components import clip_emits_source_audio
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from fractions import Fraction
@@ -19,7 +20,8 @@ import tempfile
 import threading
 import time
 import numpy as np
-from . import log_stabilization as log_stab
+from . import log_stabilization as log_stab, render_work
+from .work_cache import WorkCacheError
 from .media import ffmpeg_available, ffmpeg_binary, ffprobe_binary, probe
 from .render_command import render_command
 
@@ -238,12 +240,81 @@ def _lut_fingerprint(path):
 
 
 class RenderEngine:
-    def __init__(self, timeout=3600):
+    def __init__(self, timeout=3600, *, workspace=None):
         self.timeout = timeout
-        self._cache_dir = tempfile.TemporaryDirectory(prefix='lumen-preview-')
+        self.workspace = render_work.current() if workspace is None else workspace
+        self._cache_dir = render_work.temporary('lumen-preview-', render_work.engine_entry,
+                                                root=self.workspace)
+        self._preview_files = {}
+        self._closed = False
+        self._segments = {}
         self._cache_lock = threading.RLock()
 
+    def _check_cache(self, *, contents=False):
+        if self.workspace is not None:
+            render_work.check(self._cache_dir, contents=contents)
+
+    def _cached_segment(self, target):
+        if self.workspace is None:
+            return target.exists()
+        self._cache_dir.check()
+        if not os.path.lexists(target) and target not in self._segments:
+            return False
+        try:
+            if render_work.identity(target.lstat()) != self._segments[target]:
+                raise WorkCacheError('changed')
+        except (KeyError, OSError) as error:
+            self._cache_dir.abandon()
+            raise WorkCacheError('changed') from error
+        return True
+
+    @contextmanager
+    def _segment(self, target, temporary, role):
+        # In the private session a segment becomes reusable only after a
+        # successful writer exit. Avoid a replace() race on removable media.
+        if self.workspace is not None:
+            with render_work.PrivateVideo(self._cache_dir, target) as private:
+                yield target, private.fd
+                stamp = private.finish()
+            self._segments[target] = stamp
+        else:
+            try:
+                yield temporary, None
+                temporary.replace(target)
+            finally:
+                _remove_render_temporary(temporary, role)
+
+    def _check_preview(self, path):
+        try:
+            if render_work.identity(path.lstat()) != self._preview_files[path]:
+                raise WorkCacheError('changed')
+        except (KeyError, OSError) as error:
+            self._cache_dir.abandon()
+            raise WorkCacheError('changed') from error
+
     def close(self):
+        if self.workspace is not None:
+            if self._closed:
+                return
+            self._closed = True
+            if self._cache_dir.closed:
+                return
+            try:
+                self._cache_dir.check(contents=True)
+                for path in Path(self._cache_dir.name).iterdir():
+                    if path.name.startswith('._'):
+                        continue
+                    if path.suffix == '.mp4':
+                        self._check_preview(path)
+                    elif path.suffix in ('.mkv', '.cube'):
+                        self._cached_segment(path)
+                for path in self._preview_files:
+                    if path.parent == Path(self._cache_dir.name):
+                        self._check_preview(path)
+            except OSError:
+                self._cache_dir.abandon()
+                raise
+            self._preview_files.clear()
         for attempt in range(25):
             try:
                 self._cache_dir.cleanup()
@@ -342,7 +413,7 @@ class RenderEngine:
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mkv')
         with self._cache_lock:
-            if not target.exists():
+            if not self._cached_segment(target):
                 # Keep an interrupted encoder output outside the playable
                 # ``*.mkv`` namespace. Windows may hold the path briefly after
                 # FFmpeg exits, so the cleanup retry remains best effort.
@@ -476,7 +547,9 @@ class RenderEngine:
                 if cutouts:
                     from .foreground_matting import portrait_alpha_transform
                     bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)
-                try:
+                with self._segment(target, temporary, 'graded segment') as (temporary, descriptor):
+                    if descriptor is not None:
+                        bridge_options['output_fd'] = descriptor
                     grade_segment(source, temporary, grade, project.width, project.height,
                                   filters, rate, self.timeout, cancel, RenderError, RenderCancelled,
                                   sample_indices=sample_indices, **bridge_options)
@@ -484,9 +557,6 @@ class RenderEngine:
                         from .video_transition_sources import decoded_frame_count
                         if decoded_frame_count(temporary, project.fps, timeout=self.timeout, cancel=cancel) != clip.duration:
                             raise RenderError('Video transition output has an unexpected frame count.')
-                    temporary.replace(target)
-                finally:
-                    _remove_render_temporary(temporary, 'graded segment')
         return target
 
     def _verify_overlay_sources(self, project, cancel=None):
@@ -529,26 +599,25 @@ class RenderEngine:
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / ('stickers-' + digest + '.mkv')
         with self._cache_lock:
-            if not target.exists():
-                fd, name = tempfile.mkstemp(prefix='stickers-', suffix='.partial.mkv', dir=self._cache_dir.name)
-                os.close(fd)
-                temporary = Path(name)
+            if not self._cached_segment(target):
+                temporary = None
+                if self.workspace is None:
+                    fd, name = tempfile.mkstemp(prefix='stickers-', suffix='.partial.mkv', dir=self._cache_dir.name)
+                    os.close(fd)
+                    temporary = Path(name)
                 try:
                     options = {'frame_window': frame_window} if frame_window is not None else {}
                     if high_bit:
                         options['high_bit'] = True
-                    render_overlay_segment(project, assets, temporary, self.timeout, cancel, progress, **options)
-                    # Detect edits between verification and image decoding before
-                    # publishing a reusable cache entry. The FFmpeg input after
-                    # this point is the immutable owned intermediate.
-                    self._verify_overlay_sources(project, cancel)
-                    temporary.replace(target)
+                    with self._segment(target, temporary, 'stickers') as (path, descriptor):
+                        if descriptor is not None:
+                            options['output_fd'] = descriptor
+                        render_overlay_segment(project, assets, path, self.timeout, cancel, progress, **options)
+                        self._verify_overlay_sources(project, cancel)
                 except OverlayRenderCancelled as exc:
                     raise RenderCancelled(str(exc)) from exc
                 except OverlayRenderError as exc:
                     raise RenderError(str(exc)) from exc
-                finally:
-                    temporary.unlink(missing_ok=True)
         return target
 
     _verify_generated_sources = staticmethod(verify_generated_sources)
@@ -594,7 +663,7 @@ class RenderEngine:
         digest = hashlib.sha256(payload).hexdigest()[:20]
         target = Path(self._cache_dir.name) / f'compound-{digest}.mkv'
         with self._cache_lock:
-            if target.is_file() and target.stat().st_size > 0:
+            if self._cached_segment(target) and target.is_file() and target.stat().st_size > 0:
                 return target
         inputs, graph, duration = self._compile(sub, cancel=cancel, export_profile='h264_8bit',
                                                 _compound_depth=_depth + 1)
@@ -613,17 +682,18 @@ class RenderEngine:
             str(tmp_out),
         ]
         try:
-            proc = subprocess.run_cancellable(cmd, check_cancel=check_cancel, capture_output=True,
-                                              timeout=max(60, self.timeout))
-            if proc.returncode != 0:
-                msg = proc.stderr.decode(errors='replace').strip()
-                raise RenderError(f'Compound clip render failed: {msg[:300]}')
-            with self._cache_lock:
-                tmp_out.replace(target)
+            with self._cache_lock, self._segment(target, tmp_out, 'compound') as (_, descriptor):
+                options = {}
+                if descriptor is not None:
+                    cmd[-1:] = ['-f', 'matroska', f'/dev/fd/{descriptor}']
+                    options['pass_fds'] = (descriptor,)
+                proc = subprocess.run_cancellable(cmd, check_cancel=check_cancel, capture_output=True,
+                                                  timeout=max(60, self.timeout), **options)
+                if proc.returncode != 0:
+                    msg = proc.stderr.decode(errors='replace').strip()
+                    raise RenderError(f'Compound clip render failed: {msg[:300]}')
         except subprocess.TimeoutExpired as exc:
             raise RenderError('Compound clip render timed out.') from exc
-        finally:
-            _remove_render_temporary(tmp_out, 'compound')
         return target
 
     def _bake_adjustment_grade_cube(self, grade, *, size: int = 33) -> Path:
@@ -636,7 +706,7 @@ class RenderEngine:
         digest = hashlib.sha256(payload).hexdigest()[:20]
         target = Path(self._cache_dir.name) / f'adj-grade-{digest}.cube'
         with self._cache_lock:
-            if target.is_file():
+            if self._cached_segment(target) and target.is_file():
                 return target
             axis = np.linspace(0.0, 1.0, size, dtype=np.float32)
             # Standard .cube layout: R varies fastest, then G, then B.
@@ -651,7 +721,19 @@ class RenderEngine:
             flat = np.clip(graded, 0.0, 1.0).reshape(-1, 3)
             lines = [f'TITLE "CutCat Adjustment Layer {digest}"', f'LUT_3D_SIZE {size}']
             lines.extend(f'{r:.6f} {g:.6f} {b:.6f}' for r, g, b in flat.tolist())
-            target.write_text('\n'.join(lines) + '\n', encoding='ascii')
+            if self.workspace is None:
+                target.write_text('\n'.join(lines) + '\n', encoding='ascii')
+            else:
+                try:
+                    self._cache_dir.check(render_work.RESERVE)
+                    with target.open('x', encoding='ascii') as output:
+                        output.write('\n'.join(lines) + '\n')
+                        output.flush()
+                        self._segments[target] = render_work.identity(os.fstat(output.fileno()))
+                    self._cached_segment(target)
+                except OSError:
+                    self._cache_dir.abandon()
+                    raise
         return target
 
     def _compile(self, project, cancel=None, progress=None, export_profile='h264_8bit', *,
@@ -660,6 +742,7 @@ class RenderEngine:
                  serial_segments=None):
         check_cancel = _cancel_check(cancel)
         check_cancel()
+        self._check_cache(contents=not _compound_depth)
         if type(filter_complex_threads) is not int or filter_complex_threads not in (1, 2, 4):
             raise ValueError('Composite filter threads must be 1, 2, or 4')
         project.validate()
@@ -711,7 +794,7 @@ class RenderEngine:
         if frame_window is not None:
             sound_only = {c.id for c in audio_mix.clips if c.end <= range_start or c.start >= range_end}
             participating = replace(participating, clips=[c for c in participating.clips if c.id not in sound_only])
-        log_stab.preflight(project, frame_window)
+        log_stab.preflight(project, frame_window, cache_dir=self._cache_dir.name if self.workspace else None)
         assets = self._verify_overlay_sources(participating, cancel)
         if project.width % 2 or project.height % 2:
             raise RenderError('SDR export requires even width and height.' if profile.high_bit else 'H.264 4:2:0 export requires even width and height.')
@@ -1212,7 +1295,11 @@ class RenderEngine:
 
     def render(self, project, output_path, progress=None, cancel=None, preview=False,
                export_profile='h264_8bit', *, output_size=None, output_rate=None,
-               optical_flow=False, video_bitrate_kbps=None, frame_window=None) -> Path:
+               optical_flow=False, video_bitrate_kbps=None, frame_window=None, preview_session=None) -> Path:
+        if preview_session is not None:
+            if not preview or self.workspace is None or preview_session.root != self.workspace:
+                raise WorkCacheError('unsafe')
+            preview_session.check(render_work.RESERVE, contents=True)
         from .color_output import (PRORES_RANGE_ERROR, PRORES_10BIT, UHD8_LANDSCAPE, delivery_fit_filters,
                                    MAIN10_PROFILES, MAIN10_UNAVAILABLE, MAIN10_CPU_UNAVAILABLE,
                                    HEVC_MAIN10_SW, detect_main10_encoder, validate_main10_rate,
@@ -1255,6 +1342,8 @@ class RenderEngine:
             raise RenderError('ProRes 10-bit SDR export filename must end in .mov.' if profile.high_bit
                               else 'Export filename must end in .mp4 or .mov.')
         if output.exists() or output.is_symlink():
+            if preview_session is not None and output not in self._preview_files:
+                preview_session.abandon()
             raise RenderError('Output already exists. Choose a new filename; overwriting is disabled.')
         if any(not getattr(m, 'compound_id', '') and output.resolve() == Path(m.path).expanduser().resolve() for m in project.media):
             raise RenderError('An input media file cannot be replaced.')
@@ -1267,6 +1356,7 @@ class RenderEngine:
             raise RenderError('Output folder does not exist.')
         if cancel is not None and cancel.is_set():
             raise RenderCancelled('Render cancelled.')
+        self._check_cache(contents=True)
         if not preview and sys.platform == 'darwin':
             _preflight_mac_export(output.parent)
             _cancel_check(cancel)()
@@ -1352,8 +1442,20 @@ class RenderEngine:
         file_graph = ((timing.optical_flow and len(graph) > 12_000)
                       or bool(getattr(project, 'captions', []))
                       or any(c.motion_keyframes or c.audio_gain_keyframes for c in project.clips))
-        fd, temporary = tempfile.mkstemp(prefix='.lumen-render-', suffix=output.suffix, dir=output.parent)
-        os.close(fd)
+        self._check_cache(contents=True)
+        stage = None
+        if preview_session is not None:
+            if output.parent != Path(preview_session.name):
+                raise WorkCacheError('unsafe')
+            import re
+            if not re.fullmatch(r'[0-9a-f]{32}(?:[0-9a-f]{32})?\.mp4', output.name):
+                raise WorkCacheError('unsafe')
+            stage = render_work.PrivateVideo(preview_session, output)
+            stage.__enter__()
+            temporary = str(output)
+        else:
+            fd, temporary = tempfile.mkstemp(prefix='.lumen-render-', suffix=output.suffix, dir=output.parent)
+            os.close(fd)
         try:
             with tempfile.NamedTemporaryFile(mode='w+b', delete=False) as pf:
                 progress_path = pf.name
@@ -1398,20 +1500,28 @@ class RenderEngine:
                             # Keep x264's reproducible path: its accelerated defaults
                             # can encode identical composite pixels differently.
                             video_codec.extend(['-x264-params', 'cpu-independent=1'])
-                    prefix = [ffmpeg_binary(), '-hide_banner', '-nostdin', '-y', '-filter_complex_threads', str(filter_complex_threads)]
+                    prefix = [ffmpeg_binary(), '-hide_banner', '-nostdin', '-y',
+                              '-filter_complex_threads', str(filter_complex_threads)]
                     audio_map = '[arange]' if delivery_window is not None else '[aout]'
                     suffix = ['-map', video_map, '-map', audio_map,
                                '-r', f'{rate.numerator}/{rate.denominator}', '-fps_mode', 'cfr', *video_codec, '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
                                '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', *stop,
-                               '-movflags', '+faststart+write_colr' if main10 else '+faststart',
-                               '-progress', progress_path, '-nostats', temporary]
+                               '-progress', progress_path, '-nostats',
+                               '-movflags', '+faststart+write_colr' if main10 else '+faststart', temporary]
                     command = render_command(prefix, inputs, graph, suffix, self._cache_dir.name,
                                              self._cache_lock, force_file=file_graph,
                                              serial_segments=serial_segments)
                     _cancel_check(cancel)()
-                    process = job.watch(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log))
+                    options = {}
+                    if stage is not None:
+                        command = stage.command(command)
+                        options['pass_fds'] = (stage.fd,)
+                    process = job.watch(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log, **options))
                     began = time.monotonic()
                     while process.poll() is None:
+                        self._check_cache()
+                        if stage is not None:
+                            preview_session.check(render_work.RESERVE)
                         if cancel is not None and cancel.is_set():
                             raise RenderCancelled('Render cancelled.')
                         if time.monotonic() - began > self.timeout:
@@ -1453,13 +1563,18 @@ class RenderEngine:
                         verify_publication()
                     except ValueError as exc:
                         raise RenderError(str(exc)) from exc
-                if isinstance(cancel, ExportCancellation):
+                self._check_cache(contents=True)
+                if stage is not None:
+                    stamp = stage.finish()
+                if stage is None and isinstance(cancel, ExportCancellation):
                     cancel.begin_publication()
                 else:
                     _cancel_check(cancel)()
-                # Atomic creation without a race that could overwrite a new user file.
+                # Public output always requires atomic no-clobber semantics.
                 try:
-                    if os.name == 'nt':
+                    if stage is not None:
+                        self._preview_files[output] = stamp
+                    elif os.name == 'nt':
                         # Same-directory rename on Windows never replaces a
                         # destination and does not require hard-link support.
                         os.rename(temporary, output)
@@ -1474,7 +1589,10 @@ class RenderEngine:
                 # The encoder job has reaped FFmpeg and its launcher before unlink.
                 _remove_render_temporary(progress_path, 'progress')
         finally:
-            _remove_render_temporary(temporary, 'staged')
+            if stage is not None:
+                stage.__exit__(*sys.exc_info())
+            else:
+                _remove_render_temporary(temporary, 'staged')
 
     def _delivery_probe(self, args, check_cancel):
         options = dict(capture_output=True, check=True, timeout=min(self.timeout, 10))
@@ -1600,7 +1718,8 @@ class RenderEngine:
         project.validate()
         if cancel is not None and cancel.is_set():
             raise RenderCancelled('Render cancelled.')
-        log_stab.preflight(project)
+        self._check_cache(contents=True)
+        log_stab.preflight(project, cache_dir=self._cache_dir.name if self.workspace else None)
         check_log = log_stab.publication_guard(project)
         # Stat metadata is insufficient for imported assets: always re-hash the
         # manifest and its PNG dependencies before returning even a cache hit.
@@ -1674,11 +1793,17 @@ class RenderEngine:
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True, default=str).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mp4')
         with self._cache_lock:
+            if self.workspace is not None and (target in self._preview_files or os.path.lexists(target)):
+                self._check_preview(target)
             if not target.exists():
-                self.render(project, target, progress=progress, cancel=cancel, preview=True)
+                options = {'preview_session': self._cache_dir} if self.workspace is not None else {}
+                self.render(project, target, progress=progress, cancel=cancel, preview=True, **options)
                 try:
                     check_log()
                 except RenderError:
+                    if self.workspace is not None:
+                        self._check_preview(target)
+                        self._preview_files.pop(target)
                     _remove_render_temporary(target, 'stale preview')
                     raise
             else:

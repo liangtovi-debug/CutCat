@@ -6,6 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from fractions import Fraction
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -806,9 +807,11 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
     else:
         filters.append(f'{"".join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:normalize=0[a]')
 
+    from . import render_work
+    workspace = render_work.current()
     cache_key = (signature, start, end, sources, bindings)
     with _PROXY_CACHE_LOCK:
-        cached = _MUSIC_PROXY_CACHE.get(cache_key)
+        cached = _MUSIC_PROXY_CACHE.get(cache_key) if workspace is None else None
     if cached is not None:
         cached_path, stored_identity = cached
         identity = RangePreviewIdentity(signature, start, end, dependencies, stored_identity)
@@ -826,13 +829,16 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
         raise RangePreviewError('A quick preview source changed.')
 
     global _PROXY_CACHE_DIR
-    with _PROXY_CACHE_LOCK:
-        if _PROXY_CACHE_DIR is None:
-            _PROXY_CACHE_DIR = TemporaryDirectory(prefix='cutcat-quick-cache-')
-        cache_root = Path(_PROXY_CACHE_DIR.name)
-
     import uuid
-    output = cache_root / f'quick_{uuid.uuid4().hex[:10]}.mp4'
+    name = f'quick_{uuid.uuid4().hex[:10]}.mp4'
+    # A selected drive can disappear. Don't put that session's files
+    # into the process-wide LRU or transfer ownership to a different job.
+    private = None
+    if workspace is None:
+        with _PROXY_CACHE_LOCK:
+            if _PROXY_CACHE_DIR is None:
+                _PROXY_CACHE_DIR = TemporaryDirectory(prefix='cutcat-quick-cache-')
+            cache_root = Path(_PROXY_CACHE_DIR.name)
     from .color_output import detect_hardware_h264_encoder
     hw_enc = detect_hardware_h264_encoder(ffmpeg_binary())
     v_enc = (
@@ -840,13 +846,18 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
         if hw_enc else
         ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads:v', '4']
     )
+    if workspace is not None:
+        private = render_work.temporary('cutcat-quick-cache-', lambda rel: rel == name)
+        cache_root = Path(private.name)
+    output = cache_root / name
     full_cmd = command + ['-filter_complex', ';'.join(filters), '-map', '[v]', '-map', '[a]',
                           '-fps_mode', 'passthrough', '-enc_time_base:v', time_base,
                           *v_enc, *_MUSIC_COLOR_OPTIONS,
                           '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-movflags', '+faststart', str(output)]
+    output_identity = None
     try:
         try:
-            _run(full_cmd, 65536, guard, guard.deadline)
+            render_work.encode(_run, full_cmd, guard, private)
             output_identity = _source_identity(output)
             _probe_music_proxy_color(output, guard, output=True)
         except Exception:
@@ -854,12 +865,22 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
             if not hw_enc:
                 raise
             # Graceful fallback to ultrafast CPU x264 if GPU rejects proxy parameters.
-            output.unlink(missing_ok=True)
+            if private is None:
+                output.unlink(missing_ok=True)
+            else:
+                # Only discard the pinned hardware result. A failed encoder
+                # already released its own fd. Never unlink a collision.
+                private.check(contents=True)
+                if os.path.lexists(output):
+                    if output_identity is None or output_identity != _source_identity(output):
+                        private.abandon()
+                        raise
+                    output.unlink()
             cpu_cmd = command + ['-filter_complex', ';'.join(filters), '-map', '[v]', '-map', '[a]',
                                  '-fps_mode', 'passthrough', '-enc_time_base:v', time_base,
                                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads:v', '4',
                                  *_MUSIC_COLOR_OPTIONS, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-movflags', '+faststart', str(output)]
-            _run(cpu_cmd, 65536, guard, guard.deadline)
+            render_work.encode(_run, cpu_cmd, guard, private)
             output_identity = _source_identity(output)
             _probe_music_proxy_color(output, guard, output=True)
         guard.check()
@@ -877,9 +898,11 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
             error = PickerSourceError if bindings else RangePreviewError
             raise error('The quick preview output did not match its frame/audio contract.')
         record = RangePreviewIdentity(signature, start, end, dependencies, output_identity)
-        snapshot = SourcePlaybackSnapshot(output, record, None, _MUSIC_STAGE, bindings)
+        snapshot = SourcePlaybackSnapshot(output, record, private, _MUSIC_STAGE, bindings)
         if not verify_source_playback(snapshot, project, cancel=cancel):
             raise RangePreviewError('A quick preview source changed while building.')
+        if private is not None:
+            return snapshot
         with _PROXY_CACHE_LOCK:
             _MUSIC_PROXY_CACHE[cache_key] = (output, record.output_identity)
             _MUSIC_PROXY_CACHE.move_to_end(cache_key)
@@ -890,8 +913,11 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
                 except OSError:
                     pass
         return snapshot
-    except Exception as exc:
-        output.unlink(missing_ok=True)
+    except BaseException as exc:
+        if private is not None:
+            private.cleanup()
+        else:
+            output.unlink(missing_ok=True)
         if bindings and isinstance(exc, (PickerSourceError, MusicProxyColorUnavailable)):
             return _retry_original(capture_music_proxy_playback, project, start, end, cancel, guard,
                                    all_paths, sources, signature)
@@ -1311,7 +1337,8 @@ class SourcePlaybackSnapshot:
 
     def close(self):
         if self._directory is not None:
-            self._directory.cleanup()
+            from .render_work import release_snapshot
+            release_snapshot(self)
 
 
 def capture_source_playback(project, start, end, *, cancel=None):
@@ -1331,10 +1358,12 @@ def capture_source_playback(project, start, end, *, cancel=None):
     inputs = {key: identity[0] for key, identity in zip(sources, identities)}
     bindings = _picture_bindings(project, spans, guard)
     dependencies = identities + tuple(proof for _, proof in bindings)
-    directory = TemporaryDirectory(prefix='cutcat-quick-preview-')
+    from . import render_work
+    directory = render_work.temporary('cutcat-quick-preview-', lambda rel: rel == 'preview.mp4')
     try:
         output = Path(directory.name) / 'preview.mp4'
-        _run(_proxy_command(project, spans, inputs, output, bindings=bindings), 65536, guard, guard.deadline)
+        command = _proxy_command(project, spans, inputs, output, bindings=bindings)
+        render_work.encode(_run, command, guard, directory)
         raw = _run([ffprobe_binary(), '-v', 'error', '-show_entries',
                     'stream=codec_type,codec_name,nb_frames,sample_rate,channels', '-of', 'json',
                     '-protocol_whitelist', 'file,pipe', str(output)], 65536, guard, guard.deadline)
@@ -1352,6 +1381,7 @@ def capture_source_playback(project, start, end, *, cancel=None):
                 or signature != project_signature(project)):
             raise RangePreviewError('Project or source dependencies changed during range preparation.')
         record = RangePreviewIdentity(signature, start, end, dependencies, _source_identity(output))
+        render_work.check(directory, contents=True)
         return SourcePlaybackSnapshot(output, record, directory, picture_bindings=bindings)
     except BaseException as exc:
         directory.cleanup()
@@ -1369,6 +1399,8 @@ def verify_source_playback(snapshot, project, *, cancel=None):
     guard.check()
     if not isinstance(snapshot, SourcePlaybackSnapshot):
         return False
+    from . import render_work
+    render_work.check(snapshot._directory, contents=True)
     record = snapshot.identity
     if snapshot.stage == _MUSIC_STAGE:
         if music_proxy_bounds(project, record.start_frame) != (record.start_frame, record.end_frame):

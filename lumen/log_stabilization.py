@@ -84,19 +84,19 @@ def _size(path):
     return info.st_size
 
 
-def _require_space(source_bytes, project, count):
+def _require_space(source_bytes, project, count, cache_dir=None):
     # Snapshot plus cache, RGB16 FFV1 working space and a reserve. The range
     # engine also enforces its own independent 1 GiB limit during preparation.
     need = 2 * source_bytes + project.width * project.height * count * 8
-    if shutil.disk_usage(tempfile.gettempdir()).free < need + 1024**3:
+    if shutil.disk_usage(cache_dir or tempfile.gettempdir()).free < need + 1024**3:
         raise ValueError(SPACE)
 
 
-def check_space(path, project, clip, count=None):
-    _require_space(_size(path), project, clip.duration if count is None else count)
+def check_space(path, project, clip, count=None, *, cache_dir=None):
+    _require_space(_size(path), project, clip.duration if count is None else count, cache_dir)
 
 
-def preflight(project, frame_window=None):
+def preflight(project, frame_window=None, *, cache_dir=None):
     """Bound all selected Log segments together, including repeated cuts."""
     from .render import RenderError
     sizes, count = {}, 0
@@ -116,7 +116,7 @@ def preflight(project, frame_window=None):
                     sizes[item.id] = _size(item.path)
                 count += frames
         if count:
-            _require_space(sum(sizes.values()), project, count)
+            _require_space(sum(sizes.values()), project, count, cache_dir)
     except (OSError, ValueError) as exc:
         raise RenderError(str(exc)) from exc
 

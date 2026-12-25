@@ -24,6 +24,8 @@ from .ui_live_playback import LiveOutput, live_quality, decoder_preference, matt
 from .i18n import tr, tr_error
 from .log_stabilization import active_log
 from .preview_color import preview_frame_image
+from .render_work import in_workspace
+from .ui_work_cache import selected_workspace, workspace_error, WorkCacheError
 
 
 _LOCAL_PLAY_SECONDS = 4
@@ -738,9 +740,18 @@ class QuickMonitor(QObject):
         self.window.update_preview_play_button()
         self._schedule_crisp_still(self.window.timeline.playhead, delay=.04)
 
+    def _submit_capture(self, function, *args):
+        root = selected_workspace(self.window)
+        if root is None:
+            return self.pool.submit(function, *args)
+        return self.pool.submit(in_workspace, root, function, *args)
+
     def _tick(self):
         try:
             self._tick_once()
+        except WorkCacheError as exc:
+            self.stop()
+            self.window.preview_label.setText(workspace_error(exc))
         except MemoryError:
             # Includes CPU fallback setup and snapshots before submission.
             self._preview_memory_error()
@@ -795,7 +806,7 @@ class QuickMonitor(QObject):
                     # Use originals for the mix. A video proxy may have no
                     # audio, a different offset, or lossy compressed audio.
                     self.detached = deepcopy(self.window.project)
-                    future = self.pool.submit(_layer_play_on_worker, self.scrub_gpu,
+                    future = self._submit_capture(_layer_play_on_worker, self.scrub_gpu,
                         self.detached, argument, cancel, kind == 'local_ahead')
                 elif kind == 'local_ahead':
                     self.next_bounds = None
@@ -806,7 +817,7 @@ class QuickMonitor(QObject):
                         and self.scrub_gpu.prepare(self.window.project, argument[0])):
                     # No GL driver, decoder, or proxy-registry work in Qt's
                     # event loop. Only capture user settings and project state.
-                    future = self.pool.submit(_scrub_on_worker, self.scrub_gpu,
+                    future = self._submit_capture(_scrub_on_worker, self.scrub_gpu,
                         deepcopy(self.window.project), argument, cancel, _proxy_root(self.window.workspace_settings))
                 else:
                     if kind in ('first','proxy_first','local','local_cpu','local_replay'):
@@ -818,7 +829,10 @@ class QuickMonitor(QObject):
                     elif self.detached is None and kind != 'crisp_still':
                         self.detached = self._proxy_project() if kind in ('still','scrub') else deepcopy(self.window.project)
                     source = deepcopy(self.window.project) if kind == 'crisp_still' else self.detached
-                    future = self.pool.submit(_decode, source, kind, argument, cancel)
+                    if kind in _CAPTURE_KINDS or kind in ('still', 'scrub', 'crisp_still'):
+                        future = self._submit_capture(_decode, source, kind, argument, cancel)
+                    else:
+                        future = self.pool.submit(_decode, source, kind, argument, cancel)
                 self.work = _Work(kind, argument, self.generation, cancel, future)
         elif (self.work is None and not self.active and self.pending_crisp is not None and self._audit()):
             argument, due, picture = self.pending_crisp
@@ -827,7 +841,7 @@ class QuickMonitor(QObject):
                 # A UHD still must decode the original even after a proxy scrub.
                 source = deepcopy(self.window.project)
                 cancel = Event()
-                future = self.pool.submit(_decode, source, 'crisp_still', argument, cancel)
+                future = self._submit_capture(_decode, source, 'crisp_still', argument, cancel)
                 self.work = _Work('crisp_still', argument, self.generation, cancel, future, picture)
         elif (self.active and self.current is not None and self.work is None
               and monotonic() >= self.check_at):

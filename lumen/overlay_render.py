@@ -634,7 +634,7 @@ def render_chroma_matte_frame(project, clip_id: str, timeline_frame: int, *,
     return qimg, stats
 
 
-def render_overlay_segment(project, assets, target, timeout, cancel=None, progress=None, *, frame_window=None, high_bit=False, rgb16=False):
+def render_overlay_segment(project, assets, target, timeout, cancel=None, progress=None, *, frame_window=None, high_bit=False, rgb16=False, output_fd=None):
     """Stream bounded-memory frames into FFV1; reap on failure/cancel/timeout.
 
     The caller supplies a unique temporary target and owns atomic publication.
@@ -681,7 +681,9 @@ def render_overlay_segment(project, assets, target, timeout, cancel=None, progre
                 '-r', f'{project.fps_num}/{project.fps_den}', '-protocol_whitelist', 'file,pipe',
                 '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'gbrap16le' if rgb16 else 'bgra', '-threads', '1',
                 '-color_range', 'pc', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb',
-                str(target)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
+                *([str(target)] if output_fd is None else ['-f', 'matroska', f'/dev/fd/{output_fd}'])],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
+                **({'pass_fds': (output_fd,)} if output_fd is not None else {}))
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()
             cache = FrameImageCache(cancel=cancel, rgb16=True) if rgb16 else FrameImageCache(cancel=cancel)
@@ -724,5 +726,5 @@ def render_overlay_segment(project, assets, target, timeout, cancel=None, progre
                         process.stdin.close()
                     except (BrokenPipeError, OSError):
                         pass
-            if not succeeded:
+            if not succeeded and output_fd is None:
                 target.unlink(missing_ok=True)

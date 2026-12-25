@@ -293,6 +293,15 @@ class FinalFramePreviewDialog(QDialog):
             self.status.setText(tr('Wait for the current task to finish or cancel it before refreshing this frame.'))
             self._update_buttons()
             return
+        from .render_work import in_workspace
+        from .ui_work_cache import selected_workspace, workspace_error, WorkCacheError
+        try:
+            root = selected_workspace(self.window) if kind == 'render' else None
+        except WorkCacheError as exc:
+            self.state = 'stale'
+            self.status.setText(workspace_error(exc))
+            self._update_buttons()
+            return
         self.state = 'rendering' if kind == 'render' else 'checking'
         if kind == 'render':
             self.status.setText(tr('Rendering the final target frame… New requests replace this one.'))
@@ -300,6 +309,12 @@ class FinalFramePreviewDialog(QDialog):
             self.status.setText(tr('Checking source, LUT and sticker dependencies before display…'))
 
         def operation(cancel, progress):
+            try:
+                return in_workspace(root, capture, cancel)
+            except WorkCacheError as exc:
+                return None, workspace_error(exc)
+
+        def capture(cancel):
             try:
                 # Detach metadata off the GUI thread. A concurrent committed
                 # edit changes context and discards this request before display.

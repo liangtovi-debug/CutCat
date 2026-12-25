@@ -212,6 +212,13 @@ class ExtraExportDialog(QDialog):
             )
             if not folder:
                 return
+            from .render_work import in_workspace
+            from .ui_work_cache import selected_workspace, workspace_error, WorkCacheError
+            try:
+                root = selected_workspace(win)
+            except WorkCacheError as exc:
+                QMessageBox.warning(self, tr('Export'), workspace_error(exc))
+                return
             prefix = png_prefix(self.prefix_edit.text())
             depth = self.depth_choice.currentData()
             self.accept()
@@ -226,7 +233,7 @@ class ExtraExportDialog(QDialog):
 
             win.start_job(
                 tr('Exporting PNG image sequence…'),
-                lambda cancel, progress: export_png_sequence(
+                lambda cancel, progress: in_workspace(root, export_png_sequence,
                     snapshot, folder, prefix=prefix, bit_depth=depth, frame_window=fw,
                     cancel=cancel, progress=progress
                 ),

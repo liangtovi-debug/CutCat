@@ -32,7 +32,7 @@ def prepare_stabilization(engine, source, clip, project, cancel=None, *, window_
         if log.active_log(clip):
             media = next(m for m in project.media if m.id == clip.media_id)
             log.validate_log_stabilization(project, clip, media)
-            log.check_space(source, project, clip, window_frames)
+            log.check_space(source, project, clip, window_frames, cache_dir=engine._cache_dir.name)
             algorithm += '+' + log.ALGORITHM
             requirements = dict(max_bytes=log.MAX_BYTES, verify_snapshot=lambda owned:
                 log.verify_log_source(owned, project, clip, media, cancel=cancel, timeout=engine.timeout))

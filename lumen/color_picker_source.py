@@ -197,13 +197,15 @@ def _run_preview(args, budget, cancel, deadline):
         return _run(command, budget, cancel, deadline, stdin=seekable)
 
 
-def _run(args, budget, cancel, deadline, *, require_clean=False, stdin=None):
+def _run(args, budget, cancel, deadline, *, require_clean=False, stdin=None, output_fd=None):
     """Bound output and lifetime; cancellation always kills and reaps children."""
     _check(cancel, deadline)
     process = None
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             extra = {} if stdin is None else {'stdin': stdin}
+            if output_fd is not None:
+                extra['pass_fds'] = (output_fd,)
             process = subprocess.Popen(args, stdout=out, stderr=err, **extra)
             while process.poll() is None:
                 _check(cancel, deadline)

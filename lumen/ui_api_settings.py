@@ -6,7 +6,7 @@ configuration is written to disk, projects, telemetry or logs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QFrame, QSizePolicy
 
 from .api_settings import (ApiSettingsSession, ApiSettingsValidationError,
@@ -377,14 +377,21 @@ class ApiSettingsDialog(QDialog):
         self._refresh_steps()
 
     def _reveal_catalog(self):
-        if self._list_revision == self._provider_revision and self.catalog_notice.isVisible():
-            # Prefer showing the exact ID field together with its picker.
-            # For very short viewports keep the warning next to the picker.
-            field = self.fields['model']
-            if field.geometry().bottom() - self.model_picker.y() + 17 <= self.scroll.viewport().height():
-                self.scroll.ensureWidgetVisible(field, 0, 8)
-            self.scroll.ensureWidgetVisible(self.catalog_notice, 0, 8)
-            self.scroll.ensureWidgetVisible(self.model_picker, 0, 8)
+        if self._list_revision != self._provider_revision or not self.catalog_notice.isVisible():
+            return
+        # Reveal one span in content coordinates. Sequentially revealing
+        # individual widgets can clip a neighbour after text wrapping.
+        content = self.scroll.widget()
+        height = self.scroll.viewport().height()
+        top = self.model_picker.mapTo(content, QPoint()).y()
+        bottom = self.catalog_notice.mapTo(content, QPoint(0, self.catalog_notice.height())).y()
+        field = self.fields['model']
+        end = field.mapTo(content, QPoint(0, field.height())).y()
+        if end - top <= height:
+            bottom = end
+        margin = max(0, min(8, (height - (bottom - top)) // 2))
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(min(top - margin, max(bar.value(), bottom + margin - height)))
 
     def show_step(self, number):
         if number == 1 or (number == 2 and self._provider_ready()):

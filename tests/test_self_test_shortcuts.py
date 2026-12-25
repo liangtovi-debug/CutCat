@@ -38,6 +38,9 @@ def test_frozen_shortcut_acceptance_restores_editor_and_preferences(tmp_path):
     window.show()
     app.processEvents()
     original_editor = window.editor
+    panel = window.active_asset_panel()
+    drawer = window.media_organize_drawer.header_button
+    expanded = drawer.isChecked()
     original_language = window.ui_language
     before = deepcopy((window.project.to_dict(), window.revision, window.dirty,
                        [item.to_dict() for item in window.editor._undo],
@@ -56,6 +59,14 @@ def test_frozen_shortcut_acceptance_restores_editor_and_preferences(tmp_path):
                           window.timeline.playhead, window.shortcuts.profiles)
         assert not settings.contains(SETTINGS_KEY)
         assert report['host_split_binding'] == ('Cmd+K' if sys.platform == 'darwin' else 'Ctrl+K')
+        assert window.active_asset_panel() is panel and drawer.isChecked() == expanded
+        assert report['no_focus_delete_blocked']
+        assert len(report['media_delete_checks']) == 10
+        assert {(r['key'], r['owner'], r['viewport']) for r in report['media_delete_checks']} == {
+            (key, owner, viewport) for key in ('Delete', 'Backspace')
+            for owner in ('tree', 'bin', 'search')
+            for viewport in ((False,) if owner == 'search' else (False, True))
+        }
         assert report['dialog_record_apply_reload']
         assert report['preferences_preserve_project_undo_preview_cache']
         assert not report['physical_keyboard_tested']

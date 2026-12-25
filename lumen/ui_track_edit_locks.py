@@ -186,8 +186,9 @@ class TrackEditLocksMixin:
             control.setToolTip(reason if locked else control._unlocked_tooltip)
         self.split_clip_button.setEnabled(not locked and self.selected_clip() is not None
                                           and self.active_selection_type == 'clip')
-        self.delete_clips_button.setEnabled(not locked and bool(self.selected_clip_ids)
-                                            and self.active_selection_type == 'clip')
+        self.delete_clips_button.setEnabled(not locked and (
+            (self.active_selection_type == 'clip' and bool(self.selected_clip_ids))
+            or (self.active_selection_type == 'effect_clip' and self.selected_effect_track_clip() is not None)))
         self.video_transition_button.setEnabled(not locked)
         insert_locked = self.project.is_track_edit_locked(self.track_choice.currentData())
         self.add_media_button.setEnabled(not insert_locked)

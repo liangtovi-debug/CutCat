@@ -106,8 +106,60 @@ from .i18n import tr, tr_error, get_locale, set_locale, locale_events
 from .i18n_widgets import (QMainWindow, QWidget, QLabel, QPushButton, QListWidget,
     QListWidgetItem, QComboBox, QDoubleSpinBox, QSpinBox, QCheckBox, QFormLayout,
     QGroupBox, QScrollArea, QSlider, QProgressBar, QTabWidget, QToolBar, QLineEdit,
-    QPlainTextEdit, QTextEdit, QAction)
+    QPlainTextEdit, QTextEdit, QAction, QMenu)
 
+
+
+class _EditMenu(QMenu):
+    """Bind an explicit menu gesture to the selection at menu-open time.
+
+    Some Qt backends drop both focus and activeWindow while closing a popup.
+    Never infer permission from that empty focus or retain it after delivery.
+    """
+    def __init__(self, title, editor):
+        super().__init__(title, editor.menuBar())
+        self.editor = editor
+        self.origin = None
+        self.delivering = False
+        self.aboutToShow.connect(self._capture)
+
+    def _capture(self):
+        self.origin = None
+        w = self.editor
+        focus = QApplication.focusWidget()
+        if w.shortcuts.delete_focus_allowed(focus):
+            self.origin = (focus, self._selection(focus))
+
+    def _selection(self, focus):
+        w = self.editor
+        keyframe = None
+        if focus is w.overlay_keyframes:
+            row = focus.currentRow()
+            cell = focus.item(row, 0) if row >= 0 else None
+            keyframe = (row, cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None)
+        return (id(w.editor), w.editor.session_id, w.editor.revision, w.revision, w._preview_tab_epoch,
+                w.timeline.selection_context(), w.timeline.caption_selection, w.timeline.overlay_selection,
+                w.timeline.effect_clip_selection, w.timeline.transition_selection, w.effect_selection, keyframe)
+
+    def matches(self, focus):
+        return self.delivering and self.origin is not None and self.origin == (focus, self._selection(focus))
+
+    def mouseReleaseEvent(self, event):
+        action = self.editor.shortcuts.actions['edit.delete']
+        self.delivering = (event.button() == Qt.MouseButton.LeftButton and self.isVisible()
+                           and self.actionAt(event.position().toPoint()) is action)
+        try:
+            super().mouseReleaseEvent(event)
+        finally:
+            self.delivering = False
+
+    def keyPressEvent(self, event):
+        self.delivering = (event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                           and self.activeAction() is self.editor.shortcuts.actions['edit.delete'])
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self.delivering = False
 
 
 class ExactSourcePositionEdit(QLineEdit):
@@ -3180,7 +3232,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             start=start, duration=max(1, dur), name=tr('Adjustment Layer')
         ))
         if ec is not None:
-            self.timeline.effect_clip_selection = ec.id
+            self.select_effect_track_clip(ec.id)
             self.timeline.refresh_track_lock_buttons()
             self.timeline.setMinimumHeight(self.timeline.timeline_content_bottom() + 10)
             self.timeline.update()
@@ -4810,8 +4862,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'File': 'File', 'Edit': 'Edit', 'Playback': 'Play',
             'Timeline': 'Timeline', 'Settings': 'View & Settings',
         }
-        menus = {name: self.menuBar().addMenu(tr(menu_titles[name]))
-                 for name in ('File', 'Edit', 'Playback', 'Timeline')}
+        menus = {'File': self.menuBar().addMenu(tr(menu_titles['File']))}
+        self._edit_menu = menus['Edit'] = _EditMenu(tr(menu_titles['Edit']), self)
+        self.menuBar().addMenu(self._edit_menu)
+        for name in ('Playback', 'Timeline'):
+            menus[name] = self.menuBar().addMenu(tr(menu_titles[name]))
         color_menu = self.menuBar().addMenu(tr('Color'))
         audio_menu = self.menuBar().addMenu(tr('Audio'))
         ai_menu = self.menuBar().addMenu(tr('AI'))
@@ -5123,8 +5178,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         # editor/session must not inherit same-ID selections from another file.
         token = (id(self.editor), self.editor.session_id)
         if getattr(self, '_selection_editor_token', token) != token:
+            self.active_selection_type = 'clip'
+            self.effect_clip_selection = self.timeline.effect_clip_selection = ''
+            self.overlay_selection = self.timeline.overlay_selection = ''
+            self.effect_selection = ''
+            self.transition_selection = self.timeline.transition_selection = ''
             self.clear_clip_selection()
-            self.transition_selection = ''
         self._selection_editor_token = token
         existing = {c.id for c in self.project.clips}
         ids = tuple(cid for cid in self.selected_clip_ids if cid in existing)
@@ -6036,23 +6095,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self._destructive_focus_blocked():
             return
         focus = QApplication.focusWidget()
-        # Window-level shortcuts must not delete timeline content while the
-        # user edits text/numbers or browses the media bin/keyframe table.
-        if isinstance(focus, (QtWidgets.QLineEdit, QtWidgets.QPlainTextEdit, QtWidgets.QTextEdit, QAbstractSpinBox, QtWidgets.QComboBox)):
-            return
         if self.workspace_mode == 'simple' and (
             focus is self.overlay_keyframes
             or (focus and self.overlay_keyframes.isAncestorOf(focus))
         ):
             self.statusBar().showMessage(tr('Switch to Professional to inspect or delete the selected effect / keyframe.'), 6000)
             return
-        if focus is self.overlay_keyframes or (focus and self.overlay_keyframes.isAncestorOf(focus)):
-            self.delete_overlay_keyframe(); return
-        if isinstance(focus, QAbstractItemView):
-            if focus is self.caption_list: self.delete_caption()
-            elif focus is self.overlay_list: self.delete_overlay()
-            elif focus is self.effect_list: self.delete_clip_effect()
+        menu = self._edit_menu
+        if menu.delivering and not menu.matches(focus or self.timeline):
             return
+        if not self.shortcuts.delete_focus_allowed(focus) or not self.shortcuts.enabled('edit.delete'):
+            return
+        if focus is self.overlay_keyframes:
+            self.delete_overlay_keyframe(); return
         if self.active_selection_type == "caption": self.delete_caption()
         elif self.active_selection_type == "overlay": self.delete_overlay()
         elif self.active_selection_type == "effect_clip": self.delete_selected_effect_clip()

@@ -79,12 +79,24 @@ def test_selection_is_stable_id_and_nested_tree_expansion(window, tmp_path):
 def test_tree_activation_only_navigates_and_focus_blocks_delete(window, tmp_path, app):
     clip = populate(window, tmp_path)
     folder = window.editor.create_media_bin('Bin'); window.refresh()
-    window.show(); app.processEvents()
+    window.show()
+    window.activateWindow()
+    app.setActiveWindow(window)
+    window.open_asset_panel('media')
+    drawer = window.media_organize_drawer.header_button
+    if not drawer.isChecked():
+        QTest.mouseClick(drawer, Qt.MouseButton.LeftButton)
+    pump_until(app, lambda: window.media_tree.isVisible() and app.activeWindow() is window)
     node = window.media_tree.topLevelItem(2)
     window.media_tree.itemDoubleClicked.emit(node, 0)
-    assert len(window.project.clips) == 1
+    assert window.media_scope == folder.id and len(window.project.clips) == 1
     for control in (window.media_tree, window.media_tree.viewport(), window.bin, window.bin.viewport(), window.media_search):
-        control.setFocus(); app.processEvents()
+        owner = control.focusProxy() or control
+        window.media_scroll.ensureWidgetVisible(owner)
+        control.setFocus()
+        pump_until(app, lambda: app.focusWidget() is owner and owner.hasFocus())
+        assert control.isVisible() and not control.visibleRegion().isEmpty()
+        assert app.activeWindow() is window and window.media_browser.isAncestorOf(owner)
         window.delete_active_selection()
         assert [c.id for c in window.project.clips] == [clip.id]
 

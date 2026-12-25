@@ -1671,6 +1671,7 @@ class EffectsPanelMixin:
         self.open_asset_panel(self.clip_effects_panel)
         self.refresh_fx_track_clip_editor()
         self.refresh_split_control()
+        self.shortcuts.update_enabled()
         if hasattr(self, 'delete_clips_button'):
             self.delete_clips_button.setEnabled(bool(self.selected_effect_track_clip()))
         self.timeline.update()

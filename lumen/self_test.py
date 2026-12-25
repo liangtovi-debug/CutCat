@@ -26,6 +26,11 @@ def _shortcut_runtime_checks(window, folder, screenshots):
     app = QApplication.instance()
     controller = window.shortcuts
     original_editor = window.editor
+    original_panel = window.active_asset_panel()
+    folders = window.media_organize_drawer.header_button
+    original_folders = folders.isChecked()
+    original_scroll = window.media_scroll.verticalScrollBar().value()
+    delete_checks = []
     original_clip_ids = window.selected_clip_ids
     original_profiles, original_profile = deepcopy(controller.profiles), controller.profile
     original_setting = controller.settings.value(SETTINGS_KEY, None)
@@ -120,10 +125,41 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         # A visible stale caption row cannot authorize deleting a timeline clip
         # or caption. The same Delete key must work once that list owns selection.
         window.select_clip(window.project.clips[0].id)
-        focus(window.bin)
+        window.open_asset_panel('media')
+        app.processEvents()
+        if not folders.isChecked():
+            folders.click()
+        focus(window.timeline)
+        window.timeline.clearFocus()
+        app.processEvents()
+        require(app.activeWindow() is window and app.focusWidget() is None,
+                'could not establish an active editor without a focus owner')
         before = snapshot()
-        press(window.bin, 'Delete')
-        require(snapshot() == before, 'media-bin Delete used a stale timeline selection')
+        for binding in ('Delete', 'Backspace'):
+            press(window.timeline, binding)
+            require(app.focusWidget() is None and snapshot() == before,
+                    'key delivered without a focus owner changed the project')
+        for name, owner in (('tree', window.media_tree), ('bin', window.bin),
+                            ('search', window.media_search)):
+            window.media_scroll.ensureWidgetVisible(owner)
+            app.processEvents()
+            targets = (owner,) if owner is window.media_search else (owner, owner.viewport())
+            for receiver in targets:
+                receiver.setFocus(Qt.FocusReason.OtherFocusReason)
+                app.processEvents()
+                require(receiver.isVisible() and not receiver.visibleRegion().isEmpty()
+                        and (receiver is owner or receiver.focusProxy() is owner)
+                        and app.activeWindow() is window and app.focusWidget() is owner and owner.hasFocus(),
+                        'media focus or viewport proxy missing: ' + name)
+                for binding in ('Delete', 'Backspace'):
+                    press(receiver, binding)
+                    require(app.focusWidget() is owner and snapshot() == before,
+                            'media navigation changed timeline content')
+                    delete_checks.append(dict(key=binding, owner=name, viewport=receiver is not owner))
+                window.delete_active_selection()
+                require(snapshot() == before, 'direct delete reached the timeline from media')
+        if folders.isChecked() != original_folders:
+            folders.click()
         window.open_asset_panel(window.captions_panel)
         window.caption_list.blockSignals(True)
         window.caption_list.setCurrentRow(0)
@@ -185,6 +221,7 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         return {
             'event_delivery': 'QApplication.sendEvent with QKeyEvent / QInputMethodEvent',
             'host_profile': original_profile, 'host_split_binding': split_binding,
+            'media_delete_checks': delete_checks, 'no_focus_delete_blocked': True,
             'split_and_undo_once': True, 'text_and_numeric_focus_guards': True,
             'qt_ime_preedit_guard': True, 'stale_list_delete_ownership': True,
             'dialog_locales': ['zh-CN', 'en'], 'dialog_record_apply_reload': True,
@@ -209,6 +246,10 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         window.set_selected_clip_ids(original_clip_ids, anchor=window.selection, keep_anchor=True)
         window.refresh()
         window.side_tabs.setCurrentIndex(side_index)
+        if folders.isChecked() != original_folders:
+            folders.click()
+        window.open_asset_panel(original_panel)
+        window.media_scroll.verticalScrollBar().setValue(original_scroll)
         window.set_ui_language(original_language, persist=False)
         app.processEvents()
 

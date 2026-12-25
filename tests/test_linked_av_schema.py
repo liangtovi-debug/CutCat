@@ -4,7 +4,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import pytest
-from lumen.model import SPLIT_SCREEN_VERSION, AVLink, Project, VERSION
+from project_schema_fixture import FUTURE_PROJECT_VERSION
+from lumen.model import AVLink, Project, VERSION
 from av_links_legacy_fixture import strip_av_links_field
 from test_audio_gain_keyframes_model import historical
 
@@ -36,7 +37,7 @@ def test_current_required_forward_fence_and_appended_list_independence():
     assert b.av_links == [] and Project.__match_args__[18] == 'av_links'
     data=b.to_dict();data.pop('av_links')
     with pytest.raises(ValueError,match='Version 42'):Project.from_dict(data)
-    data=b.to_dict();data['version']=SPLIT_SCREEN_VERSION + 1
+    data=b.to_dict();data['version']=FUTURE_PROJECT_VERSION
     with pytest.raises(ValueError,match='Unsupported'):Project.from_dict(data)
 
 

@@ -17,6 +17,7 @@ from . import color
 from .media import (
     APPLE_CUSTOM_GAMMA_TAG, apple_log_stream_with_range, ffmpeg_binary, ffprobe_binary,
 )
+from .log_axis import decoder_options, rgb_permutation
 from .color_source import APPLE_LOG_ENCODING, source_color_from_stream
 
 
@@ -25,7 +26,7 @@ def read_source_color(source, timeout, error_type, input_encoding="rec709", *, r
     entries = 'stream=pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data'
     if input_encoding == APPLE_LOG_ENCODING:
         # Include only the relevant MOV tag; ordinary SDR probes are unchanged.
-        entries += f':stream=codec_name,codec_tag_string:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
+        entries += f':stream=codec_name,codec_tag_string:stream_tags=rotate:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
     try:
         result = (run_process or subprocess.run)([
             ffprobe_binary(), '-v', 'error', '-select_streams', 'V:0',
@@ -98,7 +99,7 @@ def source_rgb_filters(source, timeout, error_type, source_color=None):
             return _expand_rgb16()
         return ['format=rgb48le']
     return [f'zscale=matrixin={info.matrix}:matrix=gbr:rangein={info.range}:range=full',
-            'format=gbrp16le', 'format=rgb48le']
+            'format=gbrp16le', *rgb_permutation(info.log_turn), 'format=rgb48le']
 
 
 def fitted_picture_filters(width, height, source_color=None):
@@ -159,7 +160,7 @@ def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
             process = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1',
                 '-protocol_whitelist', 'file,pipe',
-                *restrictions, '-i', str(source), '-map', '0:V:0', '-an',
+                *restrictions, *decoder_options(spatial_filters), '-i', str(source), '-map', '0:V:0', '-an',
                 '-vf', ','.join(spatial_filters), '-frames:v', '1', '-c:v', 'rawvideo',
                 '-threads', '1', '-pix_fmt', 'rgb48le', '-f', 'framecrc', 'pipe:1'],
                 stdout=result, stderr=log)
@@ -279,7 +280,7 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                 seek_args += ['-t', format(float(input_duration_seconds), '.12g')]
             decoder = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', decode_threads,
-                '-protocol_whitelist', 'file,pipe', *seek_args, '-i', str(source),
+                '-protocol_whitelist', 'file,pipe', *seek_args, *decoder_options(trim_filters), '-i', str(source),
                 '-map', '0:V:0', '-an', '-vf', ','.join(trim_filters + ['format=rgb48le']),
                 '-threads', '1', *(['-fps_mode', 'passthrough'] if preserve_decoded_frames else []),
                 '-f', 'rawvideo', '-pix_fmt', 'rgb48le', 'pipe:1'],

@@ -5,7 +5,7 @@ Transfer equations live in color.py; YUV matrix/range decoding uses libzimg.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 UNKNOWN_TAGS = ("unknown", "unspecified", "reserved")
 APPLE_LOG_ENCODING = "apple_log_bt2020"
@@ -107,6 +107,7 @@ class SourceColor:
     needs_tonemap: bool = False
     primaries_zscale: str = "709"
     transfer_zscale: str = "709"
+    log_turn: int = 0
 
 
 def source_color_from_stream(stream, input_encoding="rec709"):
@@ -120,7 +121,20 @@ def source_color_from_stream(stream, input_encoding="rec709"):
     if not isinstance(side_data, list) or any(not isinstance(item, dict) for item in side_data):
         raise ValueError("Malformed video side metadata")
     if input_encoding == APPLE_LOG_ENCODING:
-        return _apple_log_source(pixel_format, matrix, transfer, primaries, range_tag, side_data)
+        info = _apple_log_source(pixel_format, matrix, transfer, primaries, range_tag, side_data)
+        if (stream.get('codec_name') == 'prores' and stream.get('codec_tag_string') in ('apcn', 'apch')
+                and pixel_format == 'yuv422p10le'
+                and any(s.get('side_data_type') == 'Display Matrix' for s in side_data)):
+            from .log_axis import quarter_turn
+            try:
+                turn = quarter_turn(stream)
+            except ValueError:
+                # Preserve the existing non-stabilized decoder for other
+                # matrices. Stabilization separately requires strict stream
+                # and every-frame proof before accepting the source.
+                return info
+            return replace(info, log_turn=turn)
+        return info
     if input_encoding not in INPUT_ENCODINGS:
         raise ValueError("Unsupported input encoding")
     matching_input_encoding(transfer)

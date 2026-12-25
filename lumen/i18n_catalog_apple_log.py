@@ -38,7 +38,9 @@ ZH_CN.update({
     'Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.': '素材标记为 Apple Log 2，不能按实验性 Apple Log 1 读取。',
     'Experimental Apple Log input does not support active stabilization.': '实验性 Apple Log 输入不支持启用防抖。',
     'Apple Log stabilization requires tagged Apple Log 1 ProRes 422, 10-bit limited BT.2020, square pixels, matching canvas and frame rate, normal speed and no additional effects.': '防抖要求带 Apple Log 1 标记的 ProRes 422、10 位有限范围 BT.2020 和方形像素。请匹配源画幅及帧率，使用原速并关闭额外效果。',
-    'Apple Log 1 stabilization · experimental. Tagged ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels, no rotation. Match the original canvas and constant frame rate. Use 1× speed without extra effects. Up to 3840 × 2160, 60 seconds, 1,800 frames and 1 GiB per source.': 'Apple Log 1 防抖为实验性功能。仅限带标记的 ProRes 422 或 HQ MOV，10 位有限范围 BT.2020、方形像素、无旋转。请匹配原画幅和固定帧率，使用原速并关闭额外效果。单个源文件上限为 3840 × 2160、60 秒、1,800 帧、1 GiB。',
+    'Unsupported Apple Log display matrix.': '不支持该 Apple Log 显示矩阵。仅支持无旋转或纯 90°、270° 显示旋转。',
+    'Apple Log stabilization requires tagged Apple Log 1 ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels and no rotation or a pure 90°/270° display rotation. Match the frame rate and use normal speed without extra effects. Neither canvas dimension may exceed the displayed source. The fitted image and motion proxy must each be at least 64 px on each side.': '防抖要求带 Apple Log 1 标记的 ProRes 422 或 HQ MOV、10 位有限范围 BT.2020、方形像素。仅支持无旋转或纯 90°、270° 显示旋转。请匹配源帧率，使用原速并关闭额外效果。画布宽、高均不能超过按显示方向计算的原片尺寸，适配后的画面与运动分析代理的短边均须至少为 64 像素。',
+    'Apple Log 1 stabilization · experimental. Use tagged ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels, no rotation or a pure 90°/270° display rotation. Keep the original constant frame rate, 1× speed and no extra effects. The canvas can be smaller than the displayed source or the same size. Fit keeps the aspect ratio and adds black bars as needed. The fitted image and motion proxy must each be at least 64 px on each side. Source limits are 3840 × 2160 in either orientation, 60 seconds, 1,800 frames and 1 GiB.': 'Apple Log 1 防抖为实验性功能。仅限带标记的 ProRes 422 或 HQ MOV、10 位有限范围 BT.2020、方形像素，支持无旋转或纯 90°、270° 显示旋转。请匹配原片的固定帧率，使用原速并关闭额外效果。画布宽、高均不能超过按显示方向计算的原片尺寸。等比适配，必要时补黑边。适配后的画面与运动分析代理的短边均须至少为 64 像素。单个源文件上限为 3840 × 2160（横竖均可）、60 秒、1,800 帧、1 GiB。',
     'Apple Log 1 · Apply checks the source. Use Build and play to analyze motion and render an SDR Rec.709 preview.': 'Apple Log 1 · 点击「应用画面稳定」检查源文件，再点「渲染并播放」分析运动并生成 SDR Rec.709 预览。',
     'Smoothing radius in source frames. Apple Log 1 requires normal speed.': '平滑半径以原片帧数计。Apple Log 1 防抖要求原速。',
     'Checking Apple Log 1 for stabilization…': '正在检查 Apple Log 1 素材能否防抖…',
@@ -50,9 +52,11 @@ ZH_CN.update({
 # Include exact import wrappers without translating arbitrary diagnostic text.
 ZH_CN.update({'Cannot inspect media: ' + source: '无法检查媒体：' + translation
               for source, translation in list(ZH_CN.items())
-              if source.startswith(('Experimental Apple Log', 'Apple Log input', 'Unsupported media input', 'BT.2020 RGB16'))})
+              if source.startswith(('Experimental Apple Log', 'Apple Log input', 'Unsupported media input', 'BT.2020 RGB16'))
+              or source == 'Unsupported Apple Log display matrix.'})
 ZH_CN.update({'Cannot interpret source color metadata: ' + source: '无法解读源色彩元数据：' + translation
-              for source, translation in list(ZH_CN.items()) if source.startswith('BT.2020 RGB16')})
+              for source, translation in list(ZH_CN.items())
+              if source.startswith('BT.2020 RGB16') or source == 'Unsupported Apple Log display matrix.'})
 ZH_CN['Cannot interpret source color metadata: Experimental Apple Log 1 cannot read a source tagged as Apple Log 2.'] = (
     '无法解读源色彩元数据：素材标记为 Apple Log 2，不能按实验性 Apple Log 1 读取。')
 EN = {source: source for source in ZH_CN}

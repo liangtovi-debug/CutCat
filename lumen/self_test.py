@@ -673,8 +673,9 @@ def _run(folder):
             from .ocio_lut import runtime_smoke
             result['ocio'] = runtime_smoke()
         if tools is not None:
-            from .stabilization_smoke import run_log_stabilization_smoke
+            from .stabilization_smoke import run_log_axis_smoke, run_log_stabilization_smoke
             result['apple_log_stabilization'] = run_log_stabilization_smoke(engine, folder)
+            result['apple_log_axis'] = run_log_axis_smoke(engine, folder)
             if _finder_tool_receipt() != tools:
                 raise RuntimeError('Finder smoke environment changed during export')
             with hd.open('rb') as movie:

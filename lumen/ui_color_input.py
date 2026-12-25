@@ -7,7 +7,7 @@ from .i18n_widgets import QComboBox, QFormLayout, QGroupBox, QLabel
 
 
 def log_stabilization_tip():
-    return tr('Apple Log 1 stabilization · experimental. Tagged ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels, no rotation. Match the original canvas and constant frame rate. Use 1× speed without extra effects. Up to 3840 × 2160, 60 seconds, 1,800 frames and 1 GiB per source.')
+    return tr('Apple Log 1 stabilization · experimental. Use tagged ProRes 422 or HQ MOV, 10-bit limited BT.2020, square pixels, no rotation or a pure 90°/270° display rotation. Keep the original constant frame rate, 1× speed and no extra effects. The canvas can be smaller than the displayed source or the same size. Fit keeps the aspect ratio and adds black bars as needed. The fitted image and motion proxy must each be at least 64 px on each side. Source limits are 3840 × 2160 in either orientation, 60 seconds, 1,800 frames and 1 GiB.')
 
 
 class InputColorPanelMixin:

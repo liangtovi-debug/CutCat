@@ -920,6 +920,7 @@ def _log_key(project, span, frame, identity, size):
 
 def _log_video_args(source, info, session, sample):
     from . import source_viewer
+    from .log_axis import decoder_options
     from .color_media import fitted_picture_filters, source_rgb_filters
     from .media import ffmpeg_binary
     from .render import _n
@@ -947,7 +948,7 @@ def _log_video_args(source, info, session, sample):
                f'pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
     return [ffmpeg_binary(), '-v', 'error', '-xerror', '-nostdin', '-threads', '1',
             '-filter_threads', '1', '-protocol_whitelist', 'file,pipe',
-            '-format_whitelist', source_viewer.SAFE_INPUT_FORMATS, *seek, '-i', source.path,
+            '-format_whitelist', source_viewer.SAFE_INPUT_FORMATS, *seek, *decoder_options(filters), '-i', source.path,
             '-map', f"0:{info['video']['index']}", '-an', '-vf', ','.join(filters),
             '-frames:v', '1', '-fps_mode', 'passthrough', '-threads', '1',
             '-pix_fmt', 'rgb48le', '-f', 'rawvideo', 'pipe:1']

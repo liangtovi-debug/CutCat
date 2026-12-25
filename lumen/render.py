@@ -288,6 +288,16 @@ class RenderEngine:
         if clip.grade.input_encoding == 'apple_log_bt2020':
             probe_options['input_encoding'] = clip.grade.input_encoding
         color_info = read_source_color(source, self.timeout, RenderError, **probe_options)
+        if log_active:
+            geometry = stabilization.geometry
+            try:
+                active = log_stab.active_size(media, project)
+            except ValueError as exc:
+                raise RenderError(str(exc)) from exc
+            if (color_info.log_turn != geometry.rotation
+                    or (geometry.displayed_width, geometry.displayed_height) != (media.width, media.height)
+                    or (geometry.active_width, geometry.active_height) != active):
+                raise RenderError(log_stab.LIMIT)
         try:
             validate_input_assignment(color_info, clip.grade.input_encoding)
         except ValueError as exc:
@@ -407,14 +417,17 @@ class RenderEngine:
                     bridge_options['output_frame_offset'] = first
                 grade = clip.grade
                 if log_active:
-                    # This path admits only a proven native CFR grid. Both
-                    # analysis and delivery index frames from the same origin.
-                    # No geometry filters are allowed on the encoded Log codes.
+                    # A quarter-turn is a permutation on decoded RGB16.
+                    # Fit, warp and padding only operate on linear light.
                     filters = [*temporal, *rgb, 'setsar=1']
                     bridge_options.update(
+                        decode_size=(media.width, media.height),
                         preserve_decoded_frames=True,
                         pre_grade_transform=log_stab.linear_picture_transform(
                             stabilization, project, clip, cancel))
+                    if active != (project.width, project.height):
+                        bridge_options['post_grade_transform'] = partial(
+                            log_stab.preserve_fit_bars, active=active)
                     # The linear picture transform already rendered SDR. Only
                     # the local creative evaluator takes this Rec.709 copy.
                     grade = replace(grade, input_encoding='rec709')

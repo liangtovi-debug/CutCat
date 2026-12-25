@@ -410,7 +410,7 @@ def export_sequence(project, output_dir, prefix, frame_window, bit_depth, cancel
         view, joins = _view(project, first, stop)
         _validate(view, joins)
         if not ffmpeg_available():
-            raise RenderError('Install FFmpeg and ffprobe and add them to PATH.')
+            raise RenderError('Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.')
         count = stop - first
         notify = progress if progress is not None else lambda value: None
         ids = {c.media_id for c in view.clips}

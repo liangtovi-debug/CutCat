@@ -60,7 +60,7 @@ def test_ffmpeg_environment_inspect_and_custom_config_persistence(tmp_path):
     assert st.available is True
     assert st.major_version >= 6
     cfg = tmp_path / 'ffmpeg_paths.json'
-    save_custom_ffmpeg_paths(st.ffmpeg_path, st.ffprobe_path, config_path=cfg)
+    save_custom_ffmpeg_paths(st.ffmpeg_path, st.ffprobe_path, config_path=cfg, authorized=True)
     ff, fp = load_saved_ffmpeg_paths(config_path=cfg)
     from pathlib import Path
     assert Path(ff).resolve() == Path(st.ffmpeg_path).resolve()

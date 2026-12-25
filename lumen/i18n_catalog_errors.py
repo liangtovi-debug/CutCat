@@ -222,6 +222,7 @@ This drive does not support safe video export. Choose an APFS drive or another l
 This drive does not support safe audio export. Choose an APFS drive or another location.|此磁盘不支持安全导出音频。请选择 APFS 格式的磁盘或其他位置。
 The current FFmpeg does not support MP3 export. Choose WAV or use an FFmpeg build with MP3 support.|当前 FFmpeg 不支持导出 MP3。请选择 WAV，或改用支持 MP3 导出的 FFmpeg 版本。
 Render cancelled.|渲染已取消。
+Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.|请在“帮助”菜单的 FFmpeg 环境检测与安装向导中检查 FFmpeg 和 ffprobe。
 Install FFmpeg and ffprobe and add them to PATH.|请安装 FFmpeg 和 ffprobe，并将其加入 PATH。
 Frame is outside the timeline.|该帧超出时间轴范围。
 Preview width must be at least 2 pixels.|预览宽度必须至少为 2 像素。

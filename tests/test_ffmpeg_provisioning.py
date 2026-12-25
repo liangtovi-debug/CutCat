@@ -354,3 +354,20 @@ def test_real_audio_gate_rejects_wrong_duration_pitch_or_silence(tmp_path, monke
 
 def test_motion_analysis_filters_required_for_native_distribution():
     assert {"vidstabdetect", "vidstabtransform"} <= setup.REQUIRED_FILTERS
+
+
+def test_export_only_pinned_identity_for_the_two_provisioned_paths(tmp_path, monkeypatch):
+    env, path = tmp_path / "verified.env", tmp_path / "verified.path"
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("GITHUB_PATH", str(path))
+    ff, fp = str(tmp_path / "ffmpeg"), str(tmp_path / "ffprobe")
+    verified = dict(ffmpeg=ff, ffprobe=fp, ffmpeg_sha256="a"*64, ffprobe_sha256="b"*64)
+    for wrong in (dict(ffmpeg=fp), dict(ffprobe_sha256="b"*64 + "\nINJECT=1")):
+        with pytest.raises(setup.ProvisionError):
+            setup.export_github_paths(ff, fp, verification={**verified, **wrong})
+        assert not env.exists() and not path.exists()
+    setup.export_github_paths(ff, fp, verification=verified)
+    assert env.read_text().splitlines() == ["LUMEN_FFMPEG="+ff, "LUMEN_FFPROBE="+fp,
+                                            "LUMEN_FFMPEG_SHA256="+"a"*64,
+                                            "LUMEN_FFPROBE_SHA256="+"b"*64]
+    assert path.read_text().splitlines() == [str(tmp_path)]

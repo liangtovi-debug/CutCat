@@ -34,6 +34,8 @@ QT_QPA_PLATFORM=offscreen python scripts/run_native_smoke.py \
 
 ## 工具和字体
 
+首次设置、旧版路径重新确认和故障排查，请参阅 [Mac 媒体工具设置指南](MAC_MEDIA_TOOLS.zh-CN.md)。
+
 * Finder 通常不继承终端的 PATH。可以在帮助菜单的 FFmpeg 设置里选择两个可执行文件。显式环境变量和保存的选择优先。找不到 PATH 工具时，应用检查当前用户拥有的 `~/Library/Application Support/CutCat/Tools/ffmpeg-7/bin` 和 Homebrew 路径。请勿混用两套工具。外部工具独立于应用，换电脑时需另外准备。
 * 开发测试使用完整的 FFmpeg 7。字幕、缩放、变速、防抖和额外导出格式需要相应滤镜及编码器。仅基础检查通过不能证明支持全部格式。使用 `--lumen-runtime-check` 可检查基础清单，仍需实际导出验证。
 * 应用内的 FriBidi 由绝对路径加载，安装名匹配 Pillow 的动态加载要求。原始源码、许可证、构建方法和校验信息保存在 `Contents/Resources/CutCatFriBidi`。开发环境可以用 `LUMEN_FRIBIDI_DIR` 指定已验证的目录。打包应用忽略此变量。

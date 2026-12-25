@@ -353,13 +353,20 @@ def verify_tools(ffmpeg, ffprobe, expected_version=None):
             "smoke": smoke}
 
 
-def export_github_paths(ffmpeg, ffprobe):
+def export_github_paths(ffmpeg, ffprobe, *, verification=None):
     paths = {"LUMEN_FFMPEG": str(ffmpeg), "LUMEN_FFPROBE": str(ffprobe)}
     if any("\n" in value or "\r" in value for value in paths.values()):
         raise ProvisionError("Executable paths must not contain newlines.")
+    variables = paths.copy()
+    if verification is not None:
+        for name in ("ffmpeg", "ffprobe"):
+            digest = verification[name + "_sha256"]
+            if not re.fullmatch(r"[0-9a-f]{64}", digest) or verification[name] != paths["LUMEN_" + name.upper()]:
+                raise ProvisionError("Invalid media tool verification.")
+            variables["LUMEN_" + name.upper() + "_SHA256"] = digest
     if os.environ.get("GITHUB_ENV"):
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as out:
-            out.writelines(f"{key}={value}\n" for key, value in paths.items())
+            out.writelines(f"{key}={value}\n" for key, value in variables.items())
     if os.environ.get("GITHUB_PATH"):
         with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as out:
             for directory in dict.fromkeys(str(Path(value).parent) for value in paths.values()):
@@ -390,7 +397,8 @@ def main(argv=None):
         if not ffmpeg or not ffprobe:
             raise ProvisionError("Both external ffmpeg and ffprobe are required.")
         report["verification"] = verify_tools(ffmpeg, ffprobe, provider.get("version"))
-        export_github_paths(report["verification"]["ffmpeg"], report["verification"]["ffprobe"])
+        export_github_paths(report["verification"]["ffmpeg"], report["verification"]["ffprobe"],
+                            verification=report["verification"])
         report["status"] = "passed"
         print("FFmpeg capability and real H.264/AAC/FFV1/ProRes HQ encode/decode checks passed.")
     except (ProvisionError, OSError, ValueError, KeyError, subprocess.TimeoutExpired,

@@ -93,7 +93,7 @@ def ffmpeg_available() -> bool:
 
 def ffmpeg_report() -> str:
     if not ffmpeg_available():
-        return 'FFmpeg and ffprobe must be installed and available on PATH.'
+        return 'Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.'
     return subprocess.run([ffmpeg_binary(), '-version'], capture_output=True, text=True, timeout=10, check=True).stdout.splitlines()[0]
 
 def _video_duration_hint(stream, time_base, origin):

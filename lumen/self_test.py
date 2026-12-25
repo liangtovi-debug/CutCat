@@ -273,7 +273,42 @@ def _self_test_window(folder):
     )
 
 
+def _finder_tool_receipt():
+    """Check the Mac package with the shell and saved paths deliberately absent."""
+    if sys.platform != 'darwin' or not getattr(sys, 'frozen', False):
+        raise RuntimeError('Finder smoke requires a frozen Mac application')
+    import pwd
+    from .ffmpeg_setup import FFMPEG_CONFIG_PATH, PRIVATE_DIGESTS
+    from .media import ffmpeg_binary, ffprobe_binary
+
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    private = account / 'Library/Application Support/CutCat/Tools/ffmpeg-7/bin'
+    home = Path.home()
+    if (home.resolve() == account.resolve() or home != Path(os.environ.get('CFFIXED_USER_HOME', ''))
+            or FFMPEG_CONFIG_PATH != home / '.cutcat' / 'ffmpeg_paths.json'
+            or os.path.lexists(FFMPEG_CONFIG_PATH) or os.environ.get('PATH') != '/usr/bin:/bin:/usr/sbin:/sbin'
+            or 'LUMEN_FFMPEG' in os.environ or 'LUMEN_FFPROBE' in os.environ):
+        raise RuntimeError('Finder smoke requires an isolated home without media overrides')
+    tools = {}
+    for name, locate, expected in zip(('ffmpeg', 'ffprobe'), (ffmpeg_binary, ffprobe_binary),
+                                      PRIVATE_DIGESTS, strict=True):
+        path = Path(locate())
+        if path != private / name or path.resolve(strict=True) != path:
+            raise RuntimeError('Finder smoke did not resolve the private tool pair')
+        with path.open('rb') as binary:
+            digest = hashlib.file_digest(binary, 'sha256').hexdigest()
+        if digest != expected or Path(locate()) != path:
+            raise RuntimeError('Finder smoke tool identity changed')
+        version = subprocess.run([str(path), '-version'], check=True, capture_output=True,
+                                 stdin=subprocess.DEVNULL, timeout=8).stdout.splitlines()[0].split()
+        if version[:2] != [name.encode('ascii'), b'version']:
+            raise RuntimeError('Finder smoke tool role mismatch')
+        tools[name] = dict(version=version[2].decode('ascii'), sha256=digest)
+    return dict(path=os.environ['PATH'], overrides=False, saved=False, private=True, tools=tools)
+
+
 def _run(folder):
+    tools = _finder_tool_receipt() if os.environ.get('CUTCAT_REQUIRE_TOOL_SMOKE') == '1' else None
     from .caption_runtime import require_capability
     caption_runtime = require_capability()
     (folder / "caption-runtime.json").write_text(json.dumps(caption_runtime, indent=2), encoding="utf-8")
@@ -383,6 +418,8 @@ def _run(folder):
     engine = RenderEngine(timeout=60)
     try:
         output = engine.render(project, folder / 'output.mp4')
+        if tools is not None:
+            hd = engine.render(project, folder / 'finder-hd.mp4', output_size=(1920, 1080))
         # A real frozen retime render, separate from the screenshot baseline.
         from fractions import Fraction
         retimed = Project.from_dict(project.to_dict())
@@ -594,6 +631,12 @@ def _run(folder):
         if (Path(__file__).resolve().parent / 'assets/licenses/opencolorio/LICENSE').is_file():
             from .ocio_lut import runtime_smoke
             result['ocio'] = runtime_smoke()
+        if tools is not None:
+            if _finder_tool_receipt() != tools:
+                raise RuntimeError('Finder smoke environment changed during export')
+            with hd.open('rb') as movie:
+                result['external_pair'] = dict(tools, filename=hd.name,
+                                                sha256=hashlib.file_digest(movie, 'sha256').hexdigest())
         (folder / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         return 0
     finally:

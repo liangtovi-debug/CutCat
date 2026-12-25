@@ -321,7 +321,7 @@ def _decoder_failure_note(command, returncode, diagnostics, totals):
     }, sort_keys=True)
 
 
-def _run(command, budget, stdout_limit, stderr_limit, consume=None, *, input_data=None):
+def _run(command, budget, stdout_limit, stderr_limit, consume=None, *, input_data=None, env=None):
     """Bound both pipes, total bytes, wall clock and queued memory on all OSes."""
     budget.check()
     process = None
@@ -354,6 +354,7 @@ def _run(command, budget, stdout_limit, stderr_limit, consume=None, *, input_dat
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, bufsize=0, start_new_session=os.name != 'nt',
+                                   **({'env': env} if env is not None else {}),
                                    creationflags=(getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                                                   | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)))
         for index, pipe in enumerate((process.stdout, process.stderr)):

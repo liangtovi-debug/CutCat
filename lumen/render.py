@@ -1229,7 +1229,7 @@ class RenderEngine:
             _preflight_mac_export(output.parent)
             _cancel_check(cancel)()
         if not ffmpeg_available():
-            raise RenderError('Install FFmpeg and ffprobe and add them to PATH.')
+            raise RenderError('Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.')
         is_8k = output_size == UHD8_LANDSCAPE
         filter_complex_threads = 1 if is_8k else _composite_filter_threads(project)
         if timing.optical_flow:

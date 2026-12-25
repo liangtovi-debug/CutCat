@@ -71,16 +71,88 @@ def test_pacing_matches_real_grid_without_recutting_audio():
     relaxed=paced_lengths(lengths,end,'relax')
     assert median(relaxed[:8])<median(relaxed[-5:])
 
-def test_one_sentence_dense_shot_plan_uses_music_and_original_prompt(window,app,opened,tmp_path,monkeypatch):
+
+def _launch_reviewed(w, app, opened, prompt, calls, monkeypatch, record_property, *, timeout):
+    """Exercise real consent buttons with a separate deadline in each Cocoa modal loop."""
+    import json
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLabel, QPlainTextEdit, QPushButton
+    from lumen.i18n_widgets import QDialog
+    from test_quick_movie_ui import launch_sentence
+    from test_ui import pump_until
+
+    expected = {
+        'movieIntentConsent': ('movieApiPayload', 'confirmMovieApiSend', []),
+        'visualMovieConsent': ('visualMoviePayload', 'confirmVisualMovieSend', ['route']),
+    }
+    real_exec = QDialog.exec
+    events, failures = [], []
+    session = w.api_settings_session
+
+    def review(dialog):
+        name = dialog.objectName()
+        if name == 'sentenceMovieDialog':
+            return real_exec(dialog)
+        if name not in expected:
+            failures.append(('unexpected dialog', name))
+            return QDialog.DialogCode.Rejected
+        payload, button, prior = expected[name]
+        event = dict(dialog=name, clicks=0, accepted=0)
+        events.append(event)
+        dialog.accepted.connect(lambda: event.update(accepted=event['accepted'] + 1))
+
+        def fail(reason):
+            failures.append((name, reason))
+            dialog.reject()
+
+        def click():
+            try:
+                assert dialog.parentWidget() is w and dialog.isVisible()
+                assert app.activeModalWidget() is dialog
+                assert [e['dialog'] for e in events] == list(expected)[:len(events)]
+                assert calls == prior and w.api_settings_session is session
+                text = dialog.findChild(QPlainTextEdit, payload)
+                assert text.isReadOnly() and text.toPlainText() == prompt
+                labels = [x.text() for x in dialog.findChildren(QLabel)]
+                assert any(session.base_url in label and session.model in label for label in labels)
+                send = dialog.findChild(QPushButton, button)
+                assert send.isVisible() and send.isEnabled()
+                send.clicked.connect(lambda: event.update(clicks=event['clicks'] + 1))
+                send.click()
+            except BaseException as exc:
+                # Qt callbacks cannot propagate pytest assertions through exec().
+                fail(repr(exc))
+
+        def expire():
+            if 'result' not in event:
+                fail('Timed out waiting for real consent button and dialog acceptance')
+
+        QTimer.singleShot(0, dialog, click)
+        QTimer.singleShot(4000, dialog, expire)
+        result = real_exec(dialog)
+        event['result'] = 'accepted' if result == QDialog.DialogCode.Accepted else 'rejected'
+        if result != QDialog.DialogCode.Accepted or event['clicks'] != 1 or event['accepted'] != 1:
+            failures.append((name, 'Missing or duplicate click/acceptance'))
+        return result
+
+    try:
+        with monkeypatch.context() as consent:
+            consent.setattr(QDialog, 'exec', review)
+            launch_sentence(w, app, prompt)
+            pump_until(app, lambda: opened() or w.test_warnings or failures, timeout=timeout)
+    finally:
+        record_property('consent_events', json.dumps(dict(events=events, failures=failures)))
+    assert not failures, (events, failures)
+    assert [e['dialog'] for e in events] == list(expected), events
+
+
+def test_one_sentence_dense_shot_plan_uses_music_and_original_prompt(window,app,opened,tmp_path,monkeypatch,record_property):
     import json
     import wave
-    from PySide6.QtCore import QTimer, Qt
-    from PySide6.QtWidgets import QPushButton
+    from PySide6.QtCore import Qt
     from lumen import movie_plan_api
     from lumen.api_settings import validated_session
-    from lumen.i18n_widgets import QDialog
-    from test_ui import pump_until
-    from test_quick_movie_ui import install_media, launch_sentence
+    from test_quick_movie_ui import install_media
 
     fps=30
     sr=16000
@@ -124,19 +196,8 @@ def test_one_sentence_dense_shot_plan_uses_music_and_original_prompt(window,app,
         args=dict(segments=list(range(1,26)),seconds=20,orientation='keep',captions=False,pace='build')
         return normalize_tool_result(tool,[('create_paced_edit_draft',args)])
     monkeypatch.setattr(movie_plan_api,'generate_movie_plan',reply)
-    timer=QTimer(w)
-    def approve():
-        for name,button in [('movieIntentConsent','confirmMovieApiSend'),('visualMovieConsent','confirmVisualMovieSend')]:
-            dlg=next((x for x in w.findChildren(QDialog,name) if x.isVisible()),None)
-            if dlg is not None:
-                dlg.findChild(QPushButton,button).click()
-                return
-    timer.timeout.connect(approve)
-    timer.start(10)
     before=w.project.to_dict()
-    launch_sentence(w,app,original)
-    pump_until(app,lambda:opened() or w.test_warnings,timeout=50)
-    timer.stop()
+    _launch_reviewed(w, app, opened, original, calls, monkeypatch, record_property, timeout=50)
     assert not w.test_warnings,w.test_warnings
     result,=opened()
     assert result.window() is w.window() and w.project.to_dict()==before
@@ -158,20 +219,17 @@ def test_one_sentence_dense_shot_plan_uses_music_and_original_prompt(window,app,
     (None, [225, 465, 705]),
 ])
 def test_one_sentence_music_cut_follows_recorded_accents(
-        window, app, opened, tmp_path, monkeypatch, request, strong_phase, expected_cuts):
+        window, app, opened, tmp_path, monkeypatch, record_property, strong_phase, expected_cuts):
     """Only pulse strength changes; the real UI must not fit a plain BPM grid."""
     import json
     import wave
 
-    from PySide6.QtCore import QTimer, Qt
-    from PySide6.QtWidgets import QPushButton
+    from PySide6.QtCore import Qt
 
     from lumen import asr, movie_plan_api
     from lumen.api_settings import validated_session
     from lumen.audio_beat import SAMPLE_RATE
-    from lumen.i18n_widgets import QDialog
-    from test_quick_movie_ui import install_media, launch_sentence
-    from test_ui import pump_until
+    from test_quick_movie_ui import install_media
 
     fps = 60
     frames_per_shot = fps * 6
@@ -222,25 +280,8 @@ def test_one_sentence_music_cut_follows_recorded_accents(
             segments=order, seconds=16, orientation='keep', captions=False, pace='steady'))])
 
     monkeypatch.setattr(movie_plan_api, 'generate_movie_plan', model_reply)
-    timer = QTimer(w)
-
-    def approve():
-        for name, button in [('movieIntentConsent', 'confirmMovieApiSend'),
-                             ('visualMovieConsent', 'confirmVisualMovieSend')]:
-            dialog = next((x for x in w.findChildren(QDialog, name) if x.isVisible()), None)
-            if dialog is not None:
-                dialog.findChild(QPushButton, button).click()
-                return
-
-    timer.timeout.connect(approve)
-    timer.start(10)
-    request.addfinalizer(timer.stop)
     before = w.project.to_dict()
-    try:
-        launch_sentence(w, app, prompt)
-        pump_until(app, lambda: opened() or w.test_warnings, timeout=55)
-    finally:
-        timer.stop()
+    _launch_reviewed(w, app, opened, prompt, calls, monkeypatch, record_property, timeout=55)
     assert not w.test_warnings, w.test_warnings
     assert calls == ['route', 'visual']
     result, = opened()

@@ -69,17 +69,25 @@ def resolve_sources(project, picked, args):
     return videos, music
 
 
-def quick_soundtrack(source, ids, sound_id, seconds, orientation, cancel, progress):
+def quick_soundtrack(source, ids, sound_id, seconds, orientation, cancel, progress, *, rhythm=None):
     """Fit an ordered assembly to a measured grid, without claiming visual analysis."""
+    if rhythm is not None:
+        from .movie_rhythm import snapshot, check_sources, LENGTH
+        sources = snapshot(m for m in source.media if m.id in ids or m.id == sound_id)
     _, music = resolve_sources(source, (), dict(media_ids=list(ids), music_ids=[sound_id]))
     sound = next(m for m in source.media if m.id == music[0])
     draft = build_movie_draft(source, ids, orientation=orientation)
     before = _fingerprint(draft.media)
-    profiles = prepare_music(draft, ids, (sound,), cancel=cancel, progress=progress)
+    profiles = prepare_music(draft, ids, (sound,), cancel=cancel, progress=progress,
+                             **({'rhythm': rhythm} if rhythm is not None else {}))
     _cancelled(cancel)
     budget = int(seconds * draft.fps) if seconds is not None else min(
         draft.duration_frames, profiles[0].available)
-    pulse, lengths = fit_music(profiles, [c.duration for c in draft.clips], budget, draft.fps)
+    pulse, lengths = fit_music(profiles, [c.duration for c in draft.clips], budget, draft.fps,
+                               allow_short_soundtrack=rhythm is not None and seconds is None,
+                               cancel=cancel)
+    if rhythm is not None and seconds is not None and sum(lengths) != budget:
+        raise ValueError(LENGTH)
     start = 0
     for clip, length in zip(draft.clips, lengths, strict=True):
         clip.start, clip.duration = start, length
@@ -87,6 +95,10 @@ def quick_soundtrack(source, ids, sound_id, seconds, orientation, cancel, progre
     if before != _fingerprint(draft.media):
         raise ValueError(STALE)
     attach_soundtrack(draft, pulse)
+    if rhythm is not None:
+        check_sources(sources)
+        draft._measured_sources = sources
+    _cancelled(cancel)
     return draft
 
 

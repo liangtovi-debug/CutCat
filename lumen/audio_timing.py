@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 SAMPLE_RATE = 48000
 AUDIO_TIMING_ALGORITHM = 'rubberband-r2-short-mixed-together-48k-512pad-v1'
+PROJECT_OFFSET_POLICY = 'first-audio-stream-project-origin-v1'
 RUBBERBAND_START_PAD = 512
 # Feed bounded *silence*, never extra source content, through the tempo filters
 # so their processing windows can flush. Only the exact output budget is emitted.
@@ -63,6 +64,21 @@ def _offset(value: int | float | Fraction) -> Fraction:
         # Probe timestamps are decimal seconds; avoid the binary float fraction.
         return Fraction(str(value))
     return Fraction(value)
+
+
+def project_audio_offset(item, *, has_video, has_audio, measured):
+    """Keep an audio-only project's leading delay/trim across a source reprobe.
+
+    For a standalone audio file the first stream is its own time origin, so
+    its physical offset is exactly zero. Only a project can supply a relative
+    shift there. Never apply that rule to video with a real A/V timestamp,
+    changed stream types, generated audio or an unexpectedly nonzero probe.
+    """
+    if (not has_video and has_audio and not item.has_video and item.has_audio
+            and measured == 0 and not item.compound_id and not item.sound_provenance
+            and not item.speech_provenance):
+        return item.audio_offset
+    return measured
 
 
 def _tempo_decimal(value: Fraction) -> str:

@@ -83,12 +83,12 @@ def _review(request, images, tool):
     from .movie_visual_plan import MUSIC_SYNC, VISUAL_PACING
     if (type(request) is not str or not request.strip() or len(request) > 420
             or type(tool) is not MovieToolSpec or tool.stage != 'visual'
-            or type(tool.context) is not str or len(tool.context) > 16384
+            or type(tool.context) is not str or len(tool.context) > 16384 or len(tool.context.encode()) > 16384
             or type(images) is not tuple or not 1 <= len(images) <= 40):
         raise ValueError()
     context = _json(tool.context)
     allowed = {'fps', 'candidates', 'sample_frames', 'images_per_candidate', 'candidate_fields',
-               'pacing', 'music_sync', 'music_shot_limits'}
+               'pacing', 'music_sync', 'music_shot_limits', 'rhythm_evidence'}
     if (not isinstance(context, dict) or not set(context) <= allowed
             or context['candidate_fields'] != ['id','source','start_frame','end_frame_exclusive']
             or len(context['fps']) != 2 or any(type(n) is not int or n <= 0 for n in context['fps'])):
@@ -105,6 +105,9 @@ def _review(request, images, tool):
                    or not 1 <= row[0] <= 120 or not 0 <= row[1] <= len(reviewed)
                    for row in context.get('music_shot_limits', []))):
         raise ValueError()
+    if 'rhythm_evidence' in context:
+        from .movie_rhythm_evidence import validate_context
+        validate_context(context, images)
     return reviewed
 
 

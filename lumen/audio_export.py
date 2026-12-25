@@ -13,7 +13,7 @@ from pathlib import Path
 from . import media_process as subprocess
 from .audio_components import clip_emits_source_audio
 from .audio_mix import compile_audio_mix
-from .audio_timing import compile_audio_timing, ensure_retime_audio_capability
+from .audio_timing import compile_audio_timing, ensure_retime_audio_capability, project_audio_offset
 from .media import ffmpeg_binary, probe
 from .render import ExportCancellation, RenderCancelled, verify_generated_sources
 
@@ -158,7 +158,9 @@ def export_project_audio(
         if item.has_video != fresh.has_video:
             raise ValueError('An audio source no longer matches its recorded stream types.')
         exact_pcm = item.sound_provenance or (item.speech_provenance and item.speech_provenance.sample_count)
-        media_map[mid] = replace(item, path=str(source), audio_offset=fresh.audio_offset,
+        offset = project_audio_offset(item, has_video=fresh.has_video, has_audio=fresh.has_audio,
+                                      measured=fresh.audio_offset)
+        media_map[mid] = replace(item, path=str(source), audio_offset=offset,
                                  decoded_video_end_num=fresh.decoded_video_end_num,
                                  decoded_video_end_den=fresh.decoded_video_end_den,
                                  duration=item.duration if exact_pcm else fresh.duration)

@@ -843,7 +843,7 @@ class RenderEngine:
                         project, self._cache_dir.name, self.timeout, cancel, RenderError, RenderCancelled)
             except CaptionRenderError as exc:
                 raise RenderError(str(exc)) from exc
-        from .audio_timing import ensure_retime_audio_capability
+        from .audio_timing import ensure_retime_audio_capability, project_audio_offset
         fps = project.fps_num / project.fps_den
         rate = f'{project.fps_num}/{project.fps_den}'
         duration = ((range_end - range_start) if frame_window is not None else project.duration_frames) / fps
@@ -902,7 +902,12 @@ class RenderEngine:
                 probe_options = self._probe_options(cancel, frame_window)
                 if m.input_encoding == 'apple_log_bt2020':
                     probe_options['input_encoding'] = m.input_encoding
-                checked[m.id] = probe(source_path, **probe_options)
+                fresh = probe(source_path, **probe_options)
+                if not m.has_video and m.has_audio and (fresh.has_video or not fresh.has_audio):
+                    raise RenderError('An audio source no longer matches its recorded stream types.')
+                offset = project_audio_offset(m, has_video=fresh.has_video, has_audio=fresh.has_audio,
+                                              measured=fresh.audio_offset)
+                checked[m.id] = fresh if offset == fresh.audio_offset else replace(fresh, audio_offset=offset)
                 check_cancel()
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(source_path)]
         refreshed = replace(project, media=[
@@ -1724,12 +1729,13 @@ class RenderEngine:
         # Stat metadata is insufficient for imported assets: always re-hash the
         # manifest and its PNG dependencies before returning even a cache hit.
         self._verify_overlay_sources(project, cancel)
-        from .audio_timing import AUDIO_TIMING_ALGORITHM
+        from .audio_timing import AUDIO_TIMING_ALGORITHM, PROJECT_OFFSET_POLICY
         from .audio_gain import AUDIO_GAIN_ALGORITHM_ID
         from .restoration import RESTORATION_ALGORITHM
         from .clip_composite import COMPOSITE_ALGORITHM
         fingerprint = {'project': project.to_dict(), 'retime_sampler': 'project-grid-floor-v1',
                        'audio_retime': AUDIO_TIMING_ALGORITHM,
+                       'audio_origin': PROJECT_OFFSET_POLICY,
                        'audio_gain': AUDIO_GAIN_ALGORITHM_ID,
                        'restoration': RESTORATION_ALGORITHM, 'sources': []}
         if getattr(project, 'video_transitions', []):

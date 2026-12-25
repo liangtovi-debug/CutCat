@@ -34,7 +34,8 @@ import numpy as np
 
 from .audio_true_peak import TruePeakEstimator
 from .audio_mix import compile_audio_mix, ordered_clips
-from .audio_timing import AUDIO_TIMING_ALGORITHM, SAMPLE_RATE, compile_audio_timing
+from .audio_timing import (AUDIO_TIMING_ALGORITHM, PROJECT_OFFSET_POLICY, SAMPLE_RATE,
+                           compile_audio_timing, project_audio_offset)
 from .file_identity import is_plain_file, path_matches_descriptor, same_file_state
 from .media import ffmpeg_binary, ffprobe_binary
 
@@ -183,6 +184,7 @@ def _settings(project):
                 'master_gain_db': float(project.master_gain_db),
                 'audio_strips': {key: asdict(strip) for key, strip in project.audio_strips.items()},
                 'clips': rows, 'media': entries, 'timing_algorithm': AUDIO_TIMING_ALGORITHM,
+                'audio_origin': PROJECT_OFFSET_POLICY,
                 'analysis_algorithm': ANALYSIS_ALGORITHM,
                 'mix_order_algorithm': AUDIO_MIX_ORDER_ALGORITHM,
                 'audio_gain_algorithm': AUDIO_GAIN_ALGORITHM_ID}
@@ -446,6 +448,9 @@ def _probe(path, item, budget, limits):
             raise ValueError
         anchor = float(videos[0].get('start_time', first.get('start_time', 0))) if videos else float(first.get('start_time', 0))
         offset = float(first.get('start_time', anchor)) - anchor
+        if bool(videos) != item.has_video:
+            raise ValueError
+        offset = project_audio_offset(item, has_video=bool(videos), has_audio=True, measured=offset)
         if not math.isfinite(offset) or abs(offset - item.audio_offset) > 1e-9:
             raise ValueError
         # Reproduce media._probe's source-duration rule without decoding any

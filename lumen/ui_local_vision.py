@@ -15,6 +15,7 @@ from .movie_local_vision import LocalVisionSession, generate_local_visual_plan, 
 from .movie_model_plan import MovieRequestUnsupported, _fingerprint, check_movie_inputs
 from .movie_tools import movie_tool_spec
 from .movie_visual_plan import build_visual_movie_with_timing, prepare_visual_movie
+from .ui_rhythm import draft_ready, rhythm_context
 
 VISION_DEFAULT = 'Choose pictures for an emotional montage. Set the length and pacing to suit the footage.'
 LOCAL_SOURCE = 'Use self-contained local media files for local vision.'
@@ -64,7 +65,7 @@ def add_fields(window, choice, layout, notes, *, agent, replace):
 
 
 def vision_context(w):
-    return w._agent_context(), w._vision_epoch, w.movie_engine_choice.currentData()
+    return w._agent_context(), w._vision_epoch, w.movie_engine_choice.currentData(), rhythm_context(w)
 
 
 def _files(project, ids):
@@ -129,9 +130,19 @@ class LocalVisionFlow:
             raise ValueError('Remove the API key from your request.')
         self.ids = tuple(w._movie_media_ids())
         self.sound = _validate_request(w, request, self.ids, replace)
+        self.rhythm_state = rhythm_context(w)
+        self.rhythm = self.rhythm_state[0] if self.sound else None
         self.request, self.replace = request, replace
         self.source = deepcopy(w.project)
-        self.files = _files(self.source, self.ids + ((self.sound,) if self.sound else ()))
+        selected = self.ids + ((self.sound,) if self.sound else ())
+        self.rhythm_files = ()
+        if self.rhythm:
+            from .movie_rhythm import snapshot, CHANGED
+            try:
+                self.rhythm_files = snapshot(m for m in self.source.media if m.id in selected)
+            except (ValueError, OSError):
+                raise ValueError(tr(CHANGED)) from None
+        self.files = _files(self.source, selected)
         self.generation = w._job_generation
         self.context = w._agent_context()
         self.invoker = w._mcp_invoker
@@ -153,11 +164,15 @@ class LocalVisionFlow:
         return (not w.closing and w._preview_tab_is_current() and w._job_generation == self.generation
                 and w._local_vision_session is self.config and w._vision_epoch == self.epoch
                 and w.movie_engine_choice.currentData() == 'local_vision'
+                and self.rhythm_state == rhythm_context(w)
                 and self.document == self._document(w)
                 and self.context == w._agent_context() and w.project == self.source)
 
     def check_files(self, visual=None):
         try:
+            if self.rhythm:
+                from .movie_rhythm import check_sources
+                check_sources(self.rhythm_files)
             for path, old in self.files.values():
                 new = path.lstat()
                 if not is_plain_file(new) or not same_file_state(old, new):
@@ -213,7 +228,8 @@ class LocalVisionFlow:
         except FinalFramePreviewError:
             raise ValueError(LOCAL_SOURCE) from None
         visual = prepare_visual_movie(self.source, self.ids, self.request, cancel=cancel, progress=progress,
-                                      music_ids=(self.sound,) if self.sound else None)
+                                      music_ids=(self.sound,) if self.sound else None,
+                                      **({'rhythm': self.rhythm} if self.rhythm else {}))
         if tuple(p.media.id for p in visual.music) != ((self.sound,) if self.sound else ()):
             raise ValueError(STALE)
         self.check_files(visual)
@@ -221,7 +237,14 @@ class LocalVisionFlow:
 
     def review(self, visual):
         w = self.window
-        tool = movie_tool_spec(visual.plan.prompt, 'visual')
+        if self.rhythm:
+            try:
+                tool = movie_tool_spec(visual.plan.prompt, 'visual', local_rhythm=True)
+            except (ValueError, KeyError, TypeError, OverflowError):
+                w.statusBar().showMessage(tr('Rhythm evidence could not be verified. No pictures were sent.'), 12000)
+                return
+        else:
+            tool = movie_tool_spec(visual.plan.prompt, 'visual')
         state = w._dialog_state()
         if not w._approve_visual_movie(self.config, visual, self.request, tool, replace_timeline=self.replace):
             return
@@ -239,7 +262,7 @@ class LocalVisionFlow:
                                                tool=tool, cancel=cancel, before_send=still_approved)
             still_approved()
             try:
-                draft, _ = build_visual_movie_with_timing(visual, reply)
+                draft, _ = build_visual_movie_with_timing(visual, reply, cancel=cancel)
             except MovieRequestUnsupported:
                 raise ValueError(UNSUPPORTED) from None
             check_visual_result(self.request, draft, source=self.source)
@@ -254,7 +277,7 @@ class LocalVisionFlow:
             return draft
 
         def show(draft):
-            if not self._ready(visual):
+            if not self._ready(visual) or (self.rhythm and not draft_ready(w, draft, self.rhythm_files)):
                 return
             note = tr(RESULT, seconds=f'{float(draft.duration_frames / draft.fps):.3f}')
             if self.sound:

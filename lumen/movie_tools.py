@@ -47,6 +47,11 @@ class MovieToolSpec:
             tools = (('create_paced_edit_draft',
                       '按镜头情绪顺序剪辑。build 逐步加快；steady 均衡；relax 逐步放慢。', _PACED),
                      *DRAFT_TOOLS) if 'pacing' in context else DRAFT_TOOLS
+            if 'rhythm_evidence' in context:
+                hint = (' 可参考音频实测起音和乐段能量的时间采样选择镜头。'
+                        '同镜头两张取样图的平均色差仅表示画面变化，不能据此断定情绪或动作峰值。')
+                tools = tuple((name, desc + hint if name != 'unsupported_edit' else desc, schema)
+                              for name, desc, schema in tools)
             if _reviewed(context):
                 return tuple((name, desc, {**schema, 'properties': {**schema['properties'],
                     'anchor_frames': {'type': 'array', 'minItems': 1, 'maxItems': MAX_VISUAL_SAMPLES,
@@ -65,7 +70,7 @@ def _reviewed(context):
                                context.get('images_per_candidate'))
 
 
-def movie_tool_spec(prompt, stage):
+def movie_tool_spec(prompt, stage, *, local_rhythm=False):
     """Use only the app-generated candidate metadata, not the old prose or request wrapper."""
     data = json.loads(prompt.rpartition('\n')[2],object_pairs_hook=_object_no_duplicates)
     keys = ('fps','candidates','music_sync','music_shot_limits','pacing','images_per_candidate','sample_frames') if stage=='visual' else ('fps','transcript','sampled_source_frame_ranges','automatic')
@@ -75,6 +80,13 @@ def movie_tool_spec(prompt, stage):
         context['candidate_fields'] = ['id','source','start_frame','end_frame_exclusive']
     else:
         context['transcript_fields'] = ['id','source','start_frame','end_frame_exclusive','text']
+    if local_rhythm:
+        # Opt-in only for the explicitly reviewed loopback picture workflow.
+        from .movie_rhythm_evidence import validate_context
+        if local_rhythm is not True or stage != 'visual':
+            raise ValueError()
+        context['rhythm_evidence'] = data.get('rhythm_evidence')
+        validate_context(context)
     return MovieToolSpec(stage,json.dumps(context,ensure_ascii=False,separators=(',',':')))
 
 

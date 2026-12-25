@@ -99,6 +99,7 @@ from .ui_loudness_proposal import close_loudness_proposal
 from .ui_source_viewer import open_source_viewer, invalidate_source_viewer, stop_source_audition
 from .ui_quick_monitor import QuickMonitor
 from .ui_quick_movie import MOVIE_ENGINES, QuickMovieMixin, ONE_SENTENCE, ONE_CLICK
+from .ui_rhythm import refresh_rhythm_hint, rhythm_error
 
 
 from .ui_style import STYLE, apply_ui_layout_tokens
@@ -4085,6 +4086,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if hasattr(self, 'quick_movie_button'):
             self.quick_movie_button.setText(tr(ONE_CLICK))
             self.quick_movie_button.setToolTip(tr('Use selected videos (or all imported videos) to build an editable movie draft; AI models decide optimal duration automatically.'))
+            refresh_rhythm_hint(self)
         self.refresh_workspace_notice()
         self._retranslate_clip_identity_headers()
         self.refresh_timeline_markers()
@@ -5103,6 +5105,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus["Settings"].addAction(self.component_setup_action)
         menus['Settings'].addAction(self.proxy_media_action)
         if sys.platform == 'darwin':
+            from .ui_rhythm import TITLE as RHYTHM_TITLE, open_rhythm
+            self.rhythm_action = menus['Settings'].addAction(
+                tr(RHYTHM_TITLE), lambda: open_rhythm(self))
+            self.rhythm_action.setObjectName('movieRhythmSettings')
+            self.quick_movie_button.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+            self.quick_movie_button.addAction(self.rhythm_action)
+            refresh_rhythm_hint(self)
             from .ui_work_cache import TITLE as CACHE_TITLE, open_work_cache
             self.work_cache_action = menus['Settings'].addAction(
                 tr(CACHE_TITLE), lambda: open_work_cache(self))
@@ -7435,7 +7444,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         job._is_current = current
         job.progress.connect(lambda p: self._update_job_progress(job, p))
         job.result.connect(lambda value: success(value) if not job.cancel.is_set() and not self.closing and current() else None)
-        job.failed.connect(lambda msg: QMessageBox.warning(self, tr('{task} failed', task=label), tr_error(msg)) if not job.cancel.is_set() and not self.closing and current() else None)
+        describe = rhythm_error if kind in ('quick_soundtrack', 'local_vision') else tr_error
+        job.failed.connect(lambda msg: QMessageBox.warning(self, tr('{task} failed', task=label), describe(msg)) if not job.cancel.is_set() and not self.closing and current() else None)
         job.finished.connect(lambda: self.job_finished(job, kind))
         # Install caller-owned lifecycle state before even an immediate worker
         # result can emit finished. Late connections can miss that signal.
@@ -8235,6 +8245,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 source_clips = {c.id for c in self.project.clips if c.media_id == media.id}
                 has_detected_beats = any(m.soundtrack_clip_id in source_clips
                                          for m in self.project.timeline_markers)
+                from .audio_timing import project_audio_offset
+                replacement.audio_offset = project_audio_offset(
+                    media, has_video=replacement.has_video, has_audio=replacement.has_audio,
+                    measured=replacement.audio_offset)
                 if has_detected_beats and abs(replacement.audio_offset - media.audio_offset) > 1e-6:
                     raise ValueError(
                         'The replacement audio starts at a different time. '

@@ -41,6 +41,7 @@ class MusicPulse:
     available: int
     media: Media = field(repr=False)
     fingerprint: tuple = field(repr=False)
+    evidence: dict | None = field(default=None, repr=False, compare=False)
 
 
 _BASS_BLOCK = SAMPLE_RATE // 100  # 10 ms analysis / timestamp step
@@ -151,8 +152,11 @@ def _broadband_pulse(pcm, fps):
     return bpm, confidence, tuple((f, s/scale) for f,s in sorted(found.items()))
 
 
-def prepare_music(project, picked, explicit, *, cancel, progress):
+def prepare_music(project, picked, explicit, *, cancel, progress, rhythm=None):
     """Analyze at most eight local sources, first two minutes per source."""
+    if rhythm is not None:
+        from .movie_rhythm import measured_profile
+        return (measured_profile(project, explicit, rhythm, cancel, progress),)
     from pathlib import Path
     sources = explicit or tuple(m for m in project.media if m.id in picked and m.has_audio)
     profiles = []
@@ -237,7 +241,49 @@ def music_shot_limits(profiles, fps, candidate_count):
     return steps
 
 
-def fit_music(profiles, lengths, budget, fps, *, pace='steady', allow_short_soundtrack=False):
+def _section_targets(sections, nominal, end, fps):
+    """Warp nominal cut goals, never alter the set of measured attacks.
+
+    A reliable high-energy interval receives up to twice the cut density.
+    Other intervals keep unit weight. The inverse of the integrated weight
+    maps each nominal cut to its preferred time; source caps remain hard.
+    """
+    if len(nominal) < 4:
+        return ()
+    regions = []
+    left = 0
+    area = 0.
+    for start, stop, role, energy, confidence in sections:
+        if start >= end:
+            break
+        stop = min(end, stop)
+        if role != 'high' or confidence < .75 or energy < .60 or stop-start < float(fps):
+            continue
+        if start > left:
+            regions.append((left, start, area, 1.))
+            area += start - left
+        weight = 1. + energy
+        regions.append((start, stop, area, weight))
+        area += weight * (stop-start)
+        left = stop
+    if not regions:
+        return ()
+    if left < end:
+        regions.append((left, end, area, 1.))
+        area += end-left
+    out = []
+    index = position = 0
+    for duration in nominal:
+        position += duration
+        at = position * area / end
+        while index+1 < len(regions) and regions[index+1][2] <= at:
+            index += 1
+        left, right, before, weight = regions[index]
+        out.append(min(right, left + (at-before) / weight))
+    return tuple(out)
+
+
+def fit_music(profiles, lengths, budget, fps, *, pace='steady', allow_short_soundtrack=False, cancel=None):
     """Keep the model's order; select measured cut locations and favor stronger accents."""
     desired_end = min(sum(lengths), budget)
     if len(lengths) < 2 or desired_end < len(lengths):
@@ -260,9 +306,23 @@ def fit_music(profiles, lengths, budget, fps, *, pace='steady', allow_short_soun
         peak = max(accent for _, accent in grid)
         if peak > 0:
             grid = [(frame, accent / peak) for frame, accent in grid]
+        # A confident energy transition is a *secondary* preference only:
+        # never add a frame to the attack list or authorize a synthetic beat.
+        targets = ()
+        enhanced = pulse.evidence is not None
+        if enhanced:
+            _cancelled(cancel)
+            accents = {left for left, _, role, _, confidence in pulse.evidence.get('sections', ())
+                       if confidence >= .75 and role in ('high', 'build', 'release') and 0 < left < end}
+            grid = [(frame, weight + (.05 if frame in accents else 0.)) for frame, weight in grid]
+            # Protect the background worker from pathological dense input.
+            comparisons_left = 2_000_000
+            targets = _section_targets(pulse.evidence.get('sections', ()), nominal, end, fps)
         states = {0: (0.,())}
         for i,(cap,wanted,short) in enumerate(zip(lengths,nominal,minimum)):
             following = {}
+            if targets:
+                wanted = targets[i] - (targets[i-1] if i else 0)
             endpoints = ([(f,0.) for f in sorted({min(end,p+cap) for p in states})]
                          if i == len(lengths)-1 else grid)
             # Use stronger measured accents at changes in cutting density.
@@ -274,13 +334,19 @@ def fit_music(profiles, lengths, budget, fps, *, pace='steady', allow_short_soun
             previous_frames = sorted(states)
             for target, accent in endpoints:
                 choose = None
+                alignment = ((target-targets[i])/max(1., float(fps)))**2 if targets else 0.
                 first = bisect_left(previous_frames,target-cap)
                 stop = bisect_right(previous_frames,target-short)
+                if enhanced:
+                    _cancelled(cancel)
+                    comparisons_left -= max(0, stop-first)
+                    if comparisons_left < 0:
+                        raise MusicFitError(NO_FIT)
                 for previous in previous_frames[first:stop]:
                     cost,cuts = states[previous]
                     elapsed = target-previous
                     penalty = ((elapsed-wanted)/max(1.,float(fps)))**2
-                    candidate = (cost+penalty-accent_weight*accent, cuts+(target,))
+                    candidate = (cost+penalty+alignment-accent_weight*accent, cuts+(target,))
                     if choose is None or candidate < choose:
                         choose = candidate
                 if choose is not None:
@@ -289,8 +355,11 @@ def fit_music(profiles, lengths, budget, fps, *, pace='steady', allow_short_soun
             if not states:
                 break
         if states:
+            # Never truncate an enhanced edit with an explicit target length.
             close = [(end-f,cost,cuts)
-                     for f,(cost,cuts) in states.items() if end-f <= max(float(fps),end*.20)]
+                     for f,(cost,cuts) in states.items()
+                     if end-f <= (0 if pulse.evidence is not None and not allow_short_soundtrack
+                                  else max(float(fps),end*.20))]
             if not close:
                 continue
             shortfall,cost,cuts = min(close)

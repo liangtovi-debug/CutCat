@@ -656,7 +656,8 @@ class RenderEngine:
 
     def _compile(self, project, cancel=None, progress=None, export_profile='h264_8bit', *,
                  filter_complex_threads=1, frame_window=None, delivery_filters="", overlay_flow_timing=None,
-                 delivery_window=None, _compound_depth: int = 0, _monitor_still=False):
+                 delivery_window=None, _compound_depth: int = 0, _monitor_still=False,
+                 serial_segments=None):
         check_cancel = _cancel_check(cancel)
         check_cancel()
         if type(filter_complex_threads) is not int or filter_complex_threads not in (1, 2, 4):
@@ -868,6 +869,8 @@ class RenderEngine:
                            self._graded_segment(m, clip, project, cancel, prepared_stabilization=prepared)
                            if prepared is not None else self._graded_segment(m, clip, project, cancel))
                 inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(segment)]
+                if serial_segments is not None:
+                    serial_segments.add(str(segment))
             if progress:
                 progress((.4 if assets else .6) * (index + 1) / len(clips))
         transition_inputs = {}
@@ -1284,7 +1287,12 @@ class RenderEngine:
             verify_publication = publication_guard(project, frame_window=frame_window if preview else None)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
+        from .render_command import needs_serial_ffv1
         delivery_args = {'delivery_filters': delivery} if delivery else {}
+        serial_segments = None
+        if needs_serial_ffv1(profile.key) and video_bitrate_kbps is None and not preview:
+            serial_segments = set()
+            delivery_args['serial_segments'] = serial_segments
         delivery_window = None if preview else frame_window
         if frame_window is not None:
             delivery_args['frame_window' if preview else 'delivery_window'] = frame_window
@@ -1398,7 +1406,8 @@ class RenderEngine:
                                '-movflags', '+faststart+write_colr' if main10 else '+faststart',
                                '-progress', progress_path, '-nostats', temporary]
                     command = render_command(prefix, inputs, graph, suffix, self._cache_dir.name,
-                                             self._cache_lock, force_file=file_graph)
+                                             self._cache_lock, force_file=file_graph,
+                                             serial_segments=serial_segments)
                     _cancel_check(cancel)()
                     process = job.watch(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log))
                     began = time.monotonic()

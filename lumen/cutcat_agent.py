@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from PIL import Image
 
-from .api_settings import ApiSettingsSession
+from .api_settings import ApiSettingsSession, DEFAULT_API_BASE_URL
 from . import movie_plan_api as transport
 from .movie_model_plan import _object_no_duplicates
 from .face_detect import detect_faces_rgb_u8
@@ -31,6 +31,13 @@ from .mcp_server import COLOR_LOOK_PRESETS, CutCatMCPHandler, MCP_TOOLS
 
 
 FREEFALL_PROVIDER_PRESETS: tuple[dict[str, str], ...] = (
+    {
+        'id': 'default',
+        'label': 'CutCat Default (holydreamshome.com)',
+        'base_url': DEFAULT_API_BASE_URL,
+        'default_model': '',
+        'note': 'Default OpenAI-compatible API endpoint (https://holydreamshome.com/v1)',
+    },
     {
         'id': 'openai',
         'label': 'OpenAI (GPT-4o / o3)',

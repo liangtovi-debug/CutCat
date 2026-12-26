@@ -401,10 +401,15 @@ class RenderEngine:
             fingerprint += list(_lut_fingerprint(clip.grade.lut_path))
         from .beauty import BEAUTY_ALGORITHM, apply_beauty_rgb, has_active_beauty
         beauty_active = has_active_beauty(clip)
+        from .cinema_optics import apply_cinema_optics_rgb, CinemaOpticsSettings
+        optics_spec = getattr(clip, 'optics', None)
+        optics_spatial = isinstance(optics_spec, CinemaOpticsSettings) and optics_spec.has_spatial_effect()
         from .foreground_matting import cutout_spans
         cutouts = cutout_spans(project, clip)
         if beauty_active:
             fingerprint.append((BEAUTY_ALGORITHM, clip.beauty.to_dict()))
+        if optics_spatial:
+            fingerprint.append(('cinema-optics-v1', optics_spec.to_dict()))
         if cutouts:
             from .foreground_matting import model_path
             model = model_path()
@@ -544,6 +549,13 @@ class RenderEngine:
                     beauty_tracker = FaceTrackSmoother(alpha=0.60, hold_frames=3)
                     bridge_options['post_grade_transform'] = partial(
                         apply_beauty_rgb, settings=beauty_spec, tracker=beauty_tracker)
+                if optics_spatial:
+                    prev_post = bridge_options.get('post_grade_transform')
+                    opt_copy = deepcopy(optics_spec)
+                    def _with_optics(frame_rgb, _prev=prev_post, _opt=opt_copy):
+                        res = _prev(frame_rgb) if _prev is not None else frame_rgb
+                        return apply_cinema_optics_rgb(res, _opt)
+                    bridge_options['post_grade_transform'] = _with_optics
                 if cutouts:
                     from .foreground_matting import portrait_alpha_transform
                     bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)
@@ -947,7 +959,7 @@ class RenderEngine:
         for index, clip in enumerate(clips):
             check_cancel()
             m = checked[clip.media_id]
-            if clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
+            if getattr(clip, 'enabled', True) and clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
                 graded_inputs[index] = len(clips) + len(graded_inputs)
                 prepared = stabilized_clips.get(clip.id)
                 segment = (self._graded_segment(m, clip, project, cancel,
@@ -969,7 +981,8 @@ class RenderEngine:
         if not profile.high_bit:
             for index, clip in enumerate(clips):
                 m = checked[clip.media_id]
-                if (clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video
+                if (getattr(clip, 'enabled', True) and clip.id not in sound_only
+                        and project.is_video_track(clip.track) and m.has_video
                         and clip.mask.is_active() and clip.mask.shape == 'bezier'):
                     check_cancel()
                     local_start = max(0, range_start - clip.start) if frame_window is not None else 0
@@ -987,7 +1000,7 @@ class RenderEngine:
             check_cancel()
             m = checked[clip.media_id]
             start, source, length = clip.start / fps, clip.source_in / fps, clip.duration / fps
-            if clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
+            if getattr(clip, 'enabled', True) and clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
                 gate = f'gte(n,{clip.start - range_start})*lt(n,{clip.start + clip.duration - range_start})'
                 local_start = max(0, range_start - clip.start)
                 placement = max(clip.start, range_start) - range_start
@@ -1053,6 +1066,9 @@ class RenderEngine:
                 if shutter_angle >= 5.0 and not profile.high_bit:
                     from .motion_blur import motion_blur_filters
                     vf += motion_blur_filters(shutter_angle)
+                if not profile.high_bit and getattr(clip, 'optics', None) is not None:
+                    from .cinema_optics import deflicker_filters
+                    vf += deflicker_filters(clip.optics)
                 render_effects = [e for e in getattr(clip, 'effects', []) if e.kind != 'portrait_cutout']
                 # Keep the straight matte independent of RGB-only filters.
                 # Spatial and chroma keys may replace alpha, so multiply their

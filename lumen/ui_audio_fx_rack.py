@@ -221,6 +221,16 @@ class AudioFxRackDialog(QDialog):
             self.voice_combo.addItem(tr(ve.capitalize()), ve)
         self.voice_combo.setCurrentIndex(max(0, self.voice_combo.findData(self._rack.voice_effect)))
         form.addRow(tr('Voice Changer Effect'), self.voice_combo)
+
+        self.pitch_spin = QDoubleSpinBox()
+        self.pitch_spin.setRange(-12.0, 12.0); self.pitch_spin.setSingleStep(0.5); self.pitch_spin.setSuffix(' st')
+        self.pitch_spin.setValue(float(getattr(self._rack, 'pitch_semitones', 0.0)))
+        form.addRow(tr('Pitch shift (semitones)'), self.pitch_spin)
+
+        self.pan_spin = QDoubleSpinBox()
+        self.pan_spin.setRange(-1.0, 1.0); self.pan_spin.setSingleStep(0.1)
+        self.pan_spin.setValue(float(getattr(self._rack, 'pan', 0.0)))
+        form.addRow(tr('Stereo pan (−1 L · +1 R)'), self.pan_spin)
         dl.addLayout(form)
         tabs.addTab(dsp_tab, tr('Parametric EQ & DSP'))
 
@@ -267,6 +277,8 @@ class AudioFxRackDialog(QDialog):
         self.gate_spin.setValue(-80.0)
         self.reverb_combo.setCurrentIndex(0)
         self.voice_combo.setCurrentIndex(0)
+        self.pitch_spin.setValue(0.0)
+        self.pan_spin.setValue(0.0)
 
     def _commit(self):
         rack = AudioFxRack(
@@ -277,6 +289,8 @@ class AudioFxRackDialog(QDialog):
             reverb_preset=str(self.reverb_combo.currentData() or 'none'),
             reverb_mix=float(self.reverb_mix_spin.value()),
             voice_effect=str(self.voice_combo.currentData() or 'none'),
+            pitch_semitones=float(self.pitch_spin.value()),
+            pan=float(self.pan_spin.value()),
         )
         self._window.edit(lambda: self._window.editor.update_clip(self._clip_id, audio_fx_rack=rack))
         self._window.statusBar().showMessage(tr('Applied Pro Audio DSP Rack (single Undo).'), 4000)

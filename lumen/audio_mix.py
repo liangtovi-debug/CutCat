@@ -78,6 +78,8 @@ class AudioMixBuilder:
     def clip_fragment(self, index: int, media: Media, *,
                       input_index: int | None = None) -> AudioMixClip | None:
         clip = self.clips[index]
+        if not getattr(clip, 'enabled', True):
+            return None
         if not clip_emits_source_audio(clip, media):
             return None
         plan = compile_audio_timing(clip, self.fps, media.audio_offset)

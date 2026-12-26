@@ -46,6 +46,7 @@ ZH_CN = {
     'Slide edit tool (U)': '滑动片段工具 (U)',
     '3-point Insert from Source (F9)': '三点插入剪辑 (F9)',
     '3-point Overwrite from Source (F10)': '三点覆盖剪辑 (F10)',
+    'Enable / disable selected clip (D)': '启用 / 禁用所选片段 (D)',
     'Toggle ripple trim mode (R)': '切换波纹修剪模式 (R)',
     'Delete selected clip / caption / sticker / effect': '删除所选片段 / 字幕 / 贴纸 / 特效',
     'Delete selected clip / caption / sticker / effect / transition': '删除选中的片段／字幕／贴纸／效果／转场',

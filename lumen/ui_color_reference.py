@@ -340,6 +340,7 @@ class VideoViewer(QWidget):
         self._beauty_face_click_cb = None
         self._canvas_items_controller = None
         self._portrait_safe_zone = False
+        self._framing_guide_mode = 'off'
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
@@ -353,6 +354,59 @@ class VideoViewer(QWidget):
         if self._portrait_safe_zone != flag:
             self._portrait_safe_zone = flag
             self.update()
+
+    def set_framing_guide_mode(self, mode: str) -> None:
+        mode = mode if mode in ('off', 'safe_margins', 'thirds', 'golden', 'cinema_239', 'social_916') else 'off'
+        if self._framing_guide_mode != mode:
+            self._framing_guide_mode = mode
+            self.update()
+
+    def _paint_framing_guides(self, painter: QPainter, r: QRectF) -> None:
+        mode = getattr(self, '_framing_guide_mode', 'off')
+        if mode == 'off' or r.width() < 24 or r.height() < 24:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if mode == 'safe_margins':
+            # Broadcast Action Safe (90%) + Title Safe (80%) + Center Crosshair
+            for inset, col in ((0.05, QColor(125, 211, 252, 165)), (0.10, QColor(251, 191, 36, 175))):
+                dx, dy = r.width() * inset, r.height() * inset
+                painter.setPen(QPen(col, 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(r.adjusted(dx, dy, -dx, -dy))
+            cx, cy = r.center().x(), r.center().y()
+            painter.setPen(QPen(QColor(255, 255, 255, 140), 1.0))
+            painter.drawLine(QPointF(cx - 10, cy), QPointF(cx + 10, cy))
+            painter.drawLine(QPointF(cx, cy - 10), QPointF(cx, cy + 10))
+        elif mode == 'thirds':
+            painter.setPen(QPen(QColor(255, 255, 255, 130), 1.0))
+            for frac in (1.0 / 3.0, 2.0 / 3.0):
+                painter.drawLine(QPointF(r.left() + r.width() * frac, r.top()), QPointF(r.left() + r.width() * frac, r.bottom()))
+                painter.drawLine(QPointF(r.left(), r.top() + r.height() * frac), QPointF(r.right(), r.top() + r.height() * frac))
+        elif mode == 'golden':
+            painter.setPen(QPen(QColor(246, 200, 110, 150), 1.0))
+            for frac in (0.382, 0.618):
+                painter.drawLine(QPointF(r.left() + r.width() * frac, r.top()), QPointF(r.left() + r.width() * frac, r.bottom()))
+                painter.drawLine(QPointF(r.left(), r.top() + r.height() * frac), QPointF(r.right(), r.top() + r.height() * frac))
+        elif mode == 'cinema_239':
+            # 2.39:1 Anamorphic cinema letterbox guide matte
+            target_h = r.width() / 2.39
+            if target_h < r.height():
+                bar = (r.height() - target_h) * 0.5
+                painter.fillRect(QRectF(r.left(), r.top(), r.width(), bar), QColor(0, 0, 0, 145))
+                painter.fillRect(QRectF(r.left(), r.bottom() - bar, r.width(), bar), QColor(0, 0, 0, 145))
+                painter.setPen(QPen(QColor(185, 158, 255, 175), 1.0))
+                painter.drawLine(QPointF(r.left(), r.top() + bar), QPointF(r.right(), r.top() + bar))
+                painter.drawLine(QPointF(r.left(), r.bottom() - bar), QPointF(r.right(), r.bottom() - bar))
+        elif mode == 'social_916':
+            # 9:16 vertical short-form UI safe zone (top header, right icons, bottom caption zone)
+            painter.fillRect(QRectF(r.left(), r.top(), r.width(), r.height() * 0.12), QColor(239, 68, 68, 55))
+            painter.fillRect(QRectF(r.right() - r.width() * 0.16, r.top() + r.height() * 0.45, r.width() * 0.16, r.height() * 0.35), QColor(239, 68, 68, 55))
+            painter.fillRect(QRectF(r.left(), r.bottom() - r.height() * 0.22, r.width(), r.height() * 0.22), QColor(239, 68, 68, 65))
+            painter.setPen(QPen(QColor(52, 211, 153, 190), 1.2, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(r.left() + r.width() * 0.05, r.top() + r.height() * 0.12, r.width() * 0.79, r.height() * 0.66))
+        painter.restore()
 
     def is_zoomed(self) -> bool:
         return self._view_zoom_mode != 'fit'
@@ -468,7 +522,7 @@ class VideoViewer(QWidget):
                 self.set_view_zoom(nxt, anchor=anchor)
 
     def set_beauty_face_boxes(self, boxes, on_click=None) -> None:
-        """Display Wink-style corner-bracket face detection boxes over the viewer (overlay only)."""
+        """Display studio corner-bracket face detection boxes over the viewer (overlay only)."""
         self._beauty_face_boxes = tuple(boxes or ())
         self._beauty_face_click_cb = on_click
         self.update()
@@ -495,7 +549,7 @@ class VideoViewer(QWidget):
             pen = QPen(color, 2.2 if selected else 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            # Four crisp Wink-style corner brackets [ ]
+            # Four crisp studio corner brackets [ ]
             # Top-left
             painter.drawLine(QPointF(x, y + arm), QPointF(x, y))
             painter.drawLine(QPointF(x, y), QPointF(x + arm, y))
@@ -1129,6 +1183,11 @@ class VideoViewer(QWidget):
             painter.save()
             painter.setClipRect(current_bounds)
             self._paint_beauty_face_boxes(painter, cur_target)
+            painter.restore()
+        if getattr(self, '_framing_guide_mode', 'off') != 'off' and not cur_target.isEmpty() and not comparing:
+            painter.save()
+            painter.setClipRect(current_bounds)
+            self._paint_framing_guides(painter, cur_target)
             painter.restore()
         if comparing:
             p = self.reference.provenance

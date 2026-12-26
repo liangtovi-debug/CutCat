@@ -1438,7 +1438,16 @@ class Timeline(QWidget):
             is_vid = self.project.is_video_track(c.track)
             source = media.get(c.media_id)
             is_compound = bool(source is not None and getattr(source, 'compound_id', ''))
-            if self.project.is_track_edit_locked(c.track):
+            clip_enabled = bool(getattr(c, 'enabled', True))
+            label_key = str(getattr(c, 'color_label', '') or '')
+            _label_hex = {
+                'violet': '#7C5CFF', 'blue': '#3B82F6', 'teal': '#14B8A6',
+                'green': '#22C55E', 'amber': '#F59E0B', 'coral': '#F97316',
+                'rose': '#F43F5E', 'gray': '#64748B',
+            }.get(label_key, '')
+            if not clip_enabled:
+                color = '#171923'
+            elif self.project.is_track_edit_locked(c.track):
                 color = '#383028'
             elif is_compound:
                 color = '#123338'
@@ -1451,12 +1460,22 @@ class Timeline(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(glow, 3.5))
                 p.drawRoundedRect(r.adjusted(-1, -1, 1, 1), 8, 8)
-            if is_compound:
+            if not clip_enabled:
+                border_color = '#707793' if selected else '#383E52'
+            elif _label_hex:
+                border_color = _label_hex
+            elif is_compound:
                 border_color = '#2DD4BF' if selected else '#1F8A7B'
             else:
                 border_color = ('#7C5CFF' if is_vid else '#2DD4BF') if selected else ('#32446B' if is_vid else '#1F7068')
             p.setBrush(QColor(color)); p.setPen(QPen(QColor(border_color), 1.8 if selected else 1.0))
             p.drawRoundedRect(r, 7, 7)
+            if _label_hex and r.width() >= 14:
+                p.save()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(_label_hex))
+                p.drawRoundedRect(QRectF(r.left() + 1.5, r.top() + 3.0, 3.5, max(4.0, r.height() - 6.0)), 1.5, 1.5)
+                p.restore()
             has_video_thumb = source is not None and source.has_video and not is_compound and is_vid and r.width() >= 36
             if has_video_thumb:
                 self.paint_clip_filmstrip(p, c, source, r)
@@ -1469,12 +1488,15 @@ class Timeline(QWidget):
             if r.width() >= 12:
                 p.setPen(QColor(255, 255, 255, 26))
                 p.drawLine(self._point(r.left() + 5, r.top() + 1), self._point(r.right() - 5, r.top() + 1))
-            p.setPen(QColor('#f4f2fc'))
+            p.setPen(QColor('#858BA3') if not clip_enabled else QColor('#f4f2fc'))
             badge_width = self.group_badge_width(p, c, r)
             right_inset = badge_width + 8 if badge_width else 4
+            clip_title = (media.get(c.media_id).name if c.media_id in media else tr('Missing'))
+            if not clip_enabled:
+                clip_title = f'[{tr("Disabled")}] {clip_title}'
             p.drawText(r.adjusted(7, 0, -right_inset, -21 if (has_waveform or has_video_thumb) else 0),
                        Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(
-                           media.get(c.media_id).name if c.media_id in media else tr('Missing'),
+                           clip_title,
                            Qt.TextElideMode.ElideRight, max(0, int(r.width() - 7 - right_inset))))
             p.restore()
             fade_in_val = (self._fade_drag['frames']
@@ -3347,6 +3369,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ripple_act.setEnabled(single)
         delete_act = menu.addAction(_ui_icon('icon-delete.svg'), tr('Delete selected clips'), self.delete_selected)
         delete_act.setEnabled(has_sel)
+        if has_sel:
+            en_act = menu.addAction(tr('Enable / disable selected clip (D)'), self.toggle_selected_clips_enabled)
+            color_sub = menu.addMenu(tr('Clip Color Label'))
+            for ck, clbl in (
+                ('', 'Default'), ('violet', 'Violet'), ('blue', 'Blue'), ('teal', 'Teal'),
+                ('green', 'Green'), ('amber', 'Amber'), ('coral', 'Coral'), ('rose', 'Rose'), ('gray', 'Gray'),
+            ):
+                color_sub.addAction(tr(clbl), lambda _=False, k=ck: self.set_selected_clips_color_label(k))
+            if len(self.selected_clip_ids) == 2:
+                menu.addAction(tr('Sync Clips by Audio Waveform'), self.sync_selected_clips_by_waveform)
         menu.addSeparator()
 
         # 1b. Compound Clip (Nesting) & Video Grouping (top-level for 1-click speed)
@@ -4756,6 +4788,21 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         pro_color_row.addWidget(self.hdr_master_button, 1)
         colorlayout.addLayout(pro_color_row)
 
+        pro_color_row2 = QHBoxLayout(); pro_color_row2.setContentsMargins(0, 0, 0, 0); pro_color_row2.setSpacing(4)
+        self.lut_gallery_button = self._button(tr('LUT Gallery…'), self.open_lut_gallery_dialog)
+        self.lut_gallery_button.setObjectName('soundCatChip')
+        self.lut_gallery_button.setMinimumWidth(0)
+        self.lut_gallery_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.lut_gallery_button.setToolTip(tr('Browse live frame thumbnails rendered through every bundled and imported .cube 3D LUT.'))
+        self.cinema_optics_button = self._button(tr('Cinema Optics…'), self.open_cinema_optics_dialog)
+        self.cinema_optics_button.setObjectName('soundCatChip')
+        self.cinema_optics_button.setMinimumWidth(0)
+        self.cinema_optics_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.cinema_optics_button.setToolTip(tr('Non-destructive 35mm Halation bloom, lens defish distortion correction, chromatic aberration, anamorphic flare & temporal deflicker.'))
+        pro_color_row2.addWidget(self.lut_gallery_button, 1)
+        pro_color_row2.addWidget(self.cinema_optics_button, 1)
+        colorlayout.addLayout(pro_color_row2)
+
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
         self.color_node_strip.nodeActivated.connect(
@@ -5195,6 +5242,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'edit.ripple_delete': self.open_ripple_delete_dialog,
             'edit.three_point_insert': self.three_point_insert_from_source,
             'edit.three_point_overwrite': self.three_point_overwrite_from_source,
+            'edit.toggle_clip_enabled': self.toggle_selected_clips_enabled,
             'edit.delete': self.delete_active_selection,
             'edit.group': self.group_selected_clips, 'edit.ungroup': self.ungroup_selected_clips,
             'playback.toggle': self.toggle_play,
@@ -5269,6 +5317,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Record timeline voiceover…'), self.open_voiceover_ui)
         audio_menu.addSeparator()
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Audio DSP Rack (Parametric FFT EQ / De-Esser / Reverb)…'), self.open_audio_fx_rack_dialog)
+        audio_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Smart Music Remix & Sidechain Ducking…'), self.open_music_remix_dialog)
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Sync Clips by Audio Waveform'), self.sync_selected_clips_by_waveform)
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -5309,6 +5359,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.recovery_action = QAction(tr('Recover unsaved projects'), self)
         self.recovery_action.triggered.connect(self.open_recovery)
         menus['File'].addAction(self.recovery_action)
+        menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Sequences & Version Snapshots…'), lambda: self.open_project_organizer_dialog(0))
+        menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Smart Media Bins & Metadata…'), lambda: self.open_project_organizer_dialog(2))
+        menus['File'].addAction(_ui_icon('icon-monitor.svg'), tr('Built-in Screen & Microphone Recorder…'), self.open_screen_recorder_dialog)
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Import Timeline (FCPXML / EDL / OTIO)…'), self.open_import_timeline_ui)
         menus['File'].addSeparator()
         export_menu = menus['File'].addMenu(_ui_icon('icon-export.svg'), tr('Export & Interchange'))
@@ -5321,6 +5374,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export timeline (FCPXML / EDL)…'), self.export_timeline_interchange_ui)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export OpenTimelineIO (.otio)…'), self.open_export_otio_ui)
+        export_menu.addAction(_ui_icon('icon-still.svg'), tr('Review Export (Timecode & Watermark Burn-In)…'), self.open_burnin_export_dialog)
+        export_menu.addAction(_ui_icon('icon-still.svg'), tr('Storyboard Contact Sheet & Shot List…'), self.open_storyboard_dialog)
         export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
         export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Export HDR with OCIO exposure and saturation…'),
                               lambda: self.export_hdr_cut_ui(use_grade=True))
@@ -5355,6 +5410,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Freeform Bezier Pen Mask…'), self.open_bezier_mask_dialog)
         fx_menu.addAction(tr('Planar 4-Corner-Pin Tracker…'), self.open_planar_tracker_dialog)
         fx_menu.addAction(tr('Rich Text & Vector Motion Graphics…'), self.open_motion_graphics_dialog)
+        fx_menu.addAction(tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -5366,6 +5422,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['Timeline'].addAction(_ui_icon('icon-tab-color.svg'), tr('Add Adjustment Layer (Color & LUT)'), self.add_adjustment_layer_ui)
         menus['Timeline'].addAction(_ui_icon('icon-tab-audio.svg'), tr('Add audio crossfade at cut'), self.add_audio_crossfade_ui)
         menus['Timeline'].addAction(_ui_icon('icon-tab-caption.svg'), tr('Add caption at playhead'), self.quick_add_caption_at_playhead)
+        menus['Timeline'].addAction(_ui_icon('icon-tab-caption.svg'), tr('Bilingual Dual-Language Subtitles…'), self.open_bilingual_captions_dialog)
         menus['Timeline'].addAction(_ui_icon('icon-tab-clip.svg'), tr('Multicam Sync Studio…'), self.open_multicam_ui)
         menus['Timeline'].addAction(_ui_icon('icon-tab-caption.svg'), tr('Export Video Chapters (Timestamps & MP4)…'), self.open_chapters_ui)
         menus['Timeline'].addSeparator()
@@ -5389,6 +5446,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-folder-plus.svg'), tr('Load .cube LUT…'), self.choose_lut)
         color_menu.addAction(_ui_icon('icon-export.svg'), tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Multi-Node Color Graph (Serial / Parallel / Layer / Outside)…'), self.open_color_node_graph_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Visual 3D LUT Thumbnail Gallery…'), self.open_lut_gallery_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         from .ui_ocio_lut import open_ocio
         self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
@@ -5411,6 +5470,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Auto-split long captions'), self.auto_split_long_captions_ui)
         ai_menu.addSeparator()
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Offline AI Creative Suite (Object Removal / Super-Res / Speakers / Auto-SFX)…'), self.open_ai_suite_dialog)
+        ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Creator Teleprompter…'), self.open_teleprompter_dialog)
 
         self.component_setup_action = QAction(tr("Local AI component setup"), self)
         self.component_setup_action.triggered.connect(lambda: open_component_setup(self))
@@ -5443,6 +5503,20 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.dual_monitors_action = layout_menu.addAction(tr('Dual Source / Program Monitors'))
         self.dual_monitors_action.setCheckable(True)
         self.dual_monitors_action.triggered.connect(self.toggle_dual_monitors)
+        guides_menu = menus["Settings"].addMenu(_ui_icon('icon-monitor.svg'), tr('Monitor Framing Guides'))
+        self.framing_guide_actions = {}
+        for gkey, glabel in (
+            ('off', 'Guides Off'),
+            ('safe_margins', 'Broadcast Action / Title Safe (90% / 80%)'),
+            ('thirds', 'Rule of Thirds (3×3)'),
+            ('golden', 'Golden Ratio Grid'),
+            ('cinema_239', '2.39:1 Cinema Letterbox Guide'),
+            ('social_916', '9:16 Vertical Platform Safe Zone'),
+        ):
+            act = guides_menu.addAction(tr(glabel), lambda _=False, k=gkey: self.set_monitor_framing_guide(k))
+            act.setCheckable(True)
+            act.setChecked(gkey == 'off')
+            self.framing_guide_actions[gkey] = act
         menus['Edit'].setToolTipsVisible(True)
         for menu in menus.values():
             menu.aboutToShow.connect(self.shortcuts.update_enabled)
@@ -6835,6 +6909,93 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_ai_suite_dialog(self):
         from .ui_ai_suite import open_ai_suite_dialog
         open_ai_suite_dialog(self)
+
+    def toggle_selected_clips_enabled(self):
+        ids = tuple(self.selected_clip_ids)
+        if not ids:
+            return
+        selected = [c for c in self.project.clips if c.id in ids]
+        if not selected:
+            return
+        new_state = not all(getattr(c, 'enabled', True) for c in selected)
+        updates = {c.id: {'enabled': new_state} for c in selected}
+        res = self.edit(lambda: self.editor.update_clips_batch(updates))
+        if res is not None:
+            self.statusBar().showMessage(
+                tr('Enabled {count} clip(s).', count=len(selected))
+                if new_state else tr('Disabled {count} clip(s) (non-destructive; press D to re-enable).', count=len(selected)),
+                4000,
+            )
+
+    def set_selected_clips_color_label(self, label: str):
+        ids = tuple(self.selected_clip_ids)
+        if not ids:
+            return
+        updates = {cid: {'color_label': str(label)} for cid in ids}
+        self.edit(lambda: self.editor.update_clips_batch(updates))
+
+    def sync_selected_clips_by_waveform(self):
+        ids = tuple(self.selected_clip_ids)
+        if len(ids) != 2:
+            self.statusBar().showMessage(tr('Shift-select exactly 2 clips on different tracks to align by audio waveform.'), 5000)
+            return
+        from .audio_sync import align_clips_by_audio_waveform
+        try:
+            before = self.editor.revision
+            res = align_clips_by_audio_waveform(self.editor, ids[0], ids[1])
+            if self.editor.revision != before:
+                self.changed()
+            self.statusBar().showMessage(
+                tr('Audio waveform sync complete: offset {frames:+d}f ({sec:+.3f}s · confidence {conf:.0%}).',
+                   frames=res.offset_frames, sec=res.offset_seconds, conf=res.confidence),
+                6000,
+            )
+        except Exception as exc:
+            self.statusBar().showMessage(tr_error(exc), 6000)
+
+    def set_monitor_framing_guide(self, mode: str):
+        if hasattr(self, 'video') and hasattr(self.video, 'set_framing_guide_mode'):
+            self.video.set_framing_guide_mode(mode)
+        for k, act in getattr(self, 'framing_guide_actions', {}).items():
+            act.blockSignals(True)
+            act.setChecked(k == mode)
+            act.blockSignals(False)
+
+    def open_cinema_optics_dialog(self):
+        from .ui_cinema_optics import open_cinema_optics_dialog
+        open_cinema_optics_dialog(self)
+
+    def open_lut_gallery_dialog(self):
+        from .ui_lut_gallery import open_lut_gallery_dialog
+        open_lut_gallery_dialog(self)
+
+    def open_burnin_export_dialog(self):
+        from .ui_burnin import open_burnin_export_dialog
+        open_burnin_export_dialog(self)
+
+    def open_storyboard_dialog(self):
+        from .ui_storyboard import open_storyboard_dialog
+        open_storyboard_dialog(self)
+
+    def open_project_organizer_dialog(self, initial_tab: int = 0):
+        from .ui_sequences_bins import open_project_organizer_dialog
+        open_project_organizer_dialog(self, initial_tab=initial_tab)
+
+    def open_music_remix_dialog(self):
+        from .ui_music_remix import open_music_remix_dialog
+        open_music_remix_dialog(self)
+
+    def open_screen_recorder_dialog(self):
+        from .ui_screen_recorder import open_screen_recorder_dialog
+        open_screen_recorder_dialog(self)
+
+    def open_bilingual_captions_dialog(self):
+        from .ui_bilingual_captions import open_bilingual_captions_dialog
+        open_bilingual_captions_dialog(self)
+
+    def open_teleprompter_dialog(self):
+        from .ui_teleprompter import open_teleprompter_dialog
+        open_teleprompter_dialog(self)
 
     def toggle_ripple_trim_mode(self, *_):
         enabled = not bool(getattr(self.timeline, 'ripple_trim_enabled', False))

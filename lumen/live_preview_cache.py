@@ -75,7 +75,8 @@ def render_live_composite_frame(project, frame: int, *, max_width: int = 960) ->
     video_tracks = list(project.video_tracks)
     active = [
         c for c in project.clips
-        if c.track in video_tracks and c.start <= frame < c.end
+        if getattr(c, 'enabled', True)
+        and c.track in video_tracks and c.start <= frame < c.end
         and c.media_id in media_map and media_map[c.media_id].has_video
         and not getattr(media_map[c.media_id], 'compound_id', '')
     ]
@@ -95,6 +96,10 @@ def render_live_composite_frame(project, frame: int, *, max_width: int = 960) ->
         layer = rgb_u8.astype(np.float32) / 255.0
         if clip.grade.enabled:
             layer = np.clip(apply_grade(layer, clip.grade, bypass=False), 0.0, 1.0)
+        opt = getattr(clip, 'optics', None)
+        if opt is not None and opt.has_spatial_effect():
+            from .cinema_optics import apply_cinema_optics_rgb
+            layer = np.clip(apply_cinema_optics_rgb(layer, opt), 0.0, 1.0)
         alpha = np.ones((out_h, out_w), dtype=np.float32) * float(getattr(clip, 'opacity', 1.0))
 
         # Apply Bezier Pen Mask when active on clip

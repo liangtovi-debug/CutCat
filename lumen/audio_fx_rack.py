@@ -36,6 +36,8 @@ class AudioFxRack:
     reverb_preset: str = 'none'
     reverb_mix: float = 0.25
     voice_effect: str = 'none'
+    pitch_semitones: float = field(default=0.0, kw_only=True)
+    pan: float = field(default=0.0, kw_only=True)
 
     def __post_init__(self):
         self.eq_bands = [
@@ -52,11 +54,13 @@ class AudioFxRack:
             and self.noise_gate_db <= -79.5
             and self.reverb_preset == 'none'
             and self.voice_effect == 'none'
+            and abs(self.pitch_semitones) < 1e-4
+            and abs(self.pan) < 1e-4
         )
 
     def to_dict(self) -> dict[str, Any]:
         validate_audio_fx_rack(self)
-        return {
+        data: dict[str, Any] = {
             'enabled': bool(self.enabled),
             'eq_bands': [asdict(b) for b in self.eq_bands],
             'deesser_amount': float(self.deesser_amount),
@@ -65,6 +69,11 @@ class AudioFxRack:
             'reverb_mix': float(self.reverb_mix),
             'voice_effect': self.voice_effect,
         }
+        if abs(self.pitch_semitones) >= 1e-4:
+            data['pitch_semitones'] = float(self.pitch_semitones)
+        if abs(self.pan) >= 1e-4:
+            data['pan'] = float(self.pan)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> AudioFxRack:
@@ -93,6 +102,10 @@ def validate_audio_fx_rack(rack: AudioFxRack) -> None:
         raise ValueError('Reverb mix must be in 0..1')
     if rack.voice_effect not in VOICE_EFFECT_PRESETS:
         raise ValueError('Unsupported voice effect preset')
+    if not math.isfinite(rack.pitch_semitones) or not -12.0 <= float(rack.pitch_semitones) <= 12.0:
+        raise ValueError('Audio pitch shift must be in -12..+12 semitones')
+    if not math.isfinite(rack.pan) or not -1.0 <= float(rack.pan) <= 1.0:
+        raise ValueError('Audio stereo pan must be in -1..+1')
 
 
 def compile_audio_fx_rack(rack: AudioFxRack | None) -> list[str]:
@@ -144,6 +157,28 @@ def compile_audio_fx_rack(rack: AudioFxRack | None) -> list[str]:
         filters.append(f'aecho=0.88:0.9:42|95:{mix * 0.48:.2f}|{mix * 0.28:.2f}')
     elif rp == 'stadium':
         filters.append(f'aecho=0.82:0.9:110|240|390:{mix * 0.50:.2f}|{mix * 0.35:.2f}|{mix * 0.20:.2f}')
+
+    # 6) Duration-preserving Semitone Pitch Shift
+    if abs(float(rack.pitch_semitones)) >= 0.05:
+        ratio = 2.0 ** (float(rack.pitch_semitones) / 12.0)
+        new_sr = max(12000, min(192000, int(round(48000.0 * ratio))))
+        inv = 48000.0 / float(new_sr)
+        filters.append(f'asetrate={new_sr}')
+        filters.append('aresample=48000')
+        rem = inv
+        while rem > 2.0:
+            filters.append('atempo=2.0')
+            rem /= 2.0
+        while rem < 0.5:
+            filters.append('atempo=0.5')
+            rem /= 0.5
+        filters.append(f'atempo={rem:.6f}')
+
+    # 7) Constant-Power Stereo Pan (-1.0 Left .. +1.0 Right)
+    if abs(float(rack.pan)) >= 0.01:
+        p = max(-1.0, min(1.0, float(rack.pan)))
+        angle = (p + 1.0) * (math.pi * 0.25)
+        filters.append(f'pan=stereo|c0={math.cos(angle):.4f}*c0|c1={math.sin(angle):.4f}*c1')
 
     return filters
 

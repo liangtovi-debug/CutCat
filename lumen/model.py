@@ -491,9 +491,12 @@ class Clip:
     beauty: BeautySettings = field(default_factory=BeautySettings)
     mask: ClipMask = field(default_factory=ClipMask)
     spatial_key: SpatialKeySettings = field(default_factory=SpatialKeySettings)
-    # Keyword-only pro studio DSP & motion blur extensions (omitted at default).
+    # Keyword-only pro studio DSP, motion blur, clip disable/color labels & cinema optics (omitted at default).
     audio_fx_rack: Any = field(default=None, kw_only=True)
     motion_blur_shutter: float = field(default=0.0, kw_only=True)
+    enabled: bool = field(default=True, kw_only=True)
+    color_label: str = field(default="", kw_only=True)
+    optics: Any = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_audio_gain_keyframes(self.audio_gain_keyframes)
@@ -503,6 +506,9 @@ class Clip:
         if isinstance(self.audio_fx_rack, dict):
             from .audio_fx_rack import AudioFxRack
             self.audio_fx_rack = AudioFxRack.from_dict(self.audio_fx_rack)
+        if isinstance(self.optics, dict):
+            from .cinema_optics import CinemaOpticsSettings
+            self.optics = CinemaOpticsSettings.from_dict(self.optics)
         if self.time_map is not None:
             validate_time_map(self.time_map)
             self.source_in = self.time_map.source_in
@@ -1012,6 +1018,9 @@ class Project:
     muted_tracks: list[int] = field(default_factory=list, kw_only=True)
     track_clip_mutes: dict[str, bool] = field(default_factory=dict, kw_only=True)
     audio_strips: dict[str, AudioStrip] = field(default_factory=dict, kw_only=True)
+    sequences: list = field(default_factory=list, kw_only=True)
+    active_sequence_id: str = field(default="", kw_only=True)
+    version_snapshots: list = field(default_factory=list, kw_only=True)
 
     @property
     def fx_track_indices(self) -> list[int]:
@@ -1296,6 +1305,12 @@ class Project:
                 validate_audio_fx_rack(clip.audio_fx_rack)
             from .motion_blur import validate_motion_blur_shutter
             validate_motion_blur_shutter(clip.motion_blur_shutter)
+            _boolean(clip.enabled, "clip enabled")
+            if clip.color_label not in ("", "violet", "blue", "teal", "green", "amber", "coral", "rose", "gray"):
+                raise ValueError("Unsupported clip color label")
+            if clip.optics is not None:
+                from .cinema_optics import validate_cinema_optics
+                validate_cinema_optics(clip.optics)
             tracks[clip.track].append(clip)
         for clips in tracks.values():
             ordered = sorted(clips, key=lambda c: c.start)
@@ -1332,6 +1347,16 @@ class Project:
         data = asdict(self)
         if not self.audio_strips:
             data.pop("audio_strips")
+        if not self.sequences:
+            data.pop("sequences", None)
+        else:
+            data["sequences"] = [s.to_dict() for s in self.sequences]
+        if not self.active_sequence_id:
+            data.pop("active_sequence_id", None)
+        if not self.version_snapshots:
+            data.pop("version_snapshots", None)
+        else:
+            data["version_snapshots"] = [v.to_dict() for v in self.version_snapshots]
         if self.solo_track_id is None:
             data.pop("solo_track_id")
             data.pop("solo_original_mutes")
@@ -1418,6 +1443,14 @@ class Project:
                 serialized["audio_fx_rack"] = clip.audio_fx_rack.to_dict()
             if float(clip.motion_blur_shutter) == 0.0:
                 serialized.pop("motion_blur_shutter", None)
+            if clip.enabled:
+                serialized.pop("enabled", None)
+            if not clip.color_label:
+                serialized.pop("color_label", None)
+            if clip.optics is None or clip.optics.is_default():
+                serialized.pop("optics", None)
+            else:
+                serialized["optics"] = clip.optics.to_dict()
             ser_grade = serialized["grade"]
             if not clip.grade.lut_before_grade:
                 ser_grade.pop('lut_before_grade', None)
@@ -1750,6 +1783,9 @@ class Project:
                 if "audio_fx_rack" in item and item["audio_fx_rack"] is not None:
                     from .audio_fx_rack import AudioFxRack
                     item["audio_fx_rack"] = AudioFxRack.from_dict(item["audio_fx_rack"])
+                if "optics" in item and item["optics"] is not None:
+                    from .cinema_optics import CinemaOpticsSettings
+                    item["optics"] = CinemaOpticsSettings.from_dict(item["optics"])
                 clip_obj = Clip(**item)
                 clips.append(clip_obj)
             data["clips"] = clips
@@ -1790,6 +1826,12 @@ class Project:
                 _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
             if "audio_strips" in data:
                 data["audio_strips"] = parse_strips(data["audio_strips"])
+            if "sequences" in data:
+                from .sequences_snapshots import SequenceEntry
+                data["sequences"] = [SequenceEntry.from_dict(s) for s in data["sequences"]]
+            if "version_snapshots" in data:
+                from .sequences_snapshots import VersionSnapshotEntry
+                data["version_snapshots"] = [VersionSnapshotEntry.from_dict(v) for v in data["version_snapshots"]]
             project = cls(**data)
             missing_caption_fields = {
                 key for key in ('animation', 'animation_frames')
@@ -4545,6 +4587,7 @@ class Editor:
             "audio_gain_keyframes", "transform", "composite",
             "gain_db", "fade_in", "fade_out",
             "beauty", "frame_interpolation", "mask", "spatial_key",
+            "enabled", "color_label", "optics", "motion_blur_shutter", "audio_fx_rack",
         }
         if not updates:
             return []
@@ -4818,6 +4861,9 @@ class Editor:
                     value = AudioFxRack.from_dict(value)
                 if key == "motion_blur_shutter":
                     value = float(value)
+                if key == "optics" and isinstance(value, dict):
+                    from .cinema_optics import CinemaOpticsSettings
+                    value = CinemaOpticsSettings.from_dict(value)
                 if key == "motion_keyframes" and isinstance(value, list):
                     value = [ClipMotionKeyframe.from_dict(item) if isinstance(item, dict) else item
                              for item in value]

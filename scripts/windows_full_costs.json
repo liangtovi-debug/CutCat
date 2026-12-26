@@ -427,6 +427,7 @@
     "tests/test_portrait_models.py": 15.0,
     "tests/test_portrait_precision.py": 160.0,
     "tests/test_portrait_rgb16_fit.py": 15.0,
+    "tests/test_portrait_temporal_and_4k_opt.py": 12.0,
     "tests/test_preview_color.py": 4.0,
     "tests/test_preview_color_render.py": 16.0,
     "tests/test_preview_color_review.py": 64.0,

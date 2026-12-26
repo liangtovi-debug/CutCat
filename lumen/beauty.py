@@ -574,10 +574,30 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
     bh = np.float32(max(14.0, face.h))
     iod = np.float32(max(6.0, face.iod))
 
-    # Estimate face yaw (0=frontal, >0=3/4 profile) to protect the foreshortened far side
+    # Estimate face yaw (0=frontal, >0=3/4 profile) to smoothly attenuate the foreshortened
+    # far side all the way to 0 on steep profile turns (prevents far-eye/brow/cheek pull-out).
     nose_u = ((face.nose[0] - face.cx) * float(ux) + (face.nose[1] - face.cy) * float(uy)) / max(1.0, float(bw) * 0.5)
-    yaw_left_side = max(0.25, min(1.0, 1.0 - max(0.0, float(nose_u)) * 1.15))   # +u side
-    yaw_right_side = max(0.25, min(1.0, 1.0 - max(0.0, -float(nose_u)) * 1.15))  # -u side
+
+    def _yaw_fade(far_amount: float) -> float:
+        # Full strength up to 0.25 yaw; smooth cubic taper down to 0.0 by 0.85 steep profile
+        t = max(0.0, min(1.0, (far_amount - 0.25) / 0.60))
+        return 1.0 - t * t * (3.0 - 2.0 * t)
+
+    yaw_left_side = _yaw_fade(max(0.0, float(nose_u)))    # +u side
+    yaw_right_side = _yaw_fade(max(0.0, -float(nose_u)))  # -u side
+
+    # Gentle face-to-frame scale adaptation: keep 1.0x for normal medium/close-up framing,
+    # restrain micro-warp on tiny distant faces (<0.08) and extreme macro close-ups (>0.68).
+    rel_face = max(float(bw) / max(1.0, float(w)), float(bh) / max(1.0, float(h)))
+    if rel_face < 0.08:
+        t_sm = max(0.0, min(1.0, rel_face / 0.08))
+        scale_gain = 0.65 + 0.35 * (t_sm * t_sm * (3.0 - 2.0 * t_sm))
+    elif rel_face > 0.68:
+        t_lg = max(0.0, min(1.0, (rel_face - 0.68) / 0.32))
+        scale_gain = 1.0 - 0.15 * (t_lg * t_lg * (3.0 - 2.0 * t_lg))
+    else:
+        scale_gain = 1.0
+    ms_eff = ms * scale_gain
 
     def local_field(center, radius_u, radius_v):
         x = gx - np.float32(center[0])
@@ -589,8 +609,8 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
         return u, v, np.maximum(0., 1. - d2) ** 2
 
     def displace(u, v, weight):
-        dx[:] += (u * ux + v * vx) * (weight * ms)
-        dy[:] += (u * uy + v * vy) * (weight * ms)
+        dx[:] += (u * ux + v * vx) * (weight * ms_eff)
+        dy[:] += (u * uy + v * vy) * (weight * ms_eff)
 
     def trim(side, name, common=0.):
         # The detector labels the subject's left eye on the right of a
@@ -602,23 +622,25 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
     # centers apart is a translation, so it also works with Big Eyes active.
     if (settings.eye_height or settings.eye_length or settings.eye_distance or settings.brow_high
             or any(getattr(settings,name) for name in SIDE_FIELDS)):
-        for side, eye in ((-1., face.right_eye), (1., face.left_eye)):
+        for side, eye, yaw_w in ((-1., face.right_eye, yaw_right_side), (1., face.left_eye, yaw_left_side)):
+            if yaw_w <= 1e-4:
+                continue
             u, v, fall = local_field(eye, .48 * iod, .29 * iod)
             outward = side * .050 * iod * settings.eye_distance
             length=trim(side,'eye_length',settings.eye_length)
             aperture=trim(side,'eye_height',settings.eye_height)
-            displace(-.24 * length * u - outward, -.30 * aperture * v, fall)
+            displace((-.24 * length * u - outward) * yaw_w, (-.30 * aperture * v) * yaw_w, fall)
             brow_amount=trim(side,'brow_lift',settings.brow_high)
             if brow_amount:
                 brow = (eye[0] - .25 * iod * vx, eye[1] - .25 * iod * vy)
                 _, _, fall = local_field(brow, .48 * iod, .22 * iod)
-                displace(0., .063 * iod * brow_amount, fall)
+                displace(0., .063 * iod * brow_amount * yaw_w, fall)
 
-    for side,corner in ((-1.,face.right_mouth),(1.,face.left_mouth)):
+    for side, corner, yaw_w in ((-1., face.right_mouth, yaw_right_side), (1., face.left_mouth, yaw_left_side)):
         lift=trim(side,'mouth_lift')
-        if lift:
+        if lift and yaw_w > 1e-4:
             _,_,fall=local_field(corner,.32*iod,.24*iod)
-            displace(0.,.083*iod*lift,fall)
+            displace(0.,.083*iod*lift*yaw_w,fall)
 
     if settings.mouth_width or settings.lip_plump:
         left, right = face.left_mouth, face.right_mouth
@@ -641,11 +663,13 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
         u, _, fall = local_field(crown, .78 * bw, .31 * bh)
         displace(-.085 * u * settings.hair_volume, .065 * bh * settings.hair_volume, fall)
 
-    # 1. Big Eyes (exact radial magnification centered on BOTH detected eyes!)
+    # 1. Big Eyes (yaw-aware radial magnification centered on BOTH detected eyes!)
     if big_eyes > 1e-5 or settings.left_eye_size or settings.right_eye_size:
         eye_rad2 = np.float32(max(16.0, (float(iod) * 0.52) ** 2))
-        for side,(ex,ey) in ((-1.,face.right_eye),(1.,face.left_eye)):
-            eye_scale=np.float32(.26 * trim(side,'eye_size',settings.big_eyes) * ms)
+        for side, (ex, ey), yaw_w in ((-1., face.right_eye, yaw_right_side), (1., face.left_eye, yaw_left_side)):
+            if yaw_w <= 1e-4:
+                continue
+            eye_scale = np.float32(.26 * trim(side, 'eye_size', settings.big_eyes) * ms_eff * yaw_w)
             ox = gx - np.float32(ex)
             oy = gy - np.float32(ey)
             r2 = ox * ox + oy * oy
@@ -658,6 +682,8 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
     if slim_face > 1e-5 or settings.left_jaw_slim or settings.right_jaw_slim:
         jaw_rad2 = np.float32(max(25.0, (float(bw) * 0.44) ** 2))
         for side, yaw_w in ((-1.0, yaw_right_side), (1.0, yaw_left_side)):
+            if yaw_w <= 1e-4:
+                continue
             s = np.float32(side)
             px = cx + s * np.float32(0.46) * bw * ux + np.float32(0.24) * bh * vx
             py = cy + s * np.float32(0.46) * bw * uy + np.float32(0.24) * bh * vy
@@ -666,7 +692,7 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
             r2 = rx_d * rx_d + ry_d * ry_d
             fall = np.maximum(np.float32(0.0), np.float32(1.0) - r2 / jaw_rad2) ** 2
             # Sample outward along +s*u -> pulls jawline inward toward face center
-            jaw_pull_base=np.float32(.135*float(bw)*trim(side,'jaw_slim',settings.slim_face)*ms)
+            jaw_pull_base=np.float32(.135*float(bw)*trim(side,'jaw_slim',settings.slim_face)*ms_eff)
             pull = jaw_pull_base * np.float32(yaw_w)
             dx += s * pull * fall * ux
             dy += s * pull * fall * uy
@@ -675,12 +701,14 @@ def _deform_face_roi(img: np.ndarray, face: DetectedFace, settings: BeautySettin
     if slim_cheekbone > 1e-5 or settings.left_cheek_slim or settings.right_cheek_slim:
         chk_rad2 = np.float32(max(20.0, (float(bw) * 0.34) ** 2))
         for side, yaw_w in ((-1.0, yaw_right_side), (1.0, yaw_left_side)):
+            if yaw_w <= 1e-4:
+                continue
             s = np.float32(side)
             px = cx + s * np.float32(0.48) * bw * ux - np.float32(0.02) * bh * vx
             py = cy + s * np.float32(0.48) * bw * uy - np.float32(0.02) * bh * vy
             r2 = (gx - px) ** 2 + (gy - py) ** 2
             fall = np.maximum(np.float32(0.0), np.float32(1.0) - r2 / chk_rad2) ** 2
-            chk_pull_base=np.float32(.10*float(bw)*trim(side,'cheek_slim',settings.slim_cheekbone)*ms)
+            chk_pull_base=np.float32(.10*float(bw)*trim(side,'cheek_slim',settings.slim_cheekbone)*ms_eff)
             pull = chk_pull_base * np.float32(yaw_w)
             dx += s * pull * fall * ux
             dy += s * pull * fall * uy
@@ -1453,9 +1481,22 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, other_faces, *, d
             pupil = masks.get('iris', masks['eyes']) * features * settings.eye_pupil * ms
             out = np.clip(out + (1.0 - out) * pupil[..., None] * 0.08, 0.0, 1.0)
 
-    # 11. Wink 3D Studio Face Fill Light (relight — bounded to expanded face ROI!)
+    # 11. 3D Studio Face Fill Light with Temporal Slew-Rate Gate (prevents backlit breathing/flicker!)
     if s_relight > 1e-5:
-        rl = np.float32(s_relight)
+        relight_scale = 1.0
+        if tracker is not None:
+            from .beauty_detail_temporal import _RELIGHT_KEY
+            from .portrait_adaptive_tone import TemporalGainLimiter, estimate_backlit_fill_factor
+            tdict = getattr(tracker, '__dict__', None)
+            if tdict is not None:
+                lim = tdict.get(_RELIGHT_KEY)
+                is_first = lim is None
+                if lim is None:
+                    lim = TemporalGainLimiter(max_step=0.055, deadband=0.028, shot_cut_luma_jump=0.18)
+                    tdict[_RELIGHT_KEY] = lim
+                relight_scale = estimate_backlit_fill_factor(out, active_faces, limiter=lim, is_first_frame=is_first)
+        s_relight_eff = min(1.25, s_relight * relight_scale)
+        rl = np.float32(s_relight_eff)
         rx0, ry0, rx1, ry1 = _face_roi_slice(1.65)
         o_rl = out[ry0:ry1, rx0:rx1]
         m_rl = masks['relight'][ry0:ry1, rx0:rx1]
@@ -1464,7 +1505,7 @@ def _apply_portrait(rgb, settings, faces, tracker, protection, other_faces, *, d
         y_rl = np.float32(0.299) * o_rl[..., 0] + np.float32(0.587) * o_rl[..., 1] + np.float32(0.114) * o_rl[..., 2]
         lg_rl = np.clip((y_rl - np.float32(0.03)) * np.float32(10.0), 0.0, 1.0)
         face_light = np.clip(m_rl * (np.float32(0.65) + np.float32(0.45) * es_rl), 0.0, 1.0) * lg_rl * rl * local[ry0:ry1, rx0:rx1]
-        lit_k = np.float32(0.84 * s_relight)
+        lit_k = np.float32(0.84 * s_relight_eff)
         lit = o_rl + o_rl * (np.float32(1.0) - o_rl) * lit_k
         o_rl[:] = o_rl + (lit - o_rl) * face_light[..., None]
         o_rl[..., 0] = np.clip(o_rl[..., 0] + np.float32(0.020) * face_light * mt_rl, 0.0, 1.0)

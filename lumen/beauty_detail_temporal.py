@@ -13,6 +13,7 @@ import numpy as np
 
 
 _KEY = '_cutcat_detail_temporal'
+_RELIGHT_KEY = '_cutcat_relight_limiter'
 _MAX_GRID = 256
 _KERNEL3 = np.ones((3, 3), np.uint8)
 
@@ -35,7 +36,9 @@ class _Frame:
 
 def reset_detail(tracker):
     if tracker is not None:
-        getattr(tracker, '__dict__', {}).pop(_KEY, None)
+        d = getattr(tracker, '__dict__', {})
+        d.pop(_KEY, None)
+        d.pop(_RELIGHT_KEY, None)
 
 
 def begin_detail_frame(tracker):

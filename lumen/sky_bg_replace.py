@@ -39,14 +39,22 @@ def generate_procedural_sky(preset_key: str, width: int, height: int) -> np.ndar
 
 
 def estimate_sky_mask(rgb_u8: np.ndarray, *, horizon_ratio: float = 0.62, sensitivity: float = 0.55) -> np.ndarray:
-    """Estimate soft [0, 1] upper-sky matte using luminance, low-texture smoothness & blue/overcast priors."""
+    """Estimate soft [0, 1] upper-sky matte using half-res analysis & feathered upsampling on HD/4K."""
     h, w = rgb_u8.shape[:2]
-    f = rgb_u8.astype(np.float32) / 255.0
-    hsv = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2HSV).astype(np.float32)
-    luma = 0.2126 * f[:, :, 0] + 0.7152 * f[:, :, 1] + 0.0722 * f[:, :, 2]
+    use_half = min(h, w) >= 720
+    if use_half:
+        mw, mh = max(32, w // 2), max(32, h // 2)
+        work = cv2.resize(rgb_u8, (mw, mh), interpolation=cv2.INTER_AREA)
+    else:
+        mh, mw = h, w
+        work = rgb_u8
+
+    f = work.astype(np.float32) * np.float32(1.0 / 255.0)
+    hsv = cv2.cvtColor(work, cv2.COLOR_RGB2HSV).astype(np.float32)
+    luma = np.float32(0.2126) * f[:, :, 0] + np.float32(0.7152) * f[:, :, 1] + np.float32(0.0722) * f[:, :, 2]
 
     # Spatial vertical prior: sky lives above horizon_ratio
-    yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+    yy = np.linspace(0.0, 1.0, mh, dtype=np.float32)[:, None]
     hor = max(0.2, min(0.95, float(horizon_ratio)))
     vert_prior = np.clip((hor - yy) / max(0.08, hor * 0.35) + 0.5, 0.0, 1.0)
 
@@ -62,7 +70,9 @@ def estimate_sky_mask(rgb_u8: np.ndarray, *, horizon_ratio: float = 0.62, sensit
     is_bright = np.clip((luma - bright_thr) / max(0.08, 1.0 - bright_thr), 0.0, 1.0)
 
     raw = vert_prior * np.maximum(is_bright, is_blue_sky * 0.9) * (0.45 + 0.55 * smooth)
-    matte = cv2.GaussianBlur(raw, (0, 0), sigmaX=max(2.0, w * 0.008))
+    matte = cv2.GaussianBlur(raw, (0, 0), sigmaX=max(2.0, mw * 0.008))
+    if use_half:
+        matte = cv2.resize(matte, (w, h), interpolation=cv2.INTER_LINEAR)
     return np.clip(matte, 0.0, 1.0).astype(np.float32)
 
 

@@ -128,3 +128,28 @@ def analyze_and_align_skin_tone(
         measured_angle_deg=TARGET_SKIN_ANGLE_DEG, rotation_deg=0.0,
         wb_gains=wb_gains, cube_path=cube_out,
     )
+
+
+def render_adaptive_portrait_tone_cube(
+    rgb_u8: np.ndarray,
+    output_cube: str | Path,
+    *,
+    strength: float = 0.75,
+    face_smoother=None,
+    gain_limiter=None,
+    is_first_frame: bool = True,
+):
+    """Analyze frame with YuNet + <=200px face-aware auto-toning and bake a 17^3 .cube LUT."""
+    from .portrait_adaptive_tone import apply_adaptive_tone_f32, compute_adaptive_portrait_tone
+
+    img = np.asarray(rgb_u8, dtype=np.uint8)
+    faces = detect_faces_rgb_u8(img, score_threshold=0.42, max_side=640, max_faces=4)
+    gains = compute_adaptive_portrait_tone(
+        img, faces, strength=strength,
+        face_smoother=face_smoother, gain_limiter=gain_limiter, is_first_frame=is_first_frame,
+    )
+    cube_out = bake_color_transform_to_cube(
+        lambda pts: apply_adaptive_tone_f32(pts, gains),
+        output_cube, title='CutCat Adaptive Portrait Auto-Tone', size=17,
+    )
+    return cube_out, gains

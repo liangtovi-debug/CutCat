@@ -217,6 +217,16 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Weather Particles, Speed-Lines, Color Splash & Anime Stylize…'), 'snow rain bokeh speed lines color splash anime manga 雪花 雨滴 漫剪 留色 漫画', lambda: window.open_creative_motion_lab_dialog(1)),
         (tr('Animated Broadcast Lower-Third & Callout Title Cards…'), 'lower third callout title card 字幕条 人名条 标注卡', lambda: window.open_creative_motion_lab_dialog(2)),
         (tr('Video Reading Progress Bar & Countdown Timer Overlay…'), 'progress bar countdown timer overlay 进度条 倒计时 计时器', lambda: window.open_creative_motion_lab_dialog(3)),
+        (tr('360° VR Reframe & Tiny Planet Virtual Camera…'), '360 vr equirectangular tiny planet fisheye 全景 小行星 视角', lambda: window.open_vr_compositor_dialog(0)),
+        (tr('4-Point Perspective Screen Replacement / Mockup Insert…'), 'screen replace perspective mockup phone monitor 屏幕替换 贴屏 透视', lambda: window.open_vr_compositor_dialog(1)),
+        (tr('Action Motion-Freeze Ghost Clone Trail VFX…'), 'ghost clone freeze trail sports dance 分身 残影 定格 运动', lambda: window.open_vr_compositor_dialog(2)),
+        (tr('Batch Sequence Color Consistency Matcher…'), 'batch color match sequence hero shot 批量 镜头 色彩一致 匹配', lambda: window.open_color_qa_credits_dialog(0)),
+        (tr('Color-Blindness Accessibility Proofing & 4-Up Look Sheet…'), 'colorblind protanopia deuteranopia quad look sheet 色盲 无障碍 四宫格', lambda: window.open_color_qa_credits_dialog(1)),
+        (tr('Animated Movie End-Credits Rolling Crawl & Social CTA…'), 'end credits rolling crawl social follow cta 片尾 滚动字幕 演职员表 关注', lambda: window.open_color_qa_credits_dialog(2)),
+        (tr('Vinyl Tape-Stop Brake, Spin-Up & 3D Auto-Pan Audio FX…'), 'vinyl tape stop brake spin up autopan orbit 黑胶 刹停 停转 环绕声', lambda: window.open_audio_fx_delivery_dialog(0)),
+        (tr('One-Click Broadcast Podcast Auto-Mix Master…'), 'podcast automix voice leveler ducking lufs 播客 一键混音 口播', lambda: window.open_audio_fx_delivery_dialog(1)),
+        (tr('Smart Target File-Size 2-Pass Video Compressor (MB)…'), 'target mb size compress two pass shrink 压缩 目标大小 二次编码', lambda: window.open_audio_fx_delivery_dialog(2)),
+        (tr('Automated Watch-Folder Ingest & Transcode Queue…'), 'watch folder auto ingest transcode 监控文件夹 自动转码 导入', lambda: window.open_audio_fx_delivery_dialog(3)),
     ]
 
 

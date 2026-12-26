@@ -778,6 +778,7 @@
     "tests/test_wave8_cinema_vfx_creator.py": 25.0,
     "tests/test_wave9_mastering_delivery.py": 25.0,
     "tests/test_wave10_qc_audio_motion.py": 25.0,
+    "tests/test_wave11_vr_compositor_delivery.py": 25.0,
     "tests/test_waveform_edit_mapping.py": 12.0,
     "tests/test_web_delivery.py": 12.0,
     "tests/test_white_balance_independent.py": 76.0,

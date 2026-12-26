@@ -34,6 +34,18 @@ TARGET_RGB = (
     ('R', (1., 0., 0.)), ('Y', (1., 1., 0.)), ('G', (0., 1., 0.)),
     ('C', (0., 1., 1.)), ('B', (0., 0., 1.)), ('M', (1., 0., 1.)),
 )
+SKIN_TONE_ANGLE_DEG = 123.0
+
+
+def skin_tone_line_endpoints(rect: QRectF) -> tuple[QPointF, QPointF]:
+    """Return start/end screen points for the canonical 123° Rec.709 skin-tone I-line."""
+    center = rect.center()
+    rad = math.radians(SKIN_TONE_ANGLE_DEG)
+    dx, dy = math.cos(rad), -math.sin(rad)
+    # Start outside the central neutral spot so neutral density spots stay unobstructed.
+    r0 = 0.06 * min(rect.width(), rect.height())
+    r1 = 0.47 * min(rect.width(), rect.height())
+    return QPointF(center.x() + dx * r0, center.y() + dy * r0), QPointF(center.x() + dx * r1, center.y() + dy * r1)
 SCOPE_LIMITS = (
     'Scopes use sampled 8-bit RGB from the decoded Rec.709 preview, not source '
     'or 10-bit export values. The preview converter has already decoded video range; no second '
@@ -294,6 +306,13 @@ def _vectors(painter, bounds, rect):
     painter.setPen(QPen(QColor('#35404d'), 1, Qt.PenStyle.DotLine))
     painter.drawLine(QPointF(rect.left(), center.y()), QPointF(rect.right(), center.y()))
     painter.drawLine(QPointF(center.x(), rect.top()), QPointF(center.x(), rect.bottom()))
+    # Canonical 123° Skin-Tone I-Line indicator (between Red & Yellow targets)
+    p_start, p_end = skin_tone_line_endpoints(rect)
+    painter.setPen(QPen(QColor(242, 179, 124, 175), 1.2, Qt.PenStyle.DashLine))
+    painter.drawLine(p_start, p_end)
+    if rect.width() >= 96:
+        painter.setPen(QColor(242, 179, 124, 195))
+        painter.drawText(QPointF(p_end.x() - 16, max(rect.top() + 10, p_end.y() - 3)), 'I')
     painter.setBrush(Qt.BrushStyle.NoBrush)
     radius = min(3., max(1., rect.width()/20))
     for amplitude in (1., .75):

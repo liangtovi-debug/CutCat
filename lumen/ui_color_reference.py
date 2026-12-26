@@ -341,6 +341,8 @@ class VideoViewer(QWidget):
         self._canvas_items_controller = None
         self._portrait_safe_zone = False
         self._framing_guide_mode = 'off'
+        self._exposure_assist_mode = 'off'
+        self._assist_hid_gpu = False
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
@@ -360,6 +362,67 @@ class VideoViewer(QWidget):
         if self._framing_guide_mode != mode:
             self._framing_guide_mode = mode
             self.update()
+
+    def exposure_assist_mode(self) -> str:
+        return getattr(self, '_exposure_assist_mode', 'off')
+
+    def set_exposure_assist_mode(self, mode: str) -> None:
+        mode = mode if mode in ('off', 'false_color', 'zebra_70', 'zebra_95') else 'off'
+        if self._exposure_assist_mode == mode:
+            return
+        self._exposure_assist_mode = mode
+        if mode != 'off':
+            if self._gpu_overlay is not None and self._gpu_overlay.isVisible():
+                self._gpu_overlay.hide()
+                self._assist_hid_gpu = True
+        elif self._assist_hid_gpu and self._gpu_overlay is not None:
+            if not self.is_zoomed() and not self.is_color_picking() and not self._gizmo_hid_gpu:
+                self._gpu_overlay.show()
+            self._assist_hid_gpu = False
+        self.update()
+
+    def _apply_exposure_assist(self, image: QImage) -> QImage:
+        mode = getattr(self, '_exposure_assist_mode', 'off')
+        if mode == 'off' or image.isNull():
+            return image
+        import numpy as np
+        from .color_advanced import compute_false_color_rgb, compute_zebra_overlay_rgb
+        rgb_img = image.convertToFormat(QImage.Format.Format_RGB888)
+        h, w = rgb_img.height(), rgb_img.width()
+        bpl = rgb_img.bytesPerLine()
+        raw = np.frombuffer(rgb_img.constBits(), dtype=np.uint8, count=h * bpl).reshape(h, bpl)
+        rgb = np.ascontiguousarray(raw[:, :w * 3].reshape(h, w, 3))
+        if mode == 'false_color':
+            out = compute_false_color_rgb(rgb)
+        elif mode == 'zebra_70':
+            out = compute_zebra_overlay_rgb(rgb, threshold_ire=0.70)
+        else:
+            out = compute_zebra_overlay_rgb(rgb, threshold_ire=0.95)
+        out = np.ascontiguousarray(out)
+        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+    def _paint_exposure_assist_badge(self, painter: QPainter, bounds: QRectF) -> None:
+        mode = getattr(self, '_exposure_assist_mode', 'off')
+        if mode == 'off' or bounds.width() < 120:
+            return
+        if mode == 'false_color':
+            text = tr('False Color IRE · Purple <2 · Green 45 · Pink 58 Skin · Red >95')
+        elif mode == 'zebra_70':
+            text = tr('Exposure Zebra · ≥70% IRE (Skin Highlight)')
+        else:
+            text = tr('Exposure Zebra · ≥95% IRE (Highlight Clip)')
+        pad = 8
+        w = min(bounds.width() - 12, painter.fontMetrics().horizontalAdvance(text) + 2 * pad + 4)
+        h = painter.fontMetrics().height() + 6
+        rect = QRectF(bounds.left() + 6, bounds.bottom() - h - 6, w, h)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(14, 16, 24, 224))
+        painter.setPen(QPen(QColor('#F59E0B' if mode != 'false_color' else '#A78BFA'), 1))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor('#F1F5F9'))
+        painter.drawText(rect.adjusted(pad, 0, -pad, 0), Qt.AlignmentFlag.AlignVCenter, text)
+        painter.restore()
 
     def _paint_framing_guides(self, painter: QPainter, r: QRectF) -> None:
         mode = getattr(self, '_framing_guide_mode', 'off')
@@ -1005,9 +1068,10 @@ class VideoViewer(QWidget):
                     QRectF(width + gap, 0, width, bounds.height()))
         return bounds, bounds
 
-    def _draw_image(self, painter, image, bounds):
+    def _draw_image(self, painter, image, bounds, *, apply_assist: bool = True):
         if not image.isNull():
-            target = self._zoomed_target_rect(image.width(), image.height(), bounds)
+            draw_img = self._apply_exposure_assist(image) if apply_assist else image
+            target = self._zoomed_target_rect(draw_img.width(), draw_img.height(), bounds)
             painter.save()
             # Preserve an outer comparison clip. QPainter's setClipRect call
             # can replace the active widget clip on the Windows raster engine,
@@ -1017,11 +1081,11 @@ class VideoViewer(QWidget):
                     if painter.hasClipping() else bounds)
             painter.setClipRect(clip)
             dpr = max(1.0, float(self.devicePixelRatioF()))
-            pixel_ratio = (target.width() * dpr) / max(1.0, float(image.width()))
+            pixel_ratio = (target.width() * dpr) / max(1.0, float(draw_img.width()))
             # Smooth high-quality resampling for crisp downscaling & normal zoom;
             # crisp native pixel edges when pixel-peeping past 2.5x native pixels.
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, pixel_ratio <= 2.5)
-            painter.drawImage(target, image)
+            painter.drawImage(target, draw_img)
             # Composition guide shown only while on-canvas transform gizmo is active
             if self._gizmo_visible() and target.width() >= 90 and target.height() >= 60:
                 painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
@@ -1127,6 +1191,7 @@ class VideoViewer(QWidget):
                          'GPU canvas · {w}×{h} · fit · f{frame}')
                 self._label(painter, bounds, tr(label,w=canvas[0],h=canvas[1],frame=self.proxy_frame))
             self._draw_zoom_pill(painter, bounds)
+            self._paint_exposure_assist_badge(painter, bounds)
             if self._color_pick_callback is not None:
                 self._draw_pick_banner(painter, bounds)
             painter.setPen(QPen(QColor('#1E222E'), 1))
@@ -1140,7 +1205,7 @@ class VideoViewer(QWidget):
         self._record_painted_pick_source(self.image, current_bounds, reference_edge=edge)
         cur_target = QRectF()
         if comparing and self.comparison_mode == 'side_by_side':
-            self._draw_image(painter, self.reference._paint_image(), reference_bounds)
+            self._draw_image(painter, self.reference._paint_image(), reference_bounds, apply_assist=False)
             cur_target = self._draw_image(painter, self.image, current_bounds)
         elif edge is not None:
             cur_target = self._draw_image(painter, self.image, current_bounds)
@@ -1150,7 +1215,7 @@ class VideoViewer(QWidget):
             # Fill first: portrait/landscape differences must not expose current
             # pixels in the reference's letterbox region.
             painter.fillRect(current_bounds, backing)
-            self._draw_image(painter, self.reference._paint_image(), reference_bounds)
+            self._draw_image(painter, self.reference._paint_image(), reference_bounds, apply_assist=False)
             painter.restore()
             painter.setPen(QPen(QColor('#a486ff'), 2))
             painter.drawLine(round(edge), 0, round(edge), self.height())
@@ -1198,6 +1263,7 @@ class VideoViewer(QWidget):
                     else tr('Preview color unavailable') if self.color_error else tr('Current unavailable'))
             self._label(painter, current_bounds, text, right=comparing and self.comparison_mode == 'wipe')
         self._draw_zoom_pill(painter, current_bounds)
+        self._paint_exposure_assist_badge(painter, current_bounds)
         if self._color_pick_callback is not None:
             self._draw_pick_banner(painter, current_bounds)
         painter.setPen(QPen(QColor('#1E222E'), 1))

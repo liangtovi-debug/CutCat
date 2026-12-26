@@ -231,6 +231,11 @@ class AudioFxRackDialog(QDialog):
         self.pan_spin.setRange(-1.0, 1.0); self.pan_spin.setSingleStep(0.1)
         self.pan_spin.setValue(float(getattr(self._rack, 'pan', 0.0)))
         form.addRow(tr('Stereo pan (−1 L · +1 R)'), self.pan_spin)
+
+        self.spatial_spin = QDoubleSpinBox()
+        self.spatial_spin.setRange(0.0, 1.0); self.spatial_spin.setSingleStep(0.1)
+        self.spatial_spin.setValue(float(getattr(self._rack, 'spatial_width', 0.0)))
+        form.addRow(tr('3D Spatial Stereo Width (0..1)'), self.spatial_spin)
         dl.addLayout(form)
         tabs.addTab(dsp_tab, tr('Parametric EQ & DSP'))
 
@@ -279,6 +284,7 @@ class AudioFxRackDialog(QDialog):
         self.voice_combo.setCurrentIndex(0)
         self.pitch_spin.setValue(0.0)
         self.pan_spin.setValue(0.0)
+        self.spatial_spin.setValue(0.0)
 
     def _commit(self):
         rack = AudioFxRack(
@@ -291,6 +297,7 @@ class AudioFxRackDialog(QDialog):
             voice_effect=str(self.voice_combo.currentData() or 'none'),
             pitch_semitones=float(self.pitch_spin.value()),
             pan=float(self.pan_spin.value()),
+            spatial_width=float(self.spatial_spin.value()),
         )
         self._window.edit(lambda: self._window.editor.update_clip(self._clip_id, audio_fx_rack=rack))
         self._window.statusBar().showMessage(tr('Applied Pro Audio DSP Rack (single Undo).'), 4000)

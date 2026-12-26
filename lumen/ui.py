@@ -5385,6 +5385,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         register_delivery_actions(self, export_menu)
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Collect & Archive Project…'), self.open_project_archive_ui)
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Batch Relink Offline Media…'), self.open_batch_relink_ui)
+        menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Editorial Power Tools (Render-in-Place / Diff / Transcode)…'), self.open_editorial_pro_dialog)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5411,6 +5412,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Planar 4-Corner-Pin Tracker…'), self.open_planar_tracker_dialog)
         fx_menu.addAction(tr('Rich Text & Vector Motion Graphics…'), self.open_motion_graphics_dialog)
         fx_menu.addAction(tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
+        fx_menu.addAction(tr('Pro VFX Studio (Face Privacy / Bokeh / Trail / Sky)…'), self.open_vfx_studio_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -5448,6 +5450,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Multi-Node Color Graph (Serial / Parallel / Layer / Outside)…'), self.open_color_node_graph_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Visual 3D LUT Thumbnail Gallery…'), self.open_lut_gallery_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Science Lab (Channel Mixer / Split-Tone / 24-Patch Chart)…'), self.open_color_advanced_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         from .ui_ocio_lut import open_ocio
         self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
@@ -5470,6 +5473,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Auto-split long captions'), self.auto_split_long_captions_ui)
         ai_menu.addSeparator()
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Offline AI Creative Suite (Object Removal / Super-Res / Speakers / Auto-SFX)…'), self.open_ai_suite_dialog)
+        ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Viral Creator Studio (Highlights / Cover / LRC Lyrics / Collage)…'), self.open_creator_studio_dialog)
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Creator Teleprompter…'), self.open_teleprompter_dialog)
 
         self.component_setup_action = QAction(tr("Local AI component setup"), self)
@@ -5517,6 +5521,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             act.setCheckable(True)
             act.setChecked(gkey == 'off')
             self.framing_guide_actions[gkey] = act
+        assist_menu = menus["Settings"].addMenu(_ui_icon('icon-monitor.svg'), tr('Monitor Exposure Assist'))
+        self.exposure_assist_actions = {}
+        for akey, alabel in (
+            ('off', 'Exposure Assist Off'),
+            ('false_color', 'False Color (11-Zone IRE)'),
+            ('zebra_70', 'Exposure Zebra (70% Skin IRE)'),
+            ('zebra_95', 'Exposure Zebra (95% Clip IRE)'),
+        ):
+            act = assist_menu.addAction(tr(alabel), lambda _=False, k=akey: self.set_monitor_exposure_assist(k))
+            act.setCheckable(True)
+            act.setChecked(akey == 'off')
+            self.exposure_assist_actions[akey] = act
         menus['Edit'].setToolTipsVisible(True)
         for menu in menus.values():
             menu.aboutToShow.connect(self.shortcuts.update_enabled)
@@ -6960,6 +6976,30 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             act.blockSignals(True)
             act.setChecked(k == mode)
             act.blockSignals(False)
+
+    def set_monitor_exposure_assist(self, mode: str):
+        if hasattr(self, 'video') and hasattr(self.video, 'set_exposure_assist_mode'):
+            self.video.set_exposure_assist_mode(mode)
+        for k, act in getattr(self, 'exposure_assist_actions', {}).items():
+            act.blockSignals(True)
+            act.setChecked(k == mode)
+            act.blockSignals(False)
+
+    def open_color_advanced_dialog(self, initial_tab: int = 0):
+        from .ui_color_advanced import open_color_advanced_dialog
+        open_color_advanced_dialog(self, initial_tab=initial_tab)
+
+    def open_vfx_studio_dialog(self, initial_tab: int = 0):
+        from .ui_vfx_studio import open_vfx_studio_dialog
+        open_vfx_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_editorial_pro_dialog(self, initial_tab: int = 0):
+        from .ui_editorial_pro import open_editorial_pro_dialog
+        open_editorial_pro_dialog(self, initial_tab=initial_tab)
+
+    def open_creator_studio_dialog(self, initial_tab: int = 0):
+        from .ui_creator_studio import open_creator_studio_dialog
+        open_creator_studio_dialog(self, initial_tab=initial_tab)
 
     def open_cinema_optics_dialog(self):
         from .ui_cinema_optics import open_cinema_optics_dialog

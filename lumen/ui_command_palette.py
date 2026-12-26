@@ -183,6 +183,20 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Auto-split long captions'), 'caption subtitle split 长字幕 拆条', window.auto_split_long_captions_ui),
         (tr('Fit timeline to window'), 'fit zoom timeline 自适应 缩放 时间轴', window.fit_timeline_to_window),
         (tr('Remove all unused project media'), 'clean whole project unused media 清理 未使用 素材', window.clean_unused_media_ui),
+        (tr('Monitor: False Color (11-Zone IRE)'), 'false color ire exposure monitor 伪色 曝光 监视', lambda: window.set_monitor_exposure_assist('false_color')),
+        (tr('Monitor: Exposure Zebra (95% Clip)'), 'zebra exposure clip warning 斑马纹 过曝 警告', lambda: window.set_monitor_exposure_assist('zebra_95')),
+        (tr('Monitor: Exposure Assist Off'), 'exposure assist off false color zebra 关闭 伪色 斑马纹', lambda: window.set_monitor_exposure_assist('off')),
+        (tr('Color Science Lab: RGB Channel Mixer & Split-Tone…'), 'channel mixer split tone color lut 通道混合 分离色调 调色', lambda: window.open_color_advanced_dialog(0)),
+        (tr('24-Patch Color Chart Auto-Calibration…'), 'color chart 24 patch calibrate lut 色卡 校准 自动调色', lambda: window.open_color_advanced_dialog(1)),
+        (tr('Auto Face Privacy Blur / Mosaic…'), 'face privacy blur mosaic censor 人脸 马赛克 隐私 模糊 打码', lambda: window.open_vfx_studio_dialog(0)),
+        (tr('Depth Bokeh, Tilt-Shift & Motion Trail VFX…'), 'bokeh tilt shift motion trail echo 景深 虚化 移轴 残影 拖影', lambda: window.open_vfx_studio_dialog(1)),
+        (tr('Sky Replacement & Foreground Harmonization…'), 'sky replacement sunset aurora vfx 换天空 天空替换 夕阳 极光', lambda: window.open_vfx_studio_dialog(2)),
+        (tr('Render-in-Place Clip Cache…'), 'render in place cache bake pre-render 就地渲染 预渲染 缓存', lambda: window.open_editorial_pro_dialog(0)),
+        (tr('Sequence & Snapshot Diff Inspector…'), 'sequence snapshot diff compare version 序列 对比 快照 差异 版本', lambda: window.open_editorial_pro_dialog(1)),
+        (tr('Batch Media Transcoder (ProRes / H.264 / Proxy / WAV)…'), 'batch transcode ingest prores proxy wav 批量 转码 代理', lambda: window.open_editorial_pro_dialog(2)),
+        (tr('AI Highlight & Viral Shorts Finder…'), 'highlight shorts viral hook peak 高光 精彩片段 爆款 短视频', lambda: window.open_creator_studio_dialog(0)),
+        (tr('Auto Cover Thumbnail Designer…'), 'thumbnail cover hero frame png 封面 缩略图 自动抽帧', lambda: window.open_creator_studio_dialog(1)),
+        (tr('LRC Lyrics Importer & Multi-Screen Collage Grid…'), 'lrc lyrics collage split screen grid 歌词 拼图 分屏 多画面', lambda: window.open_creator_studio_dialog(2)),
     ]
 
 

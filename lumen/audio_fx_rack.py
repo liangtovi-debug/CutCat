@@ -38,6 +38,7 @@ class AudioFxRack:
     voice_effect: str = 'none'
     pitch_semitones: float = field(default=0.0, kw_only=True)
     pan: float = field(default=0.0, kw_only=True)
+    spatial_width: float = field(default=0.0, kw_only=True)
 
     def __post_init__(self):
         self.eq_bands = [
@@ -56,6 +57,7 @@ class AudioFxRack:
             and self.voice_effect == 'none'
             and abs(self.pitch_semitones) < 1e-4
             and abs(self.pan) < 1e-4
+            and abs(self.spatial_width) < 1e-4
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -73,6 +75,8 @@ class AudioFxRack:
             data['pitch_semitones'] = float(self.pitch_semitones)
         if abs(self.pan) >= 1e-4:
             data['pan'] = float(self.pan)
+        if abs(self.spatial_width) >= 1e-4:
+            data['spatial_width'] = float(self.spatial_width)
         return data
 
     @classmethod
@@ -106,6 +110,8 @@ def validate_audio_fx_rack(rack: AudioFxRack) -> None:
         raise ValueError('Audio pitch shift must be in -12..+12 semitones')
     if not math.isfinite(rack.pan) or not -1.0 <= float(rack.pan) <= 1.0:
         raise ValueError('Audio stereo pan must be in -1..+1')
+    if not math.isfinite(rack.spatial_width) or not 0.0 <= float(rack.spatial_width) <= 1.0:
+        raise ValueError('Spatial 3D stereo width must be in 0..1')
 
 
 def compile_audio_fx_rack(rack: AudioFxRack | None) -> list[str]:
@@ -179,6 +185,14 @@ def compile_audio_fx_rack(rack: AudioFxRack | None) -> list[str]:
         p = max(-1.0, min(1.0, float(rack.pan)))
         angle = (p + 1.0) * (math.pi * 0.25)
         filters.append(f'pan=stereo|c0={math.cos(angle):.4f}*c0|c1={math.sin(angle):.4f}*c1')
+
+    # 8) 3D Spatial Stereo Widening (Mid/Side enhancement + spatial soundstage)
+    if float(rack.spatial_width) >= 0.02:
+        sw = max(0.0, min(1.0, float(rack.spatial_width)))
+        slev = 1.0 + 1.5 * sw
+        extra = 1.0 + 0.65 * sw
+        filters.append(f'stereotools=mlev=1:slev={slev:.3f}:sbal=0')
+        filters.append(f'extrastereo=m={extra:.3f}:c=0')
 
     return filters
 

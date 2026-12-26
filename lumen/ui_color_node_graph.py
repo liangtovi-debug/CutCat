@@ -125,7 +125,7 @@ class ColorNodeGraphDialog(QDialog):
         self._clip = clip
         self._nodes: list[ColorGraphNode] = deepcopy(list(getattr(clip.grade, 'node_graph', ())))
         if not self._nodes:
-            self._nodes = [ColorGraphNode(id=f'n-{uuid4().hex[:6]}', name=tr('Primary'), kind='serial')]
+            self._nodes = [ColorGraphNode(id=f'n-{uuid4().hex[:6]}', name=tr('Primary Grade'), kind='serial')]
 
         self.setWindowTitle(tr('Color Node Graph Editor (Serial / Parallel / Layer / Outside)'))
         self.resize(740, 560)
@@ -163,8 +163,14 @@ class ColorNodeGraphDialog(QDialog):
         self.enabled_check = QCheckBox(tr('Node enabled'))
         self.enabled_check.toggled.connect(self._sync_from_fields)
         self.kind_combo = QComboBox()
+        _kind_labels = {
+            'serial': tr('Serial Node'),
+            'parallel': tr('Parallel Node'),
+            'layer': tr('Layer Node'),
+            'outside': tr('Outside Node'),
+        }
         for k in COLOR_NODE_KINDS:
-            self.kind_combo.addItem(k.capitalize(), k)
+            self.kind_combo.addItem(_kind_labels.get(k, k.capitalize()), k)
         self.kind_combo.currentIndexChanged.connect(self._sync_from_fields)
         form.addRow(tr('Node name'), self.name_edit)
         form.addRow(tr('Node type'), self.kind_combo)
@@ -186,8 +192,13 @@ class ColorNodeGraphDialog(QDialog):
             form.addRow(lbl, sp)
 
         self.mask_combo = QComboBox()
+        _mask_labels = {
+            'none': tr('No Window'),
+            'ellipse': tr('Ellipse Window'),
+            'rectangle': tr('Rectangle Window'),
+        }
         for ms in COLOR_NODE_MASKS:
-            self.mask_combo.addItem(ms.capitalize(), ms)
+            self.mask_combo.addItem(_mask_labels.get(ms, ms.capitalize()), ms)
         self.mask_combo.currentIndexChanged.connect(self._sync_from_fields)
         self.mask_invert = QCheckBox(tr('Invert power window'))
         self.mask_invert.toggled.connect(self._sync_from_fields)

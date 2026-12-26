@@ -1736,4 +1736,12 @@ ZH_CN.update({
     'Paste or type your narration script here, or click "Load Timeline Subtitles" above.\n\nPress Start Scroll while recording voiceover or camera video.': '在此粘贴或输入口播文案，或点击上方「一键导入时间线字幕文案」。\n\n录制配音或出镜口播时点击「开始自动滚动」即可平滑提词。',
     'Scroll speed': '滚动速度',
     'Font size': '字号大小',
+    'Primary Grade': '一级调色',
+    'Serial Node': '串联节点',
+    'Parallel Node': '并联节点',
+    'Layer Node': '图层节点',
+    'Outside Node': '外部反选节点',
+    'No Window': '无窗口',
+    'Ellipse Window': '椭圆窗口',
+    'Rectangle Window': '矩形窗口',
 })

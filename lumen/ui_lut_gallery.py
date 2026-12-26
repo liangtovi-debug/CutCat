@@ -126,7 +126,11 @@ class LutGalleryDialog(QDialog):
             u8 = np.clip(np.round(rgb * 255.0), 0, 255).astype(np.uint8)
             h, w, _ = u8.shape
             img = QImage(u8.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-            item = QListWidgetItem(QIcon(QPixmap.fromImage(img)), label)
+            pix = QPixmap.fromImage(img)
+            icon = QIcon()
+            icon.addPixmap(pix, QIcon.Mode.Normal)
+            icon.addPixmap(pix, QIcon.Mode.Selected)
+            item = QListWidgetItem(icon, label)
             item.setData(Qt.ItemDataRole.UserRole, lut_path)
             self.grid.addItem(item)
             if lut_path == self._selected_lut:

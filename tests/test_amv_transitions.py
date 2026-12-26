@@ -153,7 +153,7 @@ def test_transition_dialog_lists_all_kinds_and_duration_chips(monkeypatch):
         try:
             listed = [dialog.kind_choice.itemData(i) for i in range(dialog.kind_choice.count())]
             assert set(listed) == set(TRANSITION_KINDS)
-            assert len(listed) == len(TRANSITION_KINDS) == 19
+            assert len(listed) == len(TRANSITION_KINDS) == 36
             # Quick duration chips update spinbox cleanly
             assert len(dialog._duration_chips) == 4
             dialog._duration_chips[0].click()

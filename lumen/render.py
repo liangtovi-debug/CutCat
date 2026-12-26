@@ -965,6 +965,21 @@ class RenderEngine:
         for prepared in prepared_transitions:
             transition_inputs[prepared.plan.transition.id] = len(clips) + len(graded_inputs) + len(transition_inputs)
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(prepared.path)]
+        bezier_mask_inputs = {}
+        if not profile.high_bit:
+            for index, clip in enumerate(clips):
+                m = checked[clip.media_id]
+                if (clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video
+                        and clip.mask.is_active() and clip.mask.shape == 'bezier'):
+                    check_cancel()
+                    local_start = max(0, range_start - clip.start) if frame_window is not None else 0
+                    local_end = min(clip.duration, range_end - clip.start) if frame_window is not None else clip.duration
+                    mask_args = self._prepare_bezier_mask_input(
+                        clip.mask, project.width, project.height, local_start, max(local_start + 1, local_end), rate, cancel)
+                    bezier_mask_inputs[index] = (
+                        len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs)
+                    )
+                    inputs += mask_args
         video = 'base'
         audio = []
         split_source_sizes = {}
@@ -1034,6 +1049,10 @@ class RenderEngine:
                     vf.append(f'minterpolate=fps={rate}:mi_mode=blend')
                 elif interp_mode == 'optical_flow':
                     vf.append(f'minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1')
+                shutter_angle = float(getattr(clip, 'motion_blur_shutter', 0.0) or 0.0)
+                if shutter_angle >= 5.0 and not profile.high_bit:
+                    from .motion_blur import motion_blur_filters
+                    vf += motion_blur_filters(shutter_angle)
                 render_effects = [e for e in getattr(clip, 'effects', []) if e.kind != 'portrait_cutout']
                 # Keep the straight matte independent of RGB-only filters.
                 # Spatial and chroma keys may replace alpha, so multiply their
@@ -1074,7 +1093,27 @@ class RenderEngine:
                     else:
                         vf.append(f'format=gbrp[rgb{index}];[rgb{index}][matte{index}]alphamerge')
                 if mask_active and not profile.high_bit:
-                    vf += mask_alpha_filters(clip.mask, project.width, project.height, frame_offset=local_start)
+                    if clip.mask.shape == 'bezier' and index in bezier_mask_inputs:
+                        bidx = bezier_mask_inputs[index]
+                        bcount = max(1, (min(clip.duration, range_end - clip.start) - local_start)
+                                     if frame_window is not None else clip.duration)
+                        has_prev_alpha = cutout or skey_active or has_active_alpha_effect(render_effects)
+                        if has_prev_alpha:
+                            vf.append(
+                                f'format=gbrap,split[bm_fg{index}][bm_a{index}];'
+                                f'[bm_a{index}]alphaextract[bm_cov{index}];'
+                                f'[{bidx}:v:0]trim=end_frame={bcount},setpts=PTS-STARTPTS,format=gray[bm_m{index}];'
+                                f'[bm_cov{index}][bm_m{index}]blend=all_mode=multiply:shortest=1[bm_out{index}];'
+                                f'[bm_fg{index}][bm_out{index}]alphamerge'
+                            )
+                        else:
+                            vf.append(
+                                f'format=gbrp[bm_rgb{index}];'
+                                f'[{bidx}:v:0]trim=end_frame={bcount},setpts=PTS-STARTPTS,format=gray[bm_m{index}];'
+                                f'[bm_rgb{index}][bm_m{index}]alphamerge'
+                            )
+                    else:
+                        vf += mask_alpha_filters(clip.mask, project.width, project.height, frame_offset=local_start)
                 next_video = f'over{index}'
                 if blend_mode != 'normal' and not profile.high_bit:
                     from .clip_transform import transform_filters
@@ -1229,7 +1268,7 @@ class RenderEngine:
                 frame_window=delivery_window)]
             video = 'afterflow'
         if assets:
-            sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions)
+            sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs)
             sticker_progress = (lambda value: progress(.4 + .2 * value)) if progress else None
             sticker_window = delivery_window if overlay_flow_timing is not None else frame_window
             sticker_options = {'frame_window': sticker_window} if sticker_window is not None else {}
@@ -1297,6 +1336,61 @@ class RenderEngine:
                          'asetpts=PTS-STARTPTS[arange]')
             duration = (delivery_window[1] - delivery_window[0]) / fps
         return inputs, ';'.join(graph), duration
+
+    def _prepare_bezier_mask_input(self, mask, width: int, height: int,
+                                   local_start: int, local_end: int, rate: str, cancel) -> list[str]:
+        """Materialize a static PNG or animated lossless gray video for Bezier Pen Masks."""
+        import cv2
+        from .bezier_mask import rasterize_bezier_mask
+        animated = bool(getattr(mask, 'bezier_keys', ()))
+        payload = json.dumps({
+            'mask': mask.to_dict(), 'w': int(width), 'h': int(height),
+            'start': int(local_start) if animated else 0,
+            'end': int(local_end) if animated else 1,
+            'rate': rate if animated else 'static',
+        }, sort_keys=True).encode('utf-8')
+        digest = hashlib.sha256(payload).hexdigest()[:20]
+        ext = '.mkv' if animated else '.png'
+        with self._cache_lock:
+            target = Path(self._cache_dir.name) / f'bmask_{digest}{ext}'
+            if not target.exists():
+                tmp = Path(self._cache_dir.name) / f'bmask_{digest}_{os.getpid()}.tmp{ext}'
+                if not animated:
+                    alpha = rasterize_bezier_mask(mask, width, height, local_frame=0)
+                    gray = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+                    ok, encoded = cv2.imencode('.png', gray)
+                    if not ok:
+                        raise RenderError('Failed to encode Bezier mask image.')
+                    encoded.tofile(str(tmp))
+                    os.replace(tmp, target)
+                else:
+                    cmd = [
+                        ffmpeg_binary(), '-y', '-hide_banner', '-loglevel', 'error',
+                        '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{width}x{height}',
+                        '-r', rate, '-i', 'pipe:0',
+                        '-c:v', 'ffv1', '-level', '1', str(tmp),
+                    ]
+                    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        assert proc.stdin is not None
+                        for frame_idx in range(local_start, local_end):
+                            if cancel is not None and cancel():
+                                proc.kill()
+                                raise RenderCancelled('Render cancelled.')
+                            alpha = rasterize_bezier_mask(mask, width, height, local_frame=frame_idx)
+                            gray = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+                            proc.stdin.write(gray.tobytes())
+                        proc.stdin.close()
+                        _, err = proc.communicate(timeout=max(30, self.timeout))
+                        if proc.returncode != 0:
+                            raise RenderError(f'Failed to encode animated Bezier mask: {err.decode("utf-8", "replace")[:200]}')
+                        os.replace(tmp, target)
+                    finally:
+                        if tmp.exists():
+                            tmp.unlink(missing_ok=True)
+        if animated:
+            return ['-protocol_whitelist', 'file,pipe', '-i', str(target)]
+        return ['-loop', '1', '-framerate', rate, '-protocol_whitelist', 'file,pipe', '-i', str(target)]
 
     def render(self, project, output_path, progress=None, cancel=None, preview=False,
                export_profile='h264_8bit', *, output_size=None, output_rate=None,

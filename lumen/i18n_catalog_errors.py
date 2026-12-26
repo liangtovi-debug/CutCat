@@ -1207,3 +1207,33 @@ ZH_CN.update({
 })
 
 ZH_CN['Beat editing mutes video audio and uses a continuous track from the beginning up to the draft length.'] = '卡点模式会静音视频原声，从选中音轨开头连续使用到草稿结束。'
+
+ZH_CN.update({
+    'changed': '工作区或素材在操作过程中发生了变化，请重试。',
+    'unsafe': '工作缓存路径不安全，已阻止访问。',
+    'unavailable': '工作缓存目录当前不可用，请检查磁盘权限或空间。',
+    'cleanup': '清理旧缓存文件时出现错误，请稍后重试。',
+    'An audio source no longer matches its recorded stream types.': '音频素材的流类型已与导入记录不符，请重新导入。',
+    'Failed to encode Bezier mask image.': '编码贝塞尔蒙版图像失败。',
+    'Unknown clip': '未找到指定的片段。',
+    'Enter a short editing request (1–420 characters).': '请输入 1 到 420 字的剪辑需求。',
+    'For model editing, choose up to 8 videos.': '模型剪辑一次最多处理 8 段视频。',
+    'Remove the API key from your request.': '请勿在剪辑需求文本中包含 API 密钥。',
+    'Roll delta must be an integer': '滚动剪辑偏移量必须是整数帧。',
+    'Roll edit requires two directly adjacent clips on the same track': '滚动剪辑要求同轨上两个首尾直接相连的片段。',
+    'Roll edit must leave at least 1 frame in both clips': '滚动剪辑后两端片段均至少需保留 1 帧。',
+    'Left clip lacks source handle for roll edit': '左侧片段源素材余量不足，无法继续滚动。',
+    'Right clip lacks source handle for roll edit': '右侧片段源素材余量不足，无法继续滚动。',
+    'Slip delta must be an integer': '滑移偏移量必须是整数帧。',
+    'Slip exceeds available source media range': '滑移超出源素材可用时长范围。',
+    'Slide delta must be an integer': '滑动偏移量必须是整数帧。',
+    'Slide cannot move clip before frame 0': '滑动不能将片段移至第 0 帧之前。',
+    'Slide would shrink preceding clip below 1 frame': '滑动会使前一个片段短于 1 帧。',
+    'Preceding clip lacks source handle for slide edit': '前一个片段源素材余量不足，无法滑动。',
+    'Slide would shrink following clip below 1 frame': '滑动会使后一个片段短于 1 帧。',
+    'Following clip lacks source handle for slide edit': '后一个片段源素材余量不足，无法滑动。',
+    '3-point insert requires valid non-empty source range and playhead >= 0': '三点插入需要有效的非空源素材区间且播放头不小于 0。',
+    '3-point overwrite requires valid non-empty source range and playhead >= 0': '三点覆盖需要有效的非空源素材区间且播放头不小于 0。',
+    'Unknown media asset': '未找到指定的素材文件。',
+    'Source range exceeds available media duration': '源素材区间超出素材实际时长。',
+})

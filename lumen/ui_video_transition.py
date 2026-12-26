@@ -30,14 +30,40 @@ _TRANSITION_SHORT_LABELS = {
     'iris_open': 'Iris Open',
     'iris_close': 'Iris Close',
     'barn_door_open': 'Barn Door',
+    'light_leak_warm': 'Warm Leak',
+    'light_leak_cool': 'Cool Leak',
+    'film_burn': 'Film Burn',
+    'rgb_split_cut': 'RGB Split',
+    'chromatic_zoom': 'Chroma Zoom',
+    'spin_cw': 'Spin CW',
+    'spin_ccw': 'Spin CCW',
+    'radial_blur': 'Radial Blur',
+    'pixelate_cut': 'Pixelate',
+    'page_curl': 'Page Curl',
+    'flip_horizontal': 'Flip H',
+    'flip_vertical': 'Flip V',
+    'luma_fade': 'Luma Fade',
+    'morph_smooth': 'Morph Blend',
+    'curtain_open': 'Curtain',
+    'diamond_wipe': 'Diamond',
+    'clock_wipe': 'Clock Wipe',
 }
 
 _TRANSITION_CATEGORIES = (
     ('all', 'All', None),
-    ('dissolve_flash', 'Flash', {'cross_dissolve', 'dip_to_black', 'dip_to_white', 'flash_cut', 'flash_zoom'}),
-    ('zoom', 'Zoom', {'zoom_in', 'zoom_out', 'flash_zoom'}),
-    ('whip_glitch', 'Whip / Glitch', {'whip_left', 'whip_right', 'whip_up', 'whip_down', 'glitch_cut'}),
-    ('wipe_iris', 'Wipe / Iris', {'wipe_left', 'wipe_right', 'wipe_up', 'wipe_down', 'iris_open', 'iris_close', 'barn_door_open'}),
+    ('dissolve_flash', 'Flash', {
+        'cross_dissolve', 'dip_to_black', 'dip_to_white', 'flash_cut', 'flash_zoom',
+        'light_leak_warm', 'light_leak_cool', 'film_burn', 'luma_fade', 'morph_smooth',
+    }),
+    ('zoom', 'Zoom', {'zoom_in', 'zoom_out', 'flash_zoom', 'chromatic_zoom', 'spin_cw', 'spin_ccw', 'radial_blur'}),
+    ('whip_glitch', 'Whip / Glitch', {
+        'whip_left', 'whip_right', 'whip_up', 'whip_down', 'glitch_cut',
+        'rgb_split_cut', 'pixelate_cut', 'flip_horizontal', 'flip_vertical',
+    }),
+    ('wipe_iris', 'Wipe / Iris', {
+        'wipe_left', 'wipe_right', 'wipe_up', 'wipe_down', 'iris_open', 'iris_close',
+        'barn_door_open', 'page_curl', 'curtain_open', 'diamond_wipe', 'clock_wipe',
+    }),
 )
 
 STALE = 'Transition context changed. Close and reopen this editor.'
@@ -107,6 +133,23 @@ class VideoTransitionDialog(QDialog):
         self.kind_choice.addItem(tr('Iris Open (Circle)'), 'iris_open')
         self.kind_choice.addItem(tr('Iris Close (Circle)'), 'iris_close')
         self.kind_choice.addItem(tr('Barn Door Open'), 'barn_door_open')
+        self.kind_choice.addItem(tr('Light Leak Warm'), 'light_leak_warm')
+        self.kind_choice.addItem(tr('Light Leak Cool'), 'light_leak_cool')
+        self.kind_choice.addItem(tr('Film Burn Flash'), 'film_burn')
+        self.kind_choice.addItem(tr('RGB Split Cut'), 'rgb_split_cut')
+        self.kind_choice.addItem(tr('Chromatic Zoom'), 'chromatic_zoom')
+        self.kind_choice.addItem(tr('Spin Clockwise'), 'spin_cw')
+        self.kind_choice.addItem(tr('Spin Counter-Clockwise'), 'spin_ccw')
+        self.kind_choice.addItem(tr('Radial Blur Cut'), 'radial_blur')
+        self.kind_choice.addItem(tr('Pixelate Mosaic Cut'), 'pixelate_cut')
+        self.kind_choice.addItem(tr('Page Curl Reveal'), 'page_curl')
+        self.kind_choice.addItem(tr('3D Flip Horizontal'), 'flip_horizontal')
+        self.kind_choice.addItem(tr('3D Flip Vertical'), 'flip_vertical')
+        self.kind_choice.addItem(tr('Luma Fade'), 'luma_fade')
+        self.kind_choice.addItem(tr('Smooth Morph Blend'), 'morph_smooth')
+        self.kind_choice.addItem(tr('Theater Curtain Open'), 'curtain_open')
+        self.kind_choice.addItem(tr('Diamond Wipe'), 'diamond_wipe')
+        self.kind_choice.addItem(tr('Clock Wipe'), 'clock_wipe')
         if transition:
             idx = self.kind_choice.findData(transition.kind)
             if idx >= 0:

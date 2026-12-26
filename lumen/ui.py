@@ -465,6 +465,11 @@ class Timeline(QWidget):
     effect_clip_trimmed = Signal(str, str, int)
     adjustment_layer_edit_requested = Signal(str)
     compound_open_requested = Signal(str)
+    fade_drag_committed = Signal(str, str, int)
+    gain_drag_committed = Signal(str, float)
+    roll_tool_committed = Signal(str, int)
+    slip_tool_committed = Signal(str, int)
+    slide_tool_committed = Signal(str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -473,6 +478,9 @@ class Timeline(QWidget):
         self._trim_generation = 0
         self.drag = None
         self._move_generation = 0
+        self._fade_drag = None
+        self._gain_drag = None
+        self._pro_edit_drag = None
         self._selected_clip_ids = ()
         # MainWindow supplies its live editor and UI revision. Standalone
         # timelines use a disposable Editor solely for validated previews.
@@ -581,16 +589,19 @@ class Timeline(QWidget):
         return button
 
     def set_tool_mode(self, mode: str):
-        mode = 'razor' if mode == 'razor' else 'select'
+        mode = mode if mode in ('select', 'razor', 'roll', 'slip', 'slide') else 'select'
         if self.tool_mode != mode:
             self.cancel_gestures()
             self.tool_mode = mode
         if mode != 'razor':
             self._razor_hover_frame = None
             self._razor_hover_rect = None
-            self.unsetCursor()
-        else:
+        if mode == 'razor':
             self.setCursor(Qt.CursorShape.SplitHCursor)
+        elif mode in ('roll', 'slip', 'slide'):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        else:
+            self.unsetCursor()
         self.update()
 
     def set_ripple_trim_enabled(self, enabled: bool):
@@ -834,6 +845,12 @@ class Timeline(QWidget):
         self._ruler_seek_frame = None
         if self._fx_drag is not None:
             self._fx_drag = None
+            self.unsetCursor()
+            self.update()
+        if self._fade_drag is not None or self._gain_drag is not None or self._pro_edit_drag is not None:
+            self._fade_drag = None
+            self._gain_drag = None
+            self._pro_edit_drag = None
             self.unsetCursor()
             self.update()
         self.cancel_trim()
@@ -1460,10 +1477,47 @@ class Timeline(QWidget):
                            media.get(c.media_id).name if c.media_id in media else tr('Missing'),
                            Qt.TextElideMode.ElideRight, max(0, int(r.width() - 7 - right_inset))))
             p.restore()
-            if c.fade_in or c.fade_out:
-                p.setPen(QPen(QColor('#b99eff'), 1))
-                if c.fade_in: p.drawLine(r.bottomLeft(), r.topLeft() + self._point(c.fade_in * self.scale, 0))
-                if c.fade_out: p.drawLine(r.topRight() - self._point(c.fade_out * self.scale, 0), r.bottomRight())
+            fade_in_val = (self._fade_drag['frames']
+                           if self._fade_drag and self._fade_drag['clip_id'] == c.id and self._fade_drag['edge'] == 'in'
+                           else c.fade_in)
+            fade_out_val = (self._fade_drag['frames']
+                            if self._fade_drag and self._fade_drag['clip_id'] == c.id and self._fade_drag['edge'] == 'out'
+                            else c.fade_out)
+            if fade_in_val or fade_out_val:
+                p.save()
+                p.setPen(QPen(QColor('#c4a8ff'), 1.3))
+                if fade_in_val:
+                    fi_w = min(r.width() * 0.5, fade_in_val * self.scale)
+                    tri = QPainterPath()
+                    tri.moveTo(r.topLeft()); tri.lineTo(r.topLeft() + self._point(fi_w, 0)); tri.lineTo(r.bottomLeft()); tri.closeSubpath()
+                    p.fillPath(tri, QColor(185, 158, 255, 42))
+                    p.drawLine(r.bottomLeft(), r.topLeft() + self._point(fi_w, 0))
+                if fade_out_val:
+                    fo_w = min(r.width() * 0.5, fade_out_val * self.scale)
+                    tri = QPainterPath()
+                    tri.moveTo(r.topRight()); tri.lineTo(r.topRight() - self._point(fo_w, 0)); tri.lineTo(r.bottomRight()); tri.closeSubpath()
+                    p.fillPath(tri, QColor(185, 158, 255, 42))
+                    p.drawLine(r.topRight() - self._point(fo_w, 0), r.bottomRight())
+                p.restore()
+            if selected and r.width() >= 32 and not self.project.is_track_edit_locked(c.track):
+                p.save()
+                fi_hx = r.left() + min(r.width() * 0.45, fade_in_val * self.scale)
+                fo_hx = r.right() - min(r.width() * 0.45, fade_out_val * self.scale)
+                p.setBrush(QColor('#e9ddff'))
+                p.setPen(QPen(QColor('#5b3cc4'), 1.0))
+                p.drawEllipse(QRectF(fi_hx - 3.0, r.top() + 2.0, 6.0, 6.0))
+                p.drawEllipse(QRectF(fo_hx - 3.0, r.top() + 2.0, 6.0, 6.0))
+                p.restore()
+            if not is_vid and r.width() >= 36 and r.height() >= 30:
+                eff_db = (self._gain_drag['gain_db']
+                          if self._gain_drag and self._gain_drag['clip_id'] == c.id
+                          else float(c.gain_db))
+                gy = self._gain_line_y(c, r, override_db=eff_db)
+                p.save()
+                line_col = '#67f5db' if (self._gain_drag and self._gain_drag['clip_id'] == c.id) else '#2DD4BF'
+                p.setPen(QPen(QColor(line_col), 1.6 if self._gain_drag and self._gain_drag['clip_id'] == c.id else 1.1))
+                p.drawLine(self._point(r.left() + 6, gy), self._point(r.right() - 6, gy))
+                p.restore()
             self.paint_group_badge(p, c, r)
             if is_vid:
                 self.paint_clip_feature_badges(p, c, r)
@@ -1639,6 +1693,34 @@ class Timeline(QWidget):
             for rect in rects:
                 p.drawRoundedRect(rect, 4, 4)
 
+        if self._fade_drag is not None:
+            fc = next((x for x in self.project.clips if x.id == self._fade_drag['clip_id']), None)
+            if fc is not None:
+                fr = self.rect_for(fc)
+                tag = tr('Fade in: {f}f', f=self._fade_drag['frames']) if self._fade_drag['edge'] == 'in' else tr('Fade out: {f}f', f=self._fade_drag['frames'])
+                pill = QRectF(fr.left() + 6, fr.top() + 3, min(140.0, max(78.0, p.fontMetrics().horizontalAdvance(tag) + 16)), 20)
+                p.fillRect(pill, QColor('#121622')); p.setPen(QColor('#d9c8ff'))
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+        if self._gain_drag is not None:
+            gc = next((x for x in self.project.clips if x.id == self._gain_drag['clip_id']), None)
+            if gc is not None:
+                gr = self.rect_for(gc)
+                gdb = self._gain_drag['gain_db']
+                tag = f'{gdb:+.1f} dB' if gdb > 0 else f'{gdb:.1f} dB'
+                pill = QRectF(gr.center().x() - 36, gr.top() + 3, 72, 20)
+                p.fillRect(pill, QColor('#102426')); p.setPen(QColor('#67f5db'))
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+        if self._pro_edit_drag is not None:
+            pc = next((x for x in self.project.clips if x.id == self._pro_edit_drag['clip_id']), None)
+            if pc is not None:
+                pr = self.rect_for(pc)
+                tname = {'roll': tr('Roll'), 'slip': tr('Slip'), 'slide': tr('Slide')}.get(self._pro_edit_drag['tool'], '')
+                delta = self._pro_edit_drag['delta']
+                tag = f'{tname}: {delta:+d}f'
+                pill = QRectF(pr.left() + 6, pr.top() + 3, max(92.0, p.fontMetrics().horizontalAdvance(tag) + 16), 22)
+                p.fillRect(pill, QColor('#1c1433')); p.setPen(QPen(QColor('#a78bfa'), 1.2)); p.drawRect(pill)
+                p.setPen(QColor('#f3ecff')); p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+
         if self.tool_mode == 'razor' and self._razor_hover_frame is not None and self._razor_hover_rect is not None:
             rx = round(88 + self._razor_hover_frame * self.scale)
             rr = self._razor_hover_rect
@@ -1681,7 +1763,7 @@ class Timeline(QWidget):
         return QRectF(88 + overlay.start * self.scale, self._floating_band_top('overlays'), max(2, overlay.duration * self.scale), 24)
 
     def paint_clip_feature_badges(self, painter, clip, rect):
-        """Draw sleek CapCut/Resolve clip badges (Compound, Beauty, Mask, Spatial Key, Effects, Interp)."""
+        """Draw sleek studio clip badges (Compound, Beauty, Mask, Spatial Key, Effects, Interp)."""
         if rect.width() < 48:
             return
         badges = []
@@ -1758,6 +1840,43 @@ class Timeline(QWidget):
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
         painter.restore()
 
+    def _fade_handle_at(self, clip, pos):
+        if self.project.is_track_edit_locked(clip.track):
+            return None
+        r = self.rect_for(clip)
+        if r.width() < 32 or not (r.top() - 2 <= pos.y() <= r.top() + 12):
+            return None
+        in_x = r.left() + min(r.width() * 0.45, clip.fade_in * self.scale)
+        out_x = r.right() - min(r.width() * 0.45, clip.fade_out * self.scale)
+        if abs(pos.x() - in_x) <= 7.0 and (clip.id == self.selection or clip.fade_in > 0):
+            return 'in'
+        if abs(pos.x() - out_x) <= 7.0 and (clip.id == self.selection or clip.fade_out > 0):
+            return 'out'
+        return None
+
+    def _gain_line_y(self, clip, r: QRectF, *, override_db: float | None = None) -> float:
+        db = float(clip.gain_db if override_db is None else override_db)
+        frac = (max(-24.0, min(12.0, db)) + 24.0) / 36.0
+        return r.bottom() - 6.0 - frac * max(6.0, r.height() - 16.0)
+
+    def _gain_line_at(self, clip, pos) -> bool:
+        if not self.project.is_audio_track(clip.track) or self.project.is_track_edit_locked(clip.track):
+            return False
+        r = self.rect_for(clip)
+        if r.width() < 40 or r.height() < 30:
+            return False
+        if not (r.left() + 10.0 <= pos.x() <= r.right() - 10.0):
+            return False
+        return abs(pos.y() - self._gain_line_y(clip, r)) <= 4.5
+
+    def _y_to_gain_db(self, r: QRectF, y: float) -> float:
+        span = max(6.0, r.height() - 16.0)
+        frac = max(0.0, min(1.0, (r.bottom() - 6.0 - y) / span))
+        db = -24.0 + frac * 36.0
+        if abs(db) <= 0.6:
+            return 0.0
+        return round(db, 1)
+
     def mousePressEvent(self, event):
         pos = event.position()
         if event.button() != Qt.MouseButton.LeftButton: return
@@ -1829,6 +1948,37 @@ class Timeline(QWidget):
                         self.selected.emit(c.id)
                     self.setToolTip(tr(LOCK_REASON))
                     self.track_edit_blocked.emit()
+                    self.update()
+                    return
+                if self.tool_mode in ('roll', 'slip', 'slide'):
+                    self.selection = c.id
+                    self.selected_clip_ids = (c.id,)
+                    self.selected.emit(c.id)
+                    self._pro_edit_drag = {
+                        'tool': self.tool_mode, 'clip_id': c.id,
+                        'press_x': pos.x(), 'delta': 0,
+                    }
+                    self.setCursor(Qt.CursorShape.SizeHorCursor)
+                    self.update()
+                    return
+                fade_edge = self._fade_handle_at(c, pos)
+                if fade_edge is not None:
+                    self.selection = c.id
+                    self.selected_clip_ids = (c.id,)
+                    self.selected.emit(c.id)
+                    self._fade_drag = {
+                        'clip_id': c.id, 'edge': fade_edge,
+                        'frames': c.fade_in if fade_edge == 'in' else c.fade_out,
+                    }
+                    self.setCursor(Qt.CursorShape.SizeHorCursor)
+                    self.update()
+                    return
+                if self._gain_line_at(c, pos):
+                    self.selection = c.id
+                    self.selected_clip_ids = (c.id,)
+                    self.selected.emit(c.id)
+                    self._gain_drag = {'clip_id': c.id, 'gain_db': float(c.gain_db)}
+                    self.setCursor(Qt.CursorShape.SizeVerCursor)
                     self.update()
                     return
                 edge = self.trim_edge_at(c, pos)
@@ -2099,6 +2249,38 @@ class Timeline(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event):
+        if self._fade_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._fade_drag = None; self.unsetCursor(); self.update(); return
+            fc = next((x for x in self.project.clips if x.id == self._fade_drag['clip_id']), None)
+            if fc is not None:
+                fr = self.rect_for(fc)
+                pos = event.position()
+                if self._fade_drag['edge'] == 'in':
+                    raw = round((pos.x() - fr.left()) / max(0.001, self.scale))
+                    cap = max(0, fc.duration - fc.fade_out)
+                else:
+                    raw = round((fr.right() - pos.x()) / max(0.001, self.scale))
+                    cap = max(0, fc.duration - fc.fade_in)
+                self._fade_drag['frames'] = max(0, min(cap, raw))
+                self.update()
+            return
+        if self._gain_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._gain_drag = None; self.unsetCursor(); self.update(); return
+            gc = next((x for x in self.project.clips if x.id == self._gain_drag['clip_id']), None)
+            if gc is not None:
+                self._gain_drag['gain_db'] = self._y_to_gain_db(self.rect_for(gc), event.position().y())
+                self.update()
+            return
+        if self._pro_edit_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._pro_edit_drag = None; self.unsetCursor(); self.update(); return
+            delta = round((event.position().x() - self._pro_edit_drag['press_x']) / max(0.001, self.scale))
+            if delta != self._pro_edit_drag['delta']:
+                self._pro_edit_drag['delta'] = delta
+                self.update()
+            return
         if self._fx_drag is not None:
             if not (event.buttons() & Qt.MouseButton.LeftButton):
                 self._fx_drag = None
@@ -2161,11 +2343,20 @@ class Timeline(QWidget):
                 self.update()
             self.setCursor(Qt.CursorShape.SplitHCursor)
             return
+        if self.tool_mode in ('roll', 'slip', 'slide'):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+            return
         for ec in reversed(getattr(self.project, 'effect_clips', ())):
             if self.effect_clip_edge_at(ec, event.position()) is not None:
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
                 return
         for clip in reversed(self.project.clips):
+            if self._fade_handle_at(clip, event.position()) is not None:
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+                return
+            if self._gain_line_at(clip, event.position()):
+                self.setCursor(Qt.CursorShape.SizeVerCursor)
+                return
             if (not self.project.is_track_edit_locked(clip.track)
                     and clip_group(self.project, clip.id) is None
                     and not locked_clips(self.project, reconcile_group_ids(self.project, (clip.id,)))
@@ -2179,6 +2370,34 @@ class Timeline(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._fade_drag is not None:
+            fd = self._fade_drag
+            self._fade_drag = None
+            self.unsetCursor()
+            self.update()
+            self.fade_drag_committed.emit(fd['clip_id'], fd['edge'], int(fd['frames']))
+            return
+        if self._gain_drag is not None:
+            gd = self._gain_drag
+            self._gain_drag = None
+            self.unsetCursor()
+            self.update()
+            self.gain_drag_committed.emit(gd['clip_id'], float(gd['gain_db']))
+            return
+        if self._pro_edit_drag is not None:
+            pd = self._pro_edit_drag
+            self._pro_edit_drag = None
+            self.unsetCursor()
+            self.update()
+            delta = int(pd['delta'])
+            if delta:
+                if pd['tool'] == 'roll':
+                    self.roll_tool_committed.emit(pd['clip_id'], delta)
+                elif pd['tool'] == 'slip':
+                    self.slip_tool_committed.emit(pd['clip_id'], delta)
+                elif pd['tool'] == 'slide':
+                    self.slide_tool_committed.emit(pd['clip_id'], delta)
             return
         if self._fx_drag is not None:
             self._update_fx_drag(event.position())
@@ -2582,8 +2801,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         # Propagate the graph/header floor through the splitter. Otherwise a
         # resized splitter can clip children below the viewer's size hint.
         view_layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
-        # Studio 2.2 Pure Cinema Monitor: full-bleed canvas + edge-to-edge scrub bar + sleek single-row transport
-        view_layout.addWidget(self.video, 5)
+        # Studio 2.2 Pure Cinema Monitor: Dual Source/Program splitter (Source hidden by default) + edge-to-edge scrub bar
+        from .ui_dual_monitors import DockedSourceMonitor
+        from .audio_scrub import PlayheadAudioScrubber
+        self.audio_scrubber = PlayheadAudioScrubber(self)
+        self.monitor_split = QtWidgets.QSplitter(Qt.Orientation.Horizontal)
+        self.monitor_split.setObjectName('dualMonitorSplit')
+        self.docked_source_monitor = DockedSourceMonitor(self)
+        self.docked_source_monitor.hide()
+        self.monitor_split.addWidget(self.docked_source_monitor)
+        self.monitor_split.addWidget(self.video)
+        self.monitor_split.setStretchFactor(0, 1)
+        self.monitor_split.setStretchFactor(1, 1)
+        view_layout.addWidget(self.monitor_split, 5)
         self.scrub = QSlider(Qt.Orientation.Horizontal); self.scrub.valueChanged.connect(self.seek_frame)
         view_layout.addWidget(self.scrub)
 
@@ -2838,11 +3068,33 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.keyframe_dock_button.setObjectName('timelineChip')
         self.keyframe_dock_button.setCheckable(True)
         self.keyframe_dock_button.setToolTip(tr('Show or hide the unified Keyframe & Bezier Curve Editor dock'))
+        self.roll_tool_button = self._button('N', lambda: self.set_timeline_tool_mode('roll'))
+        self.roll_tool_button.setObjectName('timelineChip')
+        self.roll_tool_button.setCheckable(True)
+        self.roll_tool_button.setToolTip(tr('Roll edit tool (N): drag a clip to roll its outgoing cut against the touching right clip'))
+        self.slip_tool_button = self._button('Y', lambda: self.set_timeline_tool_mode('slip'))
+        self.slip_tool_button.setObjectName('timelineChip')
+        self.slip_tool_button.setCheckable(True)
+        self.slip_tool_button.setToolTip(tr('Slip edit tool (Y): drag horizontally to shift source content while keeping timeline position fixed'))
+        self.slide_tool_button = self._button('U', lambda: self.set_timeline_tool_mode('slide'))
+        self.slide_tool_button.setObjectName('timelineChip')
+        self.slide_tool_button.setCheckable(True)
+        self.slide_tool_button.setToolTip(tr('Slide edit tool (U): drag a clip between touching neighbors while adjusting their cut points'))
+        self.audio_scrub_button = self._button(tr('Scrub'), self.toggle_audio_scrub)
+        self.audio_scrub_button.setObjectName('timelineChip')
+        self.audio_scrub_button.setCheckable(True)
+        self.audio_scrub_button.setToolTip(tr('Toggle live audio scrubbing when dragging the timeline playhead ruler'))
+        self.dual_monitor_button = self._button(tr('Dual'), self.toggle_dual_monitors)
+        self.dual_monitor_button.setObjectName('timelineChip')
+        self.dual_monitor_button.setCheckable(True)
+        self.dual_monitor_button.setToolTip(tr('Toggle side-by-side Source and Program Monitors for 3-point editing (F9 Insert / F10 Overwrite)'))
         from .ui_timeline_tools import TimelineTools
         self.timeline_tools = TimelineTools((
             self.add_video_track_button, self.add_audio_track_button, self.add_fx_track_button,
             self.add_adj_layer_button, self.voiceover_button, self.group_clips_button,
             self.compound_clip_button, self.palette_button, self.keyframe_dock_button,
+            self.roll_tool_button, self.slip_tool_button, self.slide_tool_button,
+            self.audio_scrub_button, self.dual_monitor_button,
         ))
         timeline_head.addWidget(self.timeline_tools)
         timeline_head.addWidget(self.timecode_label)
@@ -2893,6 +3145,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.effect_clip_trimmed.connect(self.trim_effect_clip_ui)
         self.timeline.adjustment_layer_edit_requested.connect(self.edit_adjustment_layer_ui)
         self.timeline.compound_open_requested.connect(self.open_compound_clip_tab)
+        self.timeline.fade_drag_committed.connect(self.on_timeline_fade_drag)
+        self.timeline.gain_drag_committed.connect(self.on_timeline_gain_drag)
+        self.timeline.roll_tool_committed.connect(self.on_timeline_roll_tool)
+        self.timeline.slip_tool_committed.connect(self.on_timeline_slip_tool)
+        self.timeline.slide_tool_committed.connect(self.on_timeline_slide_tool)
         self.timeline.media_drop_handler = self._drop_media_on_timeline
         self.timeline.media_drop_plan = self._preview_media_on_timeline
         self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100)
@@ -4244,7 +4501,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         timing_note = QLabel(timing_tip, self._hidden_notes_holder); timing_note.setWordWrap(True); timing_note.hide()
         self.apply_timing_button = self._button(tr('Apply timing'), self.apply_timing); self.apply_timing_button.setToolTip(timing_tip); form.addRow(self.apply_timing_button)
 
-        # CapCut-style Speed controls right inside Timing card
+        # Quick Speed controls right inside Timing card
         speed_tip = tr('Exact constant playback speed, from 1/4× to 4×. Apply explicitly; source selection is preserved. Rubber Band preserves audio pitch; at slow speeds, brief sounds may shift or soften. Build preview to check the result.')
         speed_anchor_text = tr('No ripple: other clips are not moved; an overlap is rejected. Existing captions, stickers and other voice clips keep their timeline positions. Playback speed is separate from voice synthesis speed.')
         self.speed_edit = QLineEdit('1'); self.speed_edit.setPlaceholderText(tr('0.25–4 · decimal or fraction'))
@@ -4296,6 +4553,26 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         interp_label.setToolTip(interp_tip)
         form.addRow(interp_label)
         form.addRow(interp_row)
+
+        # Shutter-Angle Motion Blur: Off | 90° | 180° | 360°
+        mb_tip = tr('Cinematic shutter-angle temporal motion blur (0° off, 180° cinema standard, 360° heavy motion trail).')
+        mb_row = QHBoxLayout(); mb_row.setSpacing(3); mb_row.setContentsMargins(0, 0, 0, 0)
+        self.motion_blur_buttons = {}
+        for angle_val, lbl_txt in ((0.0, 'Off'), (90.0, '90°'), (180.0, '180°'), (360.0, '360°')):
+            mbtn = self._button(tr(lbl_txt) if angle_val == 0.0 else lbl_txt,
+                                lambda _=False, a=angle_val: self.apply_motion_blur_shutter(a))
+            mbtn.setObjectName('soundCatChip')
+            mbtn.setCheckable(True)
+            mbtn.setChecked(angle_val == 0.0)
+            mbtn.setMinimumWidth(0)
+            mbtn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+            mbtn.setToolTip(mb_tip)
+            mb_row.addWidget(mbtn, 1)
+            self.motion_blur_buttons[angle_val] = mbtn
+        mb_label = QLabel(tr('Motion blur'))
+        mb_label.setToolTip(mb_tip)
+        form.addRow(mb_label)
+        form.addRow(mb_row)
 
         self.speed_anchor_note = QLabel(speed_anchor_text, self._hidden_notes_holder); self.speed_anchor_note.setWordWrap(True); self.speed_anchor_note.hide()
         self.speed_edit.textChanged.connect(self.refresh_speed_duration)
@@ -4463,6 +4740,21 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         from .ui_color_nodes import ColorNodeStrip
         self.color_node_strip = ColorNodeStrip()
         colorlayout.addWidget(self.color_node_strip)
+
+        pro_color_row = QHBoxLayout(); pro_color_row.setContentsMargins(0, 0, 0, 0); pro_color_row.setSpacing(4)
+        self.color_node_graph_button = self._button(tr('Node Graph…'), self.open_color_node_graph_dialog)
+        self.color_node_graph_button.setObjectName('soundCatChip')
+        self.color_node_graph_button.setMinimumWidth(0)
+        self.color_node_graph_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.color_node_graph_button.setToolTip(tr('Open Multi-Node Color Graph Editor (Serial, Parallel, Layer & Outside nodes with per-node Power Windows & 3D LUTs).'))
+        self.hdr_master_button = self._button(tr('HDR 10-bit…'), self.open_hdr_master_dialog)
+        self.hdr_master_button.setObjectName('soundCatChip')
+        self.hdr_master_button.setMinimumWidth(0)
+        self.hdr_master_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.hdr_master_button.setToolTip(tr('Open HDR10 / HLG 10-bit BT.2020 Master Export & 0–10,000 Nit Waveform Scope.'))
+        pro_color_row.addWidget(self.color_node_graph_button, 1)
+        pro_color_row.addWidget(self.hdr_master_button, 1)
+        colorlayout.addLayout(pro_color_row)
 
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
@@ -4649,7 +4941,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             wheel_layout.addWidget(control.fields_widget)
         self.wheel_choice.currentIndexChanged.connect(self.show_wheel); self.show_wheel(0)
 
-        # Multi-function Resolve quick bar right inside Wheels tab
+        # Multi-function quick grading bar right inside Wheels tab
         wf_bar = QHBoxLayout(); wf_bar.setSpacing(4); wf_bar.setContentsMargins(0, 2, 0, 0)
         for lbl, cb, tip in (
             ('Auto Balance', self.auto_balance_selected_clip, 'Auto-balance white point, exposure & saturation on this clip'),
@@ -4901,6 +5193,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'edit.ripple_trim_start': self.ripple_trim_start_selected,
             'edit.ripple_trim_end': self.ripple_trim_end_selected,
             'edit.ripple_delete': self.open_ripple_delete_dialog,
+            'edit.three_point_insert': self.three_point_insert_from_source,
+            'edit.three_point_overwrite': self.three_point_overwrite_from_source,
             'edit.delete': self.delete_active_selection,
             'edit.group': self.group_selected_clips, 'edit.ungroup': self.ungroup_selected_clips,
             'playback.toggle': self.toggle_play,
@@ -4925,6 +5219,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'timeline.snapping': self.toggle_snapping,
             'timeline.tool_select': lambda: self.set_timeline_tool_mode('select'),
             'timeline.tool_razor': lambda: self.set_timeline_tool_mode('razor'),
+            'timeline.tool_roll': lambda: self.set_timeline_tool_mode('roll'),
+            'timeline.tool_slip': lambda: self.set_timeline_tool_mode('slip'),
+            'timeline.tool_slide': lambda: self.set_timeline_tool_mode('slide'),
             'timeline.ripple_mode': self.toggle_ripple_trim_mode,
             'timeline.master_gain': lambda: open_master_gain(self),
             'timeline.analyze_audio': lambda: open_audio_analysis(self),
@@ -4970,6 +5267,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         audio_menu.addSeparator()
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Add audio crossfade at cut'), self.add_audio_crossfade_ui)
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Record timeline voiceover…'), self.open_voiceover_ui)
+        audio_menu.addSeparator()
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Audio DSP Rack (Parametric FFT EQ / De-Esser / Reverb)…'), self.open_audio_fx_rack_dialog)
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -4978,6 +5277,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.range_preview_action = QAction(_ui_icon('icon-range.svg'), tr('Preview around playhead'), self)
         self.range_preview_action.triggered.connect(self.open_range_preview)
         menus['Playback'].addAction(self.range_preview_action)
+        self.audio_scrub_action = menus['Playback'].addAction(tr('Audio Scrubbing (ruler drag)'))
+        self.audio_scrub_action.setCheckable(True)
+        self.audio_scrub_action.triggered.connect(self.toggle_audio_scrub)
         from .ui_live_playback import add_quality_menu
         quality_menu = add_quality_menu(self, menus['Playback'])
         if hasattr(self, 'live_quality_button'):
@@ -5007,6 +5309,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.recovery_action = QAction(tr('Recover unsaved projects'), self)
         self.recovery_action.triggered.connect(self.open_recovery)
         menus['File'].addAction(self.recovery_action)
+        menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Import Timeline (FCPXML / EDL / OTIO)…'), self.open_import_timeline_ui)
         menus['File'].addSeparator()
         export_menu = menus['File'].addMenu(_ui_icon('icon-export.svg'), tr('Export & Interchange'))
         export_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
@@ -5015,7 +5318,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         export_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Export Video Chapters (Timestamps & MP4)…'), self.open_chapters_ui)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export selected portrait (transparent WebM)…'), lambda: self.export_portrait_webm_ui())
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export HDR cuts (HLG / PQ Main 10)…'), lambda: self.export_hdr_cut_ui())
+        export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export timeline (FCPXML / EDL)…'), self.export_timeline_interchange_ui)
+        export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export OpenTimelineIO (.otio)…'), self.open_export_otio_ui)
         export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
         export_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Export HDR with OCIO exposure and saturation…'),
                               lambda: self.export_hdr_cut_ui(use_grade=True))
@@ -5047,6 +5352,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('PiP & Split-Screen…'), self.open_pip_layout)
         fx_menu.addAction(tr('Smart Auto-Reframe (16:9 ↔ 9:16)…'), self.open_auto_reframe_ui)
         fx_menu.addAction(tr('Picture animation…'), self.open_clip_motion)
+        fx_menu.addAction(tr('Freeform Bezier Pen Mask…'), self.open_bezier_mask_dialog)
+        fx_menu.addAction(tr('Planar 4-Corner-Pin Tracker…'), self.open_planar_tracker_dialog)
+        fx_menu.addAction(tr('Rich Text & Vector Motion Graphics…'), self.open_motion_graphics_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -5080,6 +5388,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addSeparator()
         color_menu.addAction(_ui_icon('icon-folder-plus.svg'), tr('Load .cube LUT…'), self.choose_lut)
         color_menu.addAction(_ui_icon('icon-export.svg'), tr('Export grade as .cube LUT…'), self.export_grade_cube_lut)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Multi-Node Color Graph (Serial / Parallel / Layer / Outside)…'), self.open_color_node_graph_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         from .ui_ocio_lut import open_ocio
         self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
         color_menu.addAction(tr('Reset color'), self.reset_grade)
@@ -5099,6 +5409,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Transcript Text-Based Editing…'), self.open_transcript_edit_ui)
         ai_menu.addAction(_ui_icon('icon-transform.svg'), tr('Smart Auto-Reframe (16:9 ↔ 9:16)…'), self.open_auto_reframe_ui)
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Auto-split long captions'), self.auto_split_long_captions_ui)
+        ai_menu.addSeparator()
+        ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Offline AI Creative Suite (Object Removal / Super-Res / Speakers / Auto-SFX)…'), self.open_ai_suite_dialog)
 
         self.component_setup_action = QAction(tr("Local AI component setup"), self)
         self.component_setup_action.triggered.connect(lambda: open_component_setup(self))
@@ -5127,6 +5439,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         layout_menu = menus["Settings"].addMenu(_ui_icon('icon-monitor.svg'), tr("Workspace Layout"))
         for lkey, llabel, _ltip in LAYOUT_MODES:
             layout_menu.addAction(tr(llabel), lambda _=False, k=lkey: self.apply_layout_mode(k, persist=True, auto_canvas=(k == 'portrait')))
+        layout_menu.addSeparator()
+        self.dual_monitors_action = layout_menu.addAction(tr('Dual Source / Program Monitors'))
+        self.dual_monitors_action.setCheckable(True)
+        self.dual_monitors_action.triggered.connect(self.toggle_dual_monitors)
         menus['Edit'].setToolTipsVisible(True)
         for menu in menus.values():
             menu.aboutToShow.connect(self.shortcuts.update_enabled)
@@ -5532,7 +5848,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.transform_group.setToolTip(tr_tip + '\n' + comp_tip)
         form = QFormLayout(self.transform_group)
 
-        # CapCut-style quick picture action chips
+        # Quick picture action chips
         quick_tr = QHBoxLayout(); quick_tr.setSpacing(3); quick_tr.setContentsMargins(0, 0, 0, 0)
         for label, cb, tip in (
             (tr('Canvas box'), self.toggle_canvas_gizmo, tr('On-canvas transform box: drag to move, corner-scale, or rotate the selected clip. Double-click to reset; hold Alt to bypass snapping.')),
@@ -6301,20 +6617,224 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.edit(lambda: self.editor.move_clips(ids, delta))
 
     def set_timeline_tool_mode(self, mode: str):
-        mode = 'razor' if mode == 'razor' else 'select'
+        mode = mode if mode in ('select', 'razor', 'roll', 'slip', 'slide') else 'select'
         self.timeline.set_tool_mode(mode)
-        if hasattr(self, 'select_tool_button'):
-            self.select_tool_button.blockSignals(True)
-            self.select_tool_button.setChecked(mode == 'select')
-            self.select_tool_button.blockSignals(False)
-        if hasattr(self, 'razor_tool_button'):
-            self.razor_tool_button.blockSignals(True)
-            self.razor_tool_button.setChecked(mode == 'razor')
-            self.razor_tool_button.blockSignals(False)
+        for key, attr in (
+            ('select', 'select_tool_button'),
+            ('razor', 'razor_tool_button'),
+            ('roll', 'roll_tool_button'),
+            ('slip', 'slip_tool_button'),
+            ('slide', 'slide_tool_button'),
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.blockSignals(True)
+                btn.setChecked(mode == key)
+                btn.blockSignals(False)
+        messages = {
+            'select': tr('Select tool active (V).'),
+            'razor': tr('Razor tool active (C) — click any clip to slice.'),
+            'roll': tr('Roll edit tool active (N) — drag a clip to roll its outgoing cut against the touching right clip.'),
+            'slip': tr('Slip edit tool active (Y) — drag a clip horizontally to shift its source content.'),
+            'slide': tr('Slide edit tool active (U) — drag a clip horizontally between touching neighbors.'),
+        }
+        self.statusBar().showMessage(messages[mode], 3000)
+
+    def on_timeline_fade_drag(self, cid: str, edge: str, frames: int):
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None:
+            return
+        cur = clip.fade_in if edge == 'in' else clip.fade_out
+        if cur == frames:
+            return
+        if edge == 'in':
+            self.edit(lambda: self.editor.update_clip(cid, fade_in=int(frames)))
+        else:
+            self.edit(lambda: self.editor.update_clip(cid, fade_out=int(frames)))
+
+    def on_timeline_gain_drag(self, cid: str, gain_db: float):
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None or abs(float(clip.gain_db) - float(gain_db)) < 0.05:
+            return
+        self.edit(lambda: self.editor.update_clip(cid, gain_db=round(float(gain_db), 1)))
+
+    def on_timeline_roll_tool(self, cid: str, delta: int):
+        from .timeline_edit_tools import roll_adjacent_cut
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None or not delta:
+            return
+        right = next((c for c in self.project.clips if c.track == clip.track and c.start == clip.end), None)
+        left_id, right_id = (clip.id, right.id) if right is not None else (None, None)
+        if left_id is None:
+            left = next((c for c in self.project.clips if c.track == clip.track and c.end == clip.start), None)
+            if left is not None:
+                left_id, right_id = left.id, clip.id
+        if left_id is None or right_id is None:
+            self.statusBar().showMessage(tr('Roll edit requires two directly adjacent clips on the same track.'), 4000)
+            return
+        try:
+            before = self.editor.revision
+            roll_adjacent_cut(self.editor, left_id, right_id, int(delta))
+            if self.editor.revision != before:
+                self.changed()
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def on_timeline_slip_tool(self, cid: str, delta: int):
+        from .timeline_edit_tools import slip_clip_source
+        try:
+            before = self.editor.revision
+            slip_clip_source(self.editor, cid, int(delta))
+            if self.editor.revision != before:
+                self.changed()
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def on_timeline_slide_tool(self, cid: str, delta: int):
+        from .timeline_edit_tools import slide_clip_between_neighbors
+        try:
+            before = self.editor.revision
+            slide_clip_between_neighbors(self.editor, cid, int(delta))
+            if self.editor.revision != before:
+                self.changed()
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def toggle_audio_scrub(self, *_):
+        scrubber = getattr(self, 'audio_scrubber', None)
+        if scrubber is None:
+            return
+        enabled = not scrubber.enabled
+        scrubber.set_enabled(enabled)
+        for widget in (getattr(self, 'audio_scrub_button', None), getattr(self, 'audio_scrub_action', None)):
+            if widget is not None:
+                widget.blockSignals(True)
+                widget.setChecked(enabled)
+                widget.blockSignals(False)
         self.statusBar().showMessage(
-            tr('Razor tool active (C) — click any clip to slice.') if mode == 'razor' else tr('Select tool active (V).'),
+            tr('Audio scrubbing enabled — drag timeline ruler to audition audio grains.')
+            if enabled else tr('Audio scrubbing disabled.'),
             3000,
         )
+
+    def toggle_dual_monitors(self, *_):
+        mon = getattr(self, 'docked_source_monitor', None)
+        if mon is None:
+            return
+        show = mon.isHidden()
+        if show:
+            mon.refresh_media_list()
+            mon.show()
+            if hasattr(self, 'monitor_split'):
+                total = max(600, self.monitor_split.width())
+                self.monitor_split.setSizes([total // 2, total - total // 2])
+        else:
+            mon.stop()
+            mon.hide()
+        for widget in (getattr(self, 'dual_monitor_button', None), getattr(self, 'dual_monitors_action', None)):
+            if widget is not None:
+                widget.blockSignals(True)
+                widget.setChecked(show)
+                widget.blockSignals(False)
+
+    def _active_source_three_point_args(self):
+        mon = getattr(self, 'docked_source_monitor', None)
+        if mon is not None and mon.isVisible() and mon.current_media_id():
+            s_in, s_out = mon.source_range()
+            return mon.current_media_id(), s_in, s_out
+        item = self.bin.currentItem() if hasattr(self, 'bin') else None
+        mid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not mid and self.project.media:
+            mid = self.project.media[0].id
+        if not mid:
+            return None, 0, 0
+        m = next((x for x in self.project.media if x.id == mid), None)
+        if m is None:
+            return None, 0, 0
+        dur = max(1, int(self.project.media_frames(m)))
+        return m.id, 0, dur
+
+    def three_point_insert_from_source(self):
+        from .timeline_edit_tools import three_point_insert
+        mid, s_in, s_out = self._active_source_three_point_args()
+        if not mid:
+            self.statusBar().showMessage(tr('Import media or load a clip in the Source Monitor first.'), 4000)
+            return
+        m = next((x for x in self.project.media if x.id == mid), None)
+        track = (self.project.audio_tracks[0] if (m is not None and not m.has_video)
+                 else (self.project.video_tracks[0] if self.project.video_tracks else 0))
+        try:
+            before = self.editor.revision
+            clip = three_point_insert(
+                self.editor, mid, track, self.timeline.playhead, s_in, s_out,
+            )
+            if self.editor.revision != before:
+                self.changed()
+            if clip is not None:
+                self.select_clip(clip.id)
+                self.seek_frame(clip.end)
+                self.statusBar().showMessage(tr('3-point Insert (F9) committed.'), 3000)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def three_point_overwrite_from_source(self):
+        from .timeline_edit_tools import three_point_overwrite
+        mid, s_in, s_out = self._active_source_three_point_args()
+        if not mid:
+            self.statusBar().showMessage(tr('Import media or load a clip in the Source Monitor first.'), 4000)
+            return
+        m = next((x for x in self.project.media if x.id == mid), None)
+        track = (self.project.audio_tracks[0] if (m is not None and not m.has_video)
+                 else (self.project.video_tracks[0] if self.project.video_tracks else 0))
+        try:
+            before = self.editor.revision
+            clip = three_point_overwrite(
+                self.editor, mid, track, self.timeline.playhead, s_in, s_out,
+            )
+            if self.editor.revision != before:
+                self.changed()
+            if clip is not None:
+                self.select_clip(clip.id)
+                self.seek_frame(clip.end)
+                self.statusBar().showMessage(tr('3-point Overwrite (F10) committed.'), 3000)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def open_bezier_mask_dialog(self):
+        from .ui_bezier_mask import open_bezier_mask_dialog
+        open_bezier_mask_dialog(self)
+
+    def open_planar_tracker_dialog(self):
+        from .ui_planar_tracker import open_planar_tracker_dialog
+        open_planar_tracker_dialog(self)
+
+    def open_color_node_graph_dialog(self):
+        from .ui_color_node_graph import open_color_node_graph_dialog
+        open_color_node_graph_dialog(self)
+
+    def open_hdr_master_dialog(self):
+        from .ui_hdr_master import open_hdr_master_dialog
+        open_hdr_master_dialog(self)
+
+    def open_audio_fx_rack_dialog(self):
+        from .ui_audio_fx_rack import open_audio_fx_rack_dialog
+        open_audio_fx_rack_dialog(self)
+
+    def open_import_timeline_ui(self):
+        from .ui_timeline_import import open_import_timeline_dialog
+        open_import_timeline_dialog(self)
+
+    def open_export_otio_ui(self):
+        from .ui_timeline_import import open_export_otio_dialog
+        open_export_otio_dialog(self)
+
+    def open_motion_graphics_dialog(self):
+        from .ui_motion_graphics import open_motion_graphics_dialog
+        open_motion_graphics_dialog(self)
+
+    def open_ai_suite_dialog(self):
+        from .ui_ai_suite import open_ai_suite_dialog
+        open_ai_suite_dialog(self)
 
     def toggle_ripple_trim_mode(self, *_):
         enabled = not bool(getattr(self.timeline, 'ripple_trim_enabled', False))
@@ -6508,6 +7028,30 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             btn.setChecked(mode_key == current)
             btn.setEnabled(is_video)
             btn.blockSignals(False)
+        if hasattr(self, 'motion_blur_buttons'):
+            shutter = float(getattr(c, 'motion_blur_shutter', 0.0) or 0.0) if is_video else 0.0
+            for angle_val, mbtn in self.motion_blur_buttons.items():
+                mbtn.blockSignals(True)
+                mbtn.setChecked(abs(shutter - angle_val) < 1.0)
+                mbtn.setEnabled(is_video)
+                mbtn.blockSignals(False)
+
+    def apply_motion_blur_shutter(self, angle: float):
+        c = self.selected_parameter_clip()
+        media = next((m for m in self.project.media if c and m.id == c.media_id), None)
+        if not (c and media and media.has_video and self.project.is_video_track(c.track)):
+            self.refresh_frame_interpolation_controls()
+            return
+        angle = float(angle)
+        if abs(float(getattr(c, 'motion_blur_shutter', 0.0) or 0.0) - angle) < 0.1:
+            self.refresh_frame_interpolation_controls()
+            return
+        res = self.edit(lambda: self.editor.update_clip(c.id, motion_blur_shutter=angle))
+        if res is not None:
+            self.statusBar().showMessage(
+                tr('Motion blur shutter: Off.') if angle < 5.0 else tr('Motion blur shutter: {angle:.0f}°.', angle=angle),
+                4000,
+            )
 
     def apply_frame_interpolation(self, mode: str):
         if mode not in ('none', 'blend', 'optical_flow'):
@@ -7235,6 +7779,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         moved = frame != self.timeline.playhead
         self.display_playhead(frame)
         self.quick_monitor.seek(frame, moved=moved)
+        if (moved and getattr(self.timeline, 'ruler_drag', False)
+                and getattr(self, 'audio_scrubber', None) is not None and self.audio_scrubber.enabled):
+            self.audio_scrubber.scrub_project_frame(self.project, frame)
         self.update_preview_play_button()
         if hasattr(self, 'shortcuts'): self.shortcuts.update_enabled()
         if self.preview_revision == self.revision and self.loaded_preview_mode == self.preview_mode:
@@ -8389,6 +8936,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.cancel_preview_seek()
         self.cancel_caption_find()
         self.quick_monitor.close()
+        if hasattr(self, 'audio_scrubber') and self.audio_scrubber is not None:
+            self.audio_scrubber.stop()
+        if hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None:
+            self.docked_source_monitor.stop()
         if hasattr(self, '_mcp_invoker') and self._mcp_invoker is not None:
             self._mcp_invoker.close()
         if hasattr(self, 'mcp_http_server') and self.mcp_http_server is not None:

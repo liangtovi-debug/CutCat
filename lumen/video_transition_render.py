@@ -108,6 +108,52 @@ def blend_filter(duration, kind='cross_dissolve'):
         expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(hypot((X-W/2)/(W/2),(Y-H/2)/(H/2)),1.42*(1-(N-1)/{d})),B,A)))'
     elif kind == 'barn_door_open':
         expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(abs(X-W/2)/(W/2),(N-1)/{d}),B,A)))'
+    elif kind == 'curtain_open':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte(abs(X-W/2)/(W/2),1-(N-1)/{d}),B,A)))'
+    elif kind == 'diamond_wipe':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(abs(X-W/2)/(W/2)+abs(Y-H/2)/(H/2),2*(N-1)/{d}),B,A)))'
+    elif kind == 'clock_wipe':
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(mod(atan2(Y-H/2,X-W/2)+1.570796+6.283185,6.283185)/6.283185,(N-1)/{d}),B,A)))'
+    elif kind == 'luma_fade':
+        t = f'((N-1)/{d})'
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte(A/65535,{t}),B,A*(1-{t})+B*{t})))'
+    elif kind == 'light_leak_warm':
+        t = f'((N-1)/{d})'
+        env = f'(4*{t}*(1-{t}))'
+        base = f'(A*(1-{t})+B*{t})'
+        c0 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,{base}+46000*{env}*(0.5+0.5*sin(X/max(1,W)*3.14159)))))'
+        c1 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,{base}+26000*{env}*(0.4+0.6*sin(Y/max(1,H)*3.14159)))))'
+        c2 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,{base}+9000*{env})))'
+        return f"blend=c0_expr='{c0}':c1_expr='{c1}':c2_expr='{c2}':shortest=1:repeatlast=0"
+    elif kind == 'light_leak_cool':
+        t = f'((N-1)/{d})'
+        env = f'(4*{t}*(1-{t}))'
+        base = f'(A*(1-{t})+B*{t})'
+        c0 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,{base}+10000*{env})))'
+        c1 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,{base}+30000*{env}*(0.5+0.5*cos(X/max(1,W)*3.14159)))))'
+        c2 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,{base}+48000*{env}*(0.5+0.5*sin(Y/max(1,H)*3.14159)))))'
+        return f"blend=c0_expr='{c0}':c1_expr='{c1}':c2_expr='{c2}':shortest=1:repeatlast=0"
+    elif kind == 'film_burn':
+        t = f'((N-1)/{d})'
+        env = f'(4*{t}*(1-{t}))'
+        c0 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,(A*(1-{t})+B*{t})+58000*{env}*{env})))'
+        c1 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,(A*(1-{t})+B*{t})+34000*{env}*{env})))'
+        c2 = f'if(eq(N,1),A,if(eq(N,{duration}),B,min(65535,(A*(1-{t})+B*{t})+8000*{env}*{env})))'
+        return f"blend=c0_expr='{c0}':c1_expr='{c1}':c2_expr='{c2}':shortest=1:repeatlast=0"
+    elif kind in ('rgb_split_cut', 'chromatic_zoom'):
+        t = f'((N-1)/{d})'
+        c0 = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte({t},0.38),A,B)))'
+        c1 = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte({t},0.50),A,B)))'
+        c2 = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(lte({t},0.62),A,B)))'
+        return f"blend=c0_expr='{c0}':c1_expr='{c1}':c2_expr='{c2}':shortest=1:repeatlast=0"
+    elif kind == 'page_curl':
+        t = f'((N-1)/{d})'
+        diag = '((X/W+Y/H)*0.5)'
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,if(gte({diag},1-{t}),B,if(gte({diag},1-{t}-0.05),A*0.65+22000,A))))'
+    elif kind in ('flip_horizontal', 'flip_vertical', 'spin_cw', 'spin_ccw', 'radial_blur', 'pixelate_cut', 'morph_smooth'):
+        t = f'((N-1)/{d})'
+        smooth = f'({t}*{t}*(3-2*{t}))'
+        expr = f'if(eq(N,1),A,if(eq(N,{duration}),B,A*(1-{smooth})+B*{smooth}))'
     else:
         raise ValueError('Unsupported video transition kind')
     return f"blend=all_expr='{expr}':shortest=1:repeatlast=0"

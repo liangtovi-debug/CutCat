@@ -1,4 +1,4 @@
-"""DaVinci Resolve-style Mask, Opacity, Blend Mode & Spatial Keying inspector panel."""
+"""Mask, Opacity, Blend Mode & Spatial Keying inspector panel."""
 from __future__ import annotations
 
 import copy
@@ -50,7 +50,7 @@ _SKEY_MODE_SPECS = (
 
 
 class MaskKeyPanelMixin:
-    """3rd sub-tab inside Picture inspector: Opacity/Blend + Video Mask + Spatial Keying + DaVinci Qualifier."""
+    """3rd sub-tab inside Picture inspector: Opacity/Blend + Video Mask + Spatial Keying + HSL Qualifier."""
 
     def build_mask_key_panel(self) -> QWidget:
         panel = QWidget()
@@ -95,7 +95,7 @@ class MaskKeyPanelMixin:
             comp_v.addLayout(brow)
         layout.addWidget(comp_box)
 
-        # ── 2. Video Mask Card (DaVinci Power-Window-Style Alpha Mask) ───────
+        # ── 2. Video Mask Card (Power-Window-Style Alpha Mask) ───────
         mask_box = QGroupBox(tr('Video Mask'))
         mask_box.setToolTip(tr('Shape alpha mask with feathering, rotation and invert; reveals lower video tracks smoothly.'))
         mask_v = QVBoxLayout(mask_box)
@@ -109,6 +109,21 @@ class MaskKeyPanelMixin:
         self.mask_shape_gallery.itemClicked.connect(self._on_mask_shape_clicked)
         self.mask_shape_gallery.itemActivated.connect(self._on_mask_shape_clicked)
         mask_v.addWidget(self.mask_shape_gallery)
+
+        pro_mask_row = QHBoxLayout(); pro_mask_row.setContentsMargins(0, 2, 0, 0); pro_mask_row.setSpacing(4)
+        self.bezier_pen_mask_button = self._button(tr('Bezier Pen Mask…'), self.open_bezier_mask_dialog)
+        self.bezier_pen_mask_button.setObjectName('soundCatChip')
+        self.bezier_pen_mask_button.setMinimumWidth(0)
+        self.bezier_pen_mask_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.bezier_pen_mask_button.setToolTip(tr('Draw a freeform cubic Bezier spline mask with tangent handles and frame-by-frame rotoscope keyframes.'))
+        self.planar_tracker_button = self._button(tr('Planar Tracker…'), self.open_planar_tracker_dialog)
+        self.planar_tracker_button.setObjectName('soundCatChip')
+        self.planar_tracker_button.setMinimumWidth(0)
+        self.planar_tracker_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.planar_tracker_button.setToolTip(tr('Track a 4-point planar surface (screen, billboard, book) with homography corner-pin replacement.'))
+        pro_mask_row.addWidget(self.bezier_pen_mask_button, 1)
+        pro_mask_row.addWidget(self.planar_tracker_button, 1)
+        mask_v.addLayout(pro_mask_row)
 
         self.mask_sliders: dict[str, ResolveSliderBar] = {}
         self.mask_value_labels: dict[str, QLabel] = {}
@@ -424,7 +439,7 @@ class MaskKeyPanelMixin:
                 f'QPushButton#soundCatChip {{ border-left: 6px solid {skey.key_color}; }}'
             )
 
-            # DaVinci Qualifier status
+            # HSL Qualifier status
             q_on = bool(c and c.grade.qualifier.enabled)
             win_shape = c.grade.qualifier.window_shape if c else 'none'
             self.mk_qualifier_status.setText(

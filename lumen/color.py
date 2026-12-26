@@ -350,6 +350,10 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
         # Zero strength never samples/clamps; full strength preserves prior math.
         strength = np.float32(grade.lut_strength)
         x = mapped if grade.lut_strength == 1 else x * (np.float32(1) - strength) + mapped * strength
+    node_graph = getattr(grade, 'node_graph', None)
+    if node_graph:
+        from .color_node_graph import evaluate_color_node_graph
+        x = evaluate_color_node_graph(x, node_graph)
     if not np.all(np.isfinite(x)):
         raise ValueError('Grade produced non-finite values')
     return x.astype(np.float32, copy=False)

@@ -97,6 +97,10 @@ class AudioMixBuilder:
         if getattr(clip, 'audio_preset', ''):
             from .audio_presets import audio_preset_filters
             filters += list(audio_preset_filters(getattr(clip, 'audio_preset')))
+        rack = getattr(clip, 'audio_fx_rack', None)
+        if rack is not None and not rack.is_default():
+            from .audio_fx_rack import compile_audio_fx_rack
+            filters += compile_audio_fx_rack(rack)
         keys = clip.audio_gain_keyframes
         if lead and keys:
             keys = [replace(key, sample=key.sample + lead) for key in keys]

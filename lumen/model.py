@@ -378,7 +378,7 @@ class Grade:
     hue_hue_curve: list[list[float]] = field(default_factory=lambda: [[0.0, 0.0], [1.0, 0.0]])
     hue_sat_curve: list[list[float]] = field(default_factory=lambda: [[0.0, 1.0], [1.0, 1.0]])
     qualifier: QualifierSettings = field(default_factory=QualifierSettings)
-    # Appended DaVinci Resolve multi-group color wheel extensions (omitted at default).
+    # Appended multi-group color wheel extensions (omitted at default).
     # Keep these before the historical white-balance tail so old positional
     # constructor and field-order contracts remain stable.
     offset: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -388,6 +388,8 @@ class Grade:
     color_boost: float = 0.0
     midtone_detail: float = 0.0
     lut_before_grade: bool = field(default=False, kw_only=True)
+    # Multi-node color graph (Serial / Parallel / Layer / Outside); omitted at default.
+    node_graph: list = field(default_factory=list, kw_only=True)
     # Encoded Rec.709 RGB code value, not linear-light middle gray. Appended
     # to preserve every earlier positional Grade constructor and field-order
     # compatibility for the historical white-balance tail.
@@ -399,6 +401,12 @@ class Grade:
     def __post_init__(self):
         if isinstance(self.qualifier, dict):
             self.qualifier = QualifierSettings.from_dict(self.qualifier)
+        if self.node_graph:
+            from .color_node_graph import ColorGraphNode
+            self.node_graph = [
+                ColorGraphNode.from_dict(item) if isinstance(item, dict) else item
+                for item in self.node_graph
+            ]
 
 
 @dataclass
@@ -483,12 +491,18 @@ class Clip:
     beauty: BeautySettings = field(default_factory=BeautySettings)
     mask: ClipMask = field(default_factory=ClipMask)
     spatial_key: SpatialKeySettings = field(default_factory=SpatialKeySettings)
+    # Keyword-only pro studio DSP & motion blur extensions (omitted at default).
+    audio_fx_rack: Any = field(default=None, kw_only=True)
+    motion_blur_shutter: float = field(default=0.0, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_audio_gain_keyframes(self.audio_gain_keyframes)
         self.audio_gain_keyframes = list(self.audio_gain_keyframes)
         validate_motion_keyframes(self.motion_keyframes)
         self.motion_keyframes = list(self.motion_keyframes)
+        if isinstance(self.audio_fx_rack, dict):
+            from .audio_fx_rack import AudioFxRack
+            self.audio_fx_rack = AudioFxRack.from_dict(self.audio_fx_rack)
         if self.time_map is not None:
             validate_time_map(self.time_map)
             self.source_in = self.time_map.source_in
@@ -1274,6 +1288,14 @@ class Project:
             validate_beauty_settings(clip.beauty)
             validate_clip_mask(clip.mask)
             validate_spatial_key(clip.spatial_key)
+            if clip.grade.node_graph:
+                from .color_node_graph import validate_color_node_graph
+                validate_color_node_graph(clip.grade.node_graph)
+            if clip.audio_fx_rack is not None:
+                from .audio_fx_rack import validate_audio_fx_rack
+                validate_audio_fx_rack(clip.audio_fx_rack)
+            from .motion_blur import validate_motion_blur_shutter
+            validate_motion_blur_shutter(clip.motion_blur_shutter)
             tracks[clip.track].append(clip)
         for clips in tracks.values():
             ordered = sorted(clips, key=lambda c: c.start)
@@ -1326,6 +1348,8 @@ class Project:
                 entry.pop("is_adjustment_layer", None)
             if entry.get("grade") is None:
                 entry.pop("grade", None)
+            elif isinstance(entry.get("grade"), dict) and not entry["grade"].get("node_graph"):
+                entry["grade"].pop("node_graph", None)
         if not self.effect_clips:
             data.pop("effect_clips", None)
         if not self.compounds:
@@ -1384,13 +1408,23 @@ class Project:
                 serialized['beauty']=clip.beauty.to_dict()
             if clip.mask.is_default():
                 serialized.pop("mask", None)
-            elif not clip.mask.center_keys:
-                serialized["mask"].pop("center_keys", None)
+            else:
+                serialized["mask"] = clip.mask.to_dict()
             if clip.spatial_key.is_default():
                 serialized.pop("spatial_key", None)
+            if clip.audio_fx_rack is None or clip.audio_fx_rack.is_default():
+                serialized.pop("audio_fx_rack", None)
+            else:
+                serialized["audio_fx_rack"] = clip.audio_fx_rack.to_dict()
+            if float(clip.motion_blur_shutter) == 0.0:
+                serialized.pop("motion_blur_shutter", None)
             ser_grade = serialized["grade"]
             if not clip.grade.lut_before_grade:
                 ser_grade.pop('lut_before_grade', None)
+            if not clip.grade.node_graph:
+                ser_grade.pop('node_graph', None)
+            else:
+                ser_grade['node_graph'] = [n.to_dict() for n in clip.grade.node_graph]
             for vec_key in ("offset", "log_shadows", "log_midtones", "log_highlights"):
                 if getattr(clip.grade, vec_key) == [0.0, 0.0, 0.0]:
                     ser_grade.pop(vec_key, None)
@@ -1713,6 +1747,9 @@ class Project:
                     item["mask"] = ClipMask.from_dict(item["mask"])
                 if "spatial_key" in item:
                     item["spatial_key"] = SpatialKeySettings.from_dict(item["spatial_key"])
+                if "audio_fx_rack" in item and item["audio_fx_rack"] is not None:
+                    from .audio_fx_rack import AudioFxRack
+                    item["audio_fx_rack"] = AudioFxRack.from_dict(item["audio_fx_rack"])
                 clip_obj = Clip(**item)
                 clips.append(clip_obj)
             data["clips"] = clips
@@ -4776,6 +4813,11 @@ class Editor:
                     value = ClipMask.from_dict(value)
                 if key == "spatial_key" and isinstance(value, dict):
                     value = SpatialKeySettings.from_dict(value)
+                if key == "audio_fx_rack" and isinstance(value, dict):
+                    from .audio_fx_rack import AudioFxRack
+                    value = AudioFxRack.from_dict(value)
+                if key == "motion_blur_shutter":
+                    value = float(value)
                 if key == "motion_keyframes" and isinstance(value, list):
                     value = [ClipMotionKeyframe.from_dict(item) if isinstance(item, dict) else item
                              for item in value]

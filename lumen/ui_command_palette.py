@@ -207,6 +207,16 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Dynamic Ken Burns Photo Slideshow Generator…'), 'ken burns photo slideshow zoom pan 照片 电子相册 推拉', lambda: window.open_delivery_motion_studio_dialog(1)),
         (tr('Multi-Aspect Simultaneous Export Pack (16:9 + 9:16 + 1:1)…'), 'multi aspect batch export social pack 多画幅 同时导出 横竖屏', lambda: window.open_delivery_motion_studio_dialog(2)),
         (tr('Cue Sheet CSV, Publish Chapters & Review Notes Importer…'), 'cue sheet chapters review notes csv markers 音乐清单 章节 审片批注', lambda: window.open_delivery_motion_studio_dialog(3)),
+        (tr('Broadcast Timeline QC Auditor & Auto-Fixer…'), 'qc audit gap flash frame offline check 质检 黑帧 闪帧 间隙 修复', lambda: window.open_qc_assembly_dialog(0)),
+        (tr('Media Logging (Favorite/Reject) & Auto Rough-Cut Assembly…'), 'rough cut assembly favorite reject logging 粗剪 标记 收藏 自动拼片', lambda: window.open_qc_assembly_dialog(1)),
+        (tr('Export Animated WebP & Lossless APNG Stickers…'), 'webp apng sticker loop export 表情包 动图 贴纸 导出', lambda: window.open_qc_assembly_dialog(2)),
+        (tr('Stereo Phase Correlation Meter & Lissajous Goniometer…'), 'goniometer phase correlation stereo meter 相位表 声场 立体声 示波', lambda: window.open_audio_qc_stems_dialog(0)),
+        (tr('Offline Vocal / Karaoke Instrumental Stem Splitter…'), 'stem split vocal karaoke accompaniment 伴奏 人声分离 消人声', lambda: window.open_audio_qc_stems_dialog(1)),
+        (tr('Procedural Ambience & Broadcast Room-Tone Generator…'), 'ambience foley rain vinyl room tone 环境音 雨声 黑胶 室内底噪', lambda: window.open_audio_qc_stems_dialog(2)),
+        (tr('Auto Skin-Tone I-Line Aligner & Gray-World Auto WB…'), 'skin tone align i-line auto wb white balance 肤色校准 自动白平衡', lambda: window.open_creative_motion_lab_dialog(0)),
+        (tr('Weather Particles, Speed-Lines, Color Splash & Anime Stylize…'), 'snow rain bokeh speed lines color splash anime manga 雪花 雨滴 漫剪 留色 漫画', lambda: window.open_creative_motion_lab_dialog(1)),
+        (tr('Animated Broadcast Lower-Third & Callout Title Cards…'), 'lower third callout title card 字幕条 人名条 标注卡', lambda: window.open_creative_motion_lab_dialog(2)),
+        (tr('Video Reading Progress Bar & Countdown Timer Overlay…'), 'progress bar countdown timer overlay 进度条 倒计时 计时器', lambda: window.open_creative_motion_lab_dialog(3)),
     ]
 
 

@@ -5387,6 +5387,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Batch Relink Offline Media…'), self.open_batch_relink_ui)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Editorial Power Tools (Render-in-Place / Diff / Transcode)…'), self.open_editorial_pro_dialog)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Motion & Delivery Studio (Multi-Aspect / Cue Sheet / Visualizer / Slideshow)…'), lambda: self.open_delivery_motion_studio_dialog(2))
+        menus['File'].addAction(_ui_icon('icon-export.svg'), tr('QC Auditor, Rough-Cut Assembly & WebP/APNG Stickers…'), self.open_qc_assembly_dialog)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5415,6 +5416,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         fx_menu.addAction(tr('Pro VFX Studio (Face Privacy / Bokeh / Trail / Sky)…'), self.open_vfx_studio_dialog)
         fx_menu.addAction(tr('Broadcast Finishing (Deinterlace / Denoise / Grain / Audio Master / Boomerang)…'), self.open_broadcast_finishing_dialog)
+        fx_menu.addAction(tr('Creative VFX & Motion Lab (Particles / Anime / Color Splash / Lower-Thirds / Timer)…'), lambda: self.open_creative_motion_lab_dialog(1))
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -5454,6 +5456,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Science Lab (Channel Mixer / Split-Tone / 24-Patch Chart)…'), self.open_color_advanced_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Master Lab (CIE 1931 Scope / PowerGrade Album / 3D LUT Lab)…'), self.open_color_master_lab_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Auto Skin-Tone I-Line Aligner & Gray-World Auto WB…'), lambda: self.open_creative_motion_lab_dialog(0))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         from .ui_ocio_lut import open_ocio
         self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
@@ -5470,6 +5473,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ai_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Remove silent pauses…'), self.remove_silence_selected_clip)
         ai_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Normalize audio (−14 LUFS)…'), self.normalize_selected_clip_loudness)
         ai_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Auto-duck music under voice (−8 dB)'), self.auto_duck_selected_music)
+        ai_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Audio QC & Sound Design (Stereo Goniometer / Stems / Ambience)…'), self.open_audio_qc_stems_dialog)
         ai_menu.addSeparator()
         ai_menu.addAction(_ui_icon('icon-tab-caption.svg'), tr('Transcript Text-Based Editing…'), self.open_transcript_edit_ui)
         ai_menu.addAction(_ui_icon('icon-transform.svg'), tr('Smart Auto-Reframe (16:9 ↔ 9:16)…'), self.open_auto_reframe_ui)
@@ -7015,6 +7019,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_delivery_motion_studio_dialog(self, initial_tab: int = 0):
         from .ui_delivery_motion_studio import open_delivery_motion_studio_dialog
         open_delivery_motion_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_qc_assembly_dialog(self, initial_tab: int = 0):
+        from .ui_qc_and_assembly import open_qc_assembly_dialog
+        open_qc_assembly_dialog(self, initial_tab=initial_tab)
+
+    def open_audio_qc_stems_dialog(self, initial_tab: int = 0):
+        from .ui_audio_qc_stems import open_audio_qc_stems_dialog
+        open_audio_qc_stems_dialog(self, initial_tab=initial_tab)
+
+    def open_creative_motion_lab_dialog(self, initial_tab: int = 0):
+        from .ui_creative_motion_lab import open_creative_motion_lab_dialog
+        open_creative_motion_lab_dialog(self, initial_tab=initial_tab)
 
     def open_cinema_optics_dialog(self):
         from .ui_cinema_optics import open_cinema_optics_dialog

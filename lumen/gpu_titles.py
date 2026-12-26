@@ -18,7 +18,7 @@ from . import live_captions as live
 from .caption_render import CaptionRenderError
 
 _ANIMATIONS = frozenset(('none', 'fade', 'slide_up', 'slide_down', 'slide_left', 'slide_right',
-                         'typewriter', 'pop_in', 'zoom_in', 'glitch_in'))
+                         'typewriter', 'pop_in', 'zoom_in', 'glitch_in', 'karaoke'))
 _MAX_BYTES = 24 * 1024 * 1024
 _MAX_TEXTURES = 64
 

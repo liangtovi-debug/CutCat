@@ -20,7 +20,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QSettings, QUrl
+from PySide6.QtCore import QMetaObject, QSettings, Qt, QUrl
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -72,11 +72,26 @@ def two_clip_project(folder, fps=Fraction(30)):
 
 
 def decode_rgb(path, width, height, *, input_matrix=None):
-    override = (['-vf', f'scale=in_color_matrix={input_matrix}:out_color_matrix={input_matrix}']
-                if input_matrix else [])
+    # Match the monitor's 2x2 chroma blocks. swscale's default packed RGB
+    # conversion can bias G by three codes even on a uniform decoded patch.
+    # Only the matrix differs in the deliberately wrong BT.601 control.
+    matrix = f'in_color_matrix={input_matrix}:' if input_matrix else ''
+    override = ['-vf', f'scale={matrix}flags=neighbor+accurate_rnd+full_chroma_int']
     raw = ff('-i', path, '-map', '0:V:0', '-an', *override,
              '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1')
     return np.frombuffer(raw, np.uint8).reshape(-1, height, width, 3)
+
+
+def reference_from_planes(path, number, width=96, height=64):
+    # Independent of both swscale RGB conversion and Qt image conversion.
+    raw = ff('-i', path, '-map', '0:V:0', '-an', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1')
+    n = width * height
+    frame = np.frombuffer(raw, np.uint8).reshape(16, n * 3 // 2)[number].astype(np.float64)
+    y = (frame[:n].reshape(height, width) - 16) / 219
+    cb, cr = (frame[n:].reshape(2, height//2, width//2).repeat(2, 1).repeat(2, 2) - 128) / 224
+    red, blue = y + 1.5748*cr, y + 1.8556*cb
+    green = (y - .2126*red - .0722*blue) / .7152
+    return np.rint(np.clip(np.stack([red, green, blue], axis=-1), 0, 1)*255).astype(np.uint8)
 
 
 def decoded_timestamps(path):
@@ -135,6 +150,20 @@ def wait_until(app, predicate, *, timeout=15, diagnostic=lambda: ''):
         app.processEvents()
         time.sleep(.005)
     assert predicate(), diagnostic()
+
+
+def stop_decoder(window, app):
+    # A synchronous PySide stop() can hold the GIL against the native
+    # audio renderer's disconnectNotify on macOS. Use Qt's native slot
+    # and verify completion before detaching the file and closing the engine.
+    from PySide6.QtMultimedia import QMediaPlayer
+    player = window.player
+    window.cancel_preview_seek()
+    assert QMetaObject.invokeMethod(player, 'stop', Qt.ConnectionType.QueuedConnection)
+    app.processEvents()
+    wait_until(app, lambda: player.playbackState() == QMediaPlayer.PlaybackState.StoppedState)
+    player.setSource(QUrl())
+    assert player.source().isEmpty()
 
 
 def observed_preview_matches(window, target=None):
@@ -255,6 +284,8 @@ def test_real_two_clip_capture_has_decoded_pixels_timestamps_and_immutable_histo
         samples = patch_samples(rgb_from_qimage(reference.image))
         expected = patch_samples(pixels[3])
         assert np.abs(samples - expected).max() <= 2, 'Corrected BT.709 patch mismatch'
+        assert np.abs(samples - patch_samples(forced_601[3])).max() > 2
+        np.testing.assert_array_equal(rgb_from_qimage(reference.image), reference_from_planes(path, 3))
         # Exact source-of-truth is the app's metadata-aware mapped-frame RGB.
         # The uncorrected Qt conversion is retained only for diagnostics.
         np.testing.assert_array_equal(rgb_from_qimage(reference.image),
@@ -277,6 +308,7 @@ def test_real_two_clip_capture_has_decoded_pixels_timestamps_and_immutable_histo
         assert current.active_sources[0].source_position == Fraction(4)
         np.testing.assert_array_equal(rgb_from_qimage(w.video.image),
                                       rgb_from_qimage(qt_decoded[11]['image']))
+        np.testing.assert_array_equal(rgb_from_qimage(w.video.image), reference_from_planes(path, 11))
         w.video.set_comparison_mode('side_by_side')
         app.processEvents()
         assert w.video.reference is reference
@@ -305,6 +337,8 @@ def test_real_two_clip_capture_has_decoded_pixels_timestamps_and_immutable_histo
         save_evidence(w, 'reference-' + str(fps).replace('/', '-'), {
             'fps': str(fps), 'reference_frame': 3, 'current_frame': 11,
             'decoded_start_us': provenance.start_us, 'decoded_end_us': provenance.end_us,
+            'native_yuv_reference_exact': True,
+            'ffmpeg_scale_flags': 'neighbor+accurate_rnd+full_chroma_int',
             'reference_rgb': samples.tolist(), 'ffmpeg_rgb': expected.tolist(),
             'exact_equality_with_actual_displayed_application_decode': True,
             'independent_ffmpeg_rec709_maximum_patch_difference_8bit_codes': float(np.abs(samples - expected).max()),
@@ -324,9 +358,10 @@ def test_real_two_clip_capture_has_decoded_pixels_timestamps_and_immutable_histo
                         ('warm-source', w.project.media[0].path), ('cool-source', w.project.media[1].path)])
         assert not w.test_warnings
     finally:
-        w.player.stop()
-        w.player.setSource(QUrl())
-        engine.close()
+        try:
+            stop_decoder(w, app)
+        finally:
+            engine.close()
 
 
 @pytest.mark.parametrize('profile', ['h264_8bit', 'prores_422_hq_10bit'])
@@ -367,6 +402,7 @@ def test_reference_modes_do_not_change_project_render_graph_or_decoded_exports(w
         assert Project.load(saved).to_dict() == project_before
         assert not w.test_warnings
     finally:
-        w.player.stop()
-        w.player.setSource(QUrl())
-        engine.close()
+        try:
+            stop_decoder(w, app)
+        finally:
+            engine.close()

@@ -192,7 +192,7 @@
 
 ### 阶段 48：深度整合「一句话 AI 剪片 · 同窗口多工程草稿标签 · 本地/在线双轨模型编排」
 - **同窗口多工程草稿标签 (`ProjectTabs`)**（`lumen/ui_project_tabs.py`、`lumen/main.py`、`lumen/ui.py`、`lumen/shortcuts.py`、`lumen/ui_clip_copy_paste.py`）：引入单窗口多标签宿主，AI 生成的草稿自动在独立标签页打开（不覆盖原工程、独立撤销历史、防重名覆盖、切换标签自动暂停播放与音频试听），并统一为黑曜石暗色 + 薰衣草紫选中高亮主题。
-- **一句话 AI 剪片 & 一键成片引擎**（`lumen/quick_movie.py`、`lumen/movie_intent.py`、`lumen/movie_music.py`、`lumen/movie_visual_plan.py`、`lumen/movie_model_plan.py`、`lumen/movie_plan_local.py`、`lumen/movie_plan_api.py`、`lumen/ui_quick_movie.py`）：支持规则极速成片、本地 Qwen 规划与自定义在线 API（OpenAI 兼容 / Anthropic / Gemini 协议 + HTTPS 模型目录拉取）三轨切换，同步接入顶部 `智能工具` 菜单与 `Ctrl+K` 快捷命令面板（共 27 项命令）。
+- **一句话 AI 剪片 & 一键成片引擎**（`lumen/quick_movie.py`、`lumen/movie_intent.py`、`lumen/movie_music.py`、`lumen/movie_visual_plan.py`、`lumen/movie_model_plan.py`、`lumen/movie_plan_local.py`、`lumen/movie_plan_api.py`、`lumen/ui_quick_movie.py`）：支持规则极速成片、本地 Qwen 规划与自定义在线 API（OpenAI 兼容 / Gemini 协议 + HTTPS 模型目录拉取）三轨切换，同步接入顶部 `智能工具` 菜单与 `Ctrl+K` 快捷命令面板（共 27 项命令）。
 - **端到端验证**：合并后全部 16 组测试套件 **217 项通过、0 失败**（含 GPT 9 组 AI 剪片/卡点/草稿标签/模型列表测试 + CutCat Studio 7 组核心引擎与 UI 回归测试），并在 `E:\漫剪` 90 分钟 1080P 真实素材上 0.01s 内完成 15s 16:9 草稿生成与双标签页渲染。
 
 ---

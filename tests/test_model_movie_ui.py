@@ -80,6 +80,9 @@ def test_real_movie_buttons_choose_local_or_api_with_consent(
             prompt = next((d for d in w.findChildren(QDialog, 'sentenceMovieDialog') if d.isVisible()), None)
             if prompt is not None:
                 assert prompt.findChild(QPlainTextEdit, 'sentenceMovieRequest').toPlainText().strip()
+                # This test exercises speech review. A visual request routed to
+                # speech is now rejected before ASR (test_agent_movie_ui).
+                prompt.findChild(QPlainTextEdit, 'sentenceMovieRequest').setPlainText('Pick spoken highlights.')
                 # Submission may open a second, nested consent dialog.
                 QTimer.singleShot(0, prompt.findChild(QPushButton, 'submitSentenceMovie').click)
                 return
@@ -170,6 +173,7 @@ def test_windows_real_whisper_and_packaged_local_planner(app, window, opened, tm
                 return
             reviewed.append((bool(request.toPlainText().strip()), w.project.to_dict(),
                              bool(w.jobs), bool(opened())))
+            request.setPlainText('Pick spoken highlights up to 30 seconds.')
             QTest.mouseClick(submit, Qt.MouseButton.LeftButton)
 
         watchdog = QTimer(w)
@@ -269,7 +273,7 @@ def test_api_unsupported_offers_recovery_without_second_request(
         return '{"unsupported":true}'
     monkeypatch.setattr(movie_plan_api,'generate_movie_plan',api)
     stages=[]
-    original='请自动加配乐并添加特效'
+    original='挑出访谈里关于星系形成的口播片段'
     timer=QTimer(w)
     names={'draft':'movieRecoveryDraft','edit':'movieRecoveryEdit','cancel':'movieRecoveryCancel'}
     def act():
@@ -362,7 +366,7 @@ def test_visual_montage_real_pictures_on_silent_sources(app,window,opened,tmp_pa
     timer.timeout.connect(view)
     timer.start(10)
     before=w.project.to_dict()
-    launch_sentence(w,app,'让观众从平静到心碎，最后留一点空白，四秒')
+    launch_sentence(w,app,'让观众从平静到心碎，最后留一点空白，三秒')
     pump_until(app,lambda: bool(opened() if approve else dialogs) or w.test_warnings,timeout=28)
     timer.stop()
     assert not w.test_warnings,w.test_warnings
@@ -380,7 +384,6 @@ def test_visual_montage_real_pictures_on_silent_sources(app,window,opened,tmp_pa
 
 @pytest.mark.parametrize(('url','protocol'),[
     ('https://gateway.example/v1','openai'),
-    ('https://api.anthropic.com','anthropic'),
     ('https://generativelanguage.googleapis.com','gemini'),
 ])
 def test_visual_payload_is_inline_and_only_approved_jpeg(url,protocol):
@@ -391,8 +394,6 @@ def test_visual_payload_is_inline_and_only_approved_jpeg(url,protocol):
     data=json.loads(pack.body)
     if protocol=='gemini':
         sent=data['contents'][0]['parts'][1]['inline_data']['data']
-    elif protocol=='anthropic':
-        sent=data['messages'][0]['content'][1]['source']['data']
     else:
         sent=data['messages'][0]['content'][1]['image_url']['url'].split(',',1)[1]
     assert b64decode(sent)==jpg

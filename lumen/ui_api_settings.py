@@ -6,7 +6,7 @@ configuration is written to disk, projects, telemetry or logs.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QFrame, QSizePolicy
 
 from .api_settings import (ApiSettingsSession, ApiSettingsValidationError,
@@ -17,7 +17,7 @@ from .i18n import tr
 from .i18n_widgets import (QCheckBox, QComboBox, QDialog, QLabel, QLineEdit, QPushButton,
                            QScrollArea, QWidget)
 # Explicit import also makes this optional panel's catalog visible to bundlers.
-from .i18n_catalog_api_settings import VALIDATION_MESSAGES, MODEL_FETCH_MESSAGES
+from .i18n_catalog_api_settings import DISCOVERY_NOTICES, MODEL_FETCH_MESSAGES, VALIDATION_MESSAGES
 
 
 def _label(text, *, muted=False):
@@ -40,6 +40,8 @@ class ApiSettingsDialog(QDialog):
         self._prior_keys = {self.original_session.api_key} - {''}
         self._finished = False
         self._fetch = None
+        self._provider_revision = 0
+        self._list_revision = None
         self._picked_model_route = None
         self._active_step = 0
         self.setWindowTitle(tr('Custom model API'))
@@ -99,12 +101,26 @@ class ApiSettingsDialog(QDialog):
             self.step_bodies[number] = body
         provider = self.step_bodies[1].layout()
         self.fields = {}
+        policy_card = QFrame()
+        policy_card.setObjectName('aiPolicyNoticeCard')
+        policy_card.setStyleSheet(
+            'QFrame#aiPolicyNoticeCard { background: #261624; border: 1px solid #8a3350; border-radius: 8px; }'
+        )
+        policy_lay = QVBoxLayout(policy_card)
+        policy_lay.setContentsMargins(10, 7, 10, 7)
+        policy_lbl = _label(tr(
+            'AI Ecosystem Policy: CutCat Studio has removed and actively blocks Claude / Anthropic APIs, models and MCP clients. '
+            'Use Local Qwen / Ollama / LM Studio, OpenAI-compatible, Gemini or DeepSeek instead.'
+        ))
+        policy_lbl.setStyleSheet('color: #f6cad8; font-size: 12px;')
+        policy_lay.addWidget(policy_lbl)
+        provider.addWidget(policy_card)
         from .cutcat_agent import FREEFALL_PROVIDER_PRESETS
         preset_row = QHBoxLayout()
         preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.setSpacing(6)
         self.provider_preset_combo = QComboBox()
-        self.provider_preset_combo.addItem(tr('Quick provider preset (OpenAI / Gemini / Claude / Ollama)…'), None)
+        self.provider_preset_combo.addItem(tr('Quick provider preset (OpenAI / Gemini / DeepSeek / Ollama)…'), None)
         for p in FREEFALL_PROVIDER_PRESETS:
             self.provider_preset_combo.addItem(p['label'], p)
         self.provider_preset_combo.activated.connect(self._apply_provider_preset)
@@ -133,6 +149,9 @@ class ApiSettingsDialog(QDialog):
         self.model_picker.setPlaceholderText(tr('Choose a fetched model'))
         self.model_picker.activated.connect(self._select_model)
         self.model_picker.hide(); model.addWidget(self.model_picker)
+        self.catalog_notice = _label('', muted=True)
+        self.catalog_notice.hide()
+        model.addWidget(self.catalog_notice)
         model.addWidget(_label(tr('If your provider does not list models, enter its exact model ID below.'), muted=True))
         self._field(model, 'model', tr('Model ID'), tr('For example: gpt-4.1-mini'))
         self.step_bodies[3].layout().addWidget(_label(tr('The Agent starts in local mode. In API mode, sending a frame is optional.')))
@@ -150,7 +169,7 @@ class ApiSettingsDialog(QDialog):
         advanced_layout.setContentsMargins(0, 0, 0, 0)
         self.protocol = QComboBox(); self.protocol.setAccessibleName(tr('API protocol'))
         self._protocol_options = [('auto', 'Automatic (recommended)'), ('openai', 'OpenAI compatible'),
-                                  ('anthropic', 'Claude (Anthropic)'), ('gemini', 'Gemini (Google)')]
+                                  ('gemini', 'Gemini (Google)')]
         self._update_protocol_labels()
         selected = self.protocol.findData(self.original_session.protocol)
         self.protocol.setCurrentIndex(max(0, selected))
@@ -184,12 +203,10 @@ class ApiSettingsDialog(QDialog):
         for name, field in self.fields.items():
             value = getattr(self.original_session, name)
             field.setText(value if isinstance(value, str) else '')
-            if name in ('base_url', 'api_key'):
-                field.textChanged.connect(self._provider_changed)
-            elif name == 'model':
+            if name == 'model':
                 field.textChanged.connect(self._model_changed)
             else:
-                field.textChanged.connect(self.invalidate)
+                field.textChanged.connect(self._provider_changed)
         self._refresh_steps()
 
     def _apply_provider_preset(self, index: int) -> None:
@@ -200,9 +217,8 @@ class ApiSettingsDialog(QDialog):
         self.fields['base_url'].setText(preset.get('base_url', ''))
         if preset.get('default_model'):
             self.fields['model'].setText(preset['default_model'])
-        pid = preset.get('id', '')
-        # Google's /openai bridge speaks OpenAI chats, not native generateContent.
-        proto = 'anthropic' if pid == 'anthropic' else 'openai'
+        # Google's /openai bridge and all listed presets speak OpenAI-compatible chat completions.
+        proto = 'openai'
         p_idx = self.protocol.findData(proto)
         if p_idx >= 0:
             self.protocol.setCurrentIndex(p_idx)
@@ -275,11 +291,23 @@ class ApiSettingsDialog(QDialog):
 
     def _model_route(self):
         try:
-            return normalize_base_url(self.fields['base_url'].text()), self.protocol.currentData()
+            return (normalize_base_url(self.fields['base_url'].text()), self.protocol.currentData(),
+                    self.fields['provider_name'].text().strip())
         except ApiSettingsValidationError:
             return None
 
+    def _clear_catalog(self):
+        self._list_revision = None
+        self.model_picker.clear()
+        self.model_picker.hide()
+        self.model_picker.setAccessibleDescription('')
+        self.catalog_notice.clear()
+        self.catalog_notice.hide()
+
     def _provider_changed(self, *_):
+        # Invalidate even on a change back to the same values. Never retain
+        # a key in a request identity or associate old rows with a new key.
+        self._provider_revision += 1
         origin = provider_origin(self.fields['base_url'].text())
         previous, self._key_origin = self._key_origin, origin
         if previous is not None and previous != origin and self.fields['api_key'].text():
@@ -289,15 +317,21 @@ class ApiSettingsDialog(QDialog):
             with QSignalBlocker(self.fields['api_key']):
                 self.fields['api_key'].clear()
         self._cancel_fetch()
-        self.model_picker.clear()
-        self.model_picker.hide()
+        self._clear_catalog()
         if self._picked_model_route is not None and self._picked_model_route != self._model_route():
             self._picked_model_route = None
             self.fields['model'].clear()
             self.invalidate()
-            self.status.setText(tr('API address or protocol changed. Fetch the model list again or enter a model ID.'))
+            if self.sender() is self.fields['provider_name']:
+                self.status.setText(tr('Provider changed. Fetch the model list again or enter a model ID.'))
+            else:
+                self.status.setText(tr('API address or protocol changed. Fetch the model list again or enter a model ID.'))
         else:
             self.invalidate()
+            # Keep editable text on same-route key rotation, as for manual
+            # entry. Its original URL/protocol still constrain a prior pick.
+            if self.sender() is self.fields['api_key'] and self.fields['model'].text():
+                self.status.setText(tr('The key changed. The existing model ID is unverified with this key.'))
 
     def _model_changed(self, text):
         # A direct edit is an explicit manual model override, not a pick from the list.
@@ -306,9 +340,11 @@ class ApiSettingsDialog(QDialog):
         self.invalidate()
 
     def _select_model(self, index):
-        if 0 <= index < self.model_picker.count():
+        if self._list_revision == self._provider_revision and 0 <= index < self.model_picker.count():
             self.fields['model'].setText(self.model_picker.itemText(index))
             self._picked_model_route = self._model_route()
+            if self._active_step == 2:
+                QTimer.singleShot(0, self, lambda: self._reveal_catalog(prefer_model=True))
 
     def fetch_models(self):
         if self._finished or self._fetch is not None or not self._provider_ready():
@@ -320,33 +356,71 @@ class ApiSettingsDialog(QDialog):
             self._show_error(exc); return
         except ModelListError as exc:
             self.status.setText(tr(MODEL_FETCH_MESSAGES[str(exc)])); return
-        self.model_picker.clear(); self.model_picker.hide()
+        self._clear_catalog()
         worker = ModelListFetch(plan, data['base_url'], data['api_key'], self)
         self._fetch = worker
-        worker.completed.connect(lambda ids, code: self._fetch_finished(worker, ids, code))
+        revision = self._provider_revision
+        worker.completed.connect(lambda ids, code: self._fetch_finished(worker, revision, ids, code))
         self._refresh_steps()
         self.status.setText(tr('Fetching the model list…'))
         worker.start()
 
-    def _fetch_finished(self, worker, ids, code):
-        if self._fetch is not worker:
+    def _fetch_finished(self, worker, revision, ids, code):
+        if self._fetch is not worker or revision != self._provider_revision or self._finished:
             return
         self._fetch = None
         worker.deleteLater()
-        if code:
-            self.status.setText(tr(MODEL_FETCH_MESSAGES[code]))
+        if code not in DISCOVERY_NOTICES or not ids:
+            self.status.setText(tr(MODEL_FETCH_MESSAGES.get(code, MODEL_FETCH_MESSAGES['incomplete'])))
         else:
+            self._list_revision = revision
             self.model_picker.addItems(ids)
             self.model_picker.setCurrentIndex(self.model_picker.findText(self.fields['model'].text()))
             self.model_picker.show()
-            self.status.setText(tr('Model list ready. Choose a model.'))
-            self.model_picker.setFocus()
+            notice = tr(DISCOVERY_NOTICES[code])
+            self.model_picker.setAccessibleDescription(notice)
+            self.catalog_notice.setText(notice)
+            self.catalog_notice.show()
+            self.status.setText(tr('Choose a model from the partial list or enter an ID.')
+                                if code else tr('Model list ready. Choose a model.'))
+            if self._active_step == 2:
+                self.model_picker.setFocus()
+                # Wait for wrapped text and the scroll range to settle.
+                QTimer.singleShot(0, self, self._reveal_catalog)
         self._refresh_steps()
+
+    def _reveal_catalog(self, *, prefer_model: bool = False):
+        if self._list_revision != self._provider_revision or not self.catalog_notice.isVisible():
+            return
+        # Reveal one span in content coordinates. Sequentially revealing
+        # individual widgets can clip a neighbour after text wrapping.
+        content = self.scroll.widget()
+        height = self.scroll.viewport().height()
+        top = self.model_picker.mapTo(content, QPoint()).y()
+        bottom = self.catalog_notice.mapTo(content, QPoint(0, self.catalog_notice.height())).y()
+        field = self.fields['model']
+        end = field.mapTo(content, QPoint(0, field.height())).y()
+        button = self.fetch_button.mapTo(content, QPoint()).y()
+        if prefer_model:
+            if end - top <= height:
+                bottom = end
+            if bottom - button <= height:
+                top = button
+        else:
+            if bottom - button <= height:
+                top = button
+            if end - top <= height:
+                bottom = end
+        margin = max(0, min(8, (height - (bottom - top)) // 2))
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(min(top - margin, max(bar.value(), bottom + margin - height)))
 
     def show_step(self, number):
         if number == 1 or (number == 2 and self._provider_ready()):
             self._active_step = number
             self._refresh_steps()
+            if number == 2 and self._list_revision is not None:
+                QTimer.singleShot(0, self, self._reveal_catalog)
 
     def _show_error(self, error):
         if error.code == 'base_url_https':

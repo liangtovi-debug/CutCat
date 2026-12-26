@@ -3,12 +3,9 @@ Timeline Focus, Color Studio & Dual-Screen Secondary Monitor with 4-Up Pro Scope
 """
 from __future__ import annotations
 
-import time
-import numpy as np
-
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import (
-    QColor, QFont, QGuiApplication, QImage, QKeySequence, QPainter, QPainterPath,
+    QColor, QFont, QGuiApplication, QImage, QKeySequence, QPainter, QFontMetricsF,
     QPen, QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -17,8 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .color_scopes import (
-    CHANNEL_COLORS, TARGET_COLORS, ScopeData, _density_image, _rebin_counts,
-    analyze_qimage, vector_targets,
+    ScopeData, analyze_qimage, paint_scope, scope_images, scope_description, VECTOR_EXPLANATION,
 )
 from .i18n import locale_events, tr
 
@@ -83,7 +79,7 @@ class QuadScopesDeck(QWidget):
         self.setObjectName('quadScopesDeck')
         self._data: ScopeData | None = None
         self._cache: dict[tuple, list[QImage]] = {}
-        self.setMinimumHeight(132)
+        self.setMinimumSize(300, 132)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
 
@@ -100,157 +96,72 @@ class QuadScopesDeck(QWidget):
         self._cache.clear()
         self.update()
 
+    def set_analysis(self, data: ScopeData | None):
+        if data is not self._data:
+            self._data = data
+            self._cache.clear()
+            self.update()
+
     def _plot(self, key: str, rect: QRectF) -> list[QImage]:
-        w, h = max(1, round(rect.width()) + 1), max(1, round(rect.height()) + 1)
-        ckey = (key, w, h)
-        if ckey not in self._cache:
-            if len(self._cache) >= 16:
-                self._cache.clear()
-            if key == 'parade':
-                arrays = [_rebin_counts(c, w, h) for c in self._data.parade]
-                maximum = max(1, *(int(c.max()) for c in arrays))
-                imgs = [_density_image(c, col, maximum) for c, col in zip(arrays, CHANNEL_COLORS)]
-            elif key == 'waveform':
-                imgs = [_density_image(_rebin_counts(self._data.waveform, w, h), '#6EE7C8')]
-            else:
-                imgs = [_density_image(_rebin_counts(self._data.vectorscope, w, h), '#D4E4F7')]
-            self._cache[ckey] = imgs
-        return self._cache[ckey]
+        return scope_images(self._data, self._cache, key, rect)
 
     @staticmethod
-    def _draw_density(p: QPainter, rect: QRectF, img: QImage):
-        dx = rect.width() / max(1, img.width() - 1) / 2.0 if img.width() > 1 else 0.0
-        dy = rect.height() / max(1, img.height() - 1) / 2.0 if img.height() > 1 else 0.0
-        p.drawImage(rect.adjusted(-dx, -dy, dx, dy), img)
+    def _titles():
+        return (tr('RGB Parade'), tr('Luma Waveform'), tr('Vectorscope'), tr('RGB Histogram'))
+
+    def _title_font(self):
+        font = self.font()
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+    def _pane_rects(self):
+        metrics = QFontMetricsF(self._title_font())
+        header = metrics.height() + 3
+        minimum = max(128, max(map(metrics.horizontalAdvance, self._titles())) + 22)
+        columns = 4 if self.width() >= minimum * 4 + 22 else 2
+        rows = 4 // columns
+        gap = 6
+        width = (self.width() - 4 - (columns - 1)*gap) / columns
+        height = (self.height() - 4 - (rows - 1)*gap) / rows
+        panes = []
+        for index in range(4):
+            row, col = divmod(index, columns)
+            x = 2 + col * (width + gap)
+            y = 2 + row * (height + gap)
+            title = QRectF(x + 7, y + 3, width - 14, header)
+            plot = QRectF(x + 5, title.bottom() + 1, width - 10, height - header - 9)
+            panes.append((title, plot))
+        return tuple(panes)
 
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.fillRect(self.rect(), QColor('#090A0E'))
-
-        gap = 6.0
-        pad = 2.0
-        pane_w = max(40.0, (self.width() - 2 * pad - 3 * gap) / 4.0)
-        pane_h = max(40.0, self.height() - 2 * pad)
-        titles = (
-            tr('RGB Parade'),
-            tr('Luma Waveform'),
-            tr('Vectorscope'),
-            tr('RGB Histogram'),
-        )
-        hdr_font = p.font()
-        hdr_font.setPointSizeF(8.0)
-        hdr_font.setWeight(hdr_font.Weight.DemiBold)
-
-        for idx, title in enumerate(titles):
-            box = QRectF(pad + idx * (pane_w + gap), pad, pane_w, pane_h)
+        p.setFont(self._title_font())
+        plots = (self._paint_parade, self._paint_waveform, self._paint_vectorscope, self._paint_histogram)
+        for title, (head, area), draw in zip(self._titles(), self._pane_rects(), plots):
+            box = head.united(area).adjusted(-5, -3, 5, 5)
             p.setBrush(QColor('#0B0D12'))
             p.setPen(QPen(QColor('#1E222E'), 1.0))
             p.drawRoundedRect(box, 8.0, 8.0)
-            p.setFont(hdr_font)
-            p.setPen(QColor('#9DA4BC'))
-            p.drawText(QRectF(box.left() + 9, box.top() + 4, box.width() - 18, 18),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
-            inner = box.adjusted(8.0, 24.0, -8.0, -8.0)
-            if inner.width() < 8 or inner.height() < 8:
-                continue
+            p.setPen(QColor('#BAC7DB'))
+            p.drawText(head, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
             if self._data is None:
-                p.setPen(QColor('#4D5368'))
-                p.drawText(inner, Qt.AlignmentFlag.AlignCenter, '—')
-                continue
-            if idx == 0:
-                self._paint_parade(p, inner)
-            elif idx == 1:
-                self._paint_waveform(p, inner)
-            elif idx == 2:
-                self._paint_vectorscope(p, inner)
-            else:
-                self._paint_histogram(p, inner)
+                p.drawText(area, Qt.AlignmentFlag.AlignCenter, '—')
+            elif min(area.width(), area.height()) >= 8:
+                draw(p, area)
 
-    def _paint_grid(self, p: QPainter, rect: QRectF, *, ire_labels: bool = False) -> QRectF:
-        plot = rect.adjusted(22.0, 2.0, -2.0, -2.0) if (ire_labels and rect.width() > 70) else rect
-        p.setPen(QPen(QColor(46, 54, 72, 110), 1.0, Qt.PenStyle.DotLine))
-        sfont = QFont(p.font())
-        sfont.setPointSizeF(6.5)
-        for frac, ire in ((0.0, '0'), (0.25, '25'), (0.5, '50'), (0.75, '75'), (1.0, '100')):
-            y = plot.bottom() - frac * plot.height()
-            p.setPen(QPen(QColor(46, 54, 72, 110), 1.0, Qt.PenStyle.DotLine))
-            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-            if ire_labels and rect.width() > 70:
-                p.setFont(sfont)
-                p.setPen(QColor('#596178'))
-                p.drawText(QRectF(rect.left(), y - 6.0, 19.0, 12.0),
-                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, ire)
-        return plot
+    def _paint_parade(self, p, rect):
+        return paint_scope(p, 'parade', rect, self._data, self._cache)
 
-    def _paint_parade(self, p: QPainter, rect: QRectF):
-        plot = self._paint_grid(p, rect, ire_labels=True)
-        gap = 5.0
-        cw = max(1.0, (plot.width() - 2 * gap) / 3.0)
-        imgs = self._plot('parade', QRectF(0, 0, cw, plot.height()))
-        for ch in range(3):
-            r = QRectF(plot.left() + ch * (cw + gap), plot.top(), cw, plot.height())
-            self._draw_density(p, r, imgs[ch])
+    def _paint_waveform(self, p, rect):
+        return paint_scope(p, 'waveform', rect, self._data, self._cache)
 
-    def _paint_waveform(self, p: QPainter, rect: QRectF):
-        plot = self._paint_grid(p, rect, ire_labels=True)
-        img = self._plot('waveform', plot)[0]
-        self._draw_density(p, plot, img)
+    def _paint_vectorscope(self, p, rect):
+        return paint_scope(p, 'vectorscope', rect, self._data, self._cache)
 
-    def _paint_vectorscope(self, p: QPainter, rect: QRectF):
-        side = max(1.0, min(rect.width(), rect.height()) - 4.0)
-        sq = QRectF(rect.center().x() - side / 2.0, rect.center().y() - side / 2.0, side, side)
-        p.save()
-        clip = QPainterPath()
-        clip.addEllipse(sq)
-        p.setClipPath(clip)
-        img = self._plot('vectorscope', sq)[0]
-        self._draw_density(p, sq, img)
-        p.restore()
-        p.setPen(QPen(QColor('#283044'), 1.0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(sq)
-        p.setPen(QPen(QColor(58, 68, 92, 130), 1.0, Qt.PenStyle.DotLine))
-        p.drawEllipse(sq.center(), side * 0.375, side * 0.375)
-        p.drawLine(QPointF(sq.left(), sq.center().y()), QPointF(sq.right(), sq.center().y()))
-        p.drawLine(QPointF(sq.center().x(), sq.top()), QPointF(sq.center().x(), sq.bottom()))
-        # DaVinci skin-tone I-line (123 deg) for instant portrait white-balance checks
-        rad = side * 0.48
-        p.setPen(QPen(QColor(245, 184, 112, 110), 1.0, Qt.PenStyle.DashLine))
-        p.drawLine(sq.center(), QPointF(sq.center().x() - rad * 0.545, sq.center().y() - rad * 0.838))
-        for amp in (1.0, 0.75):
-            for (_name, (cb, cr)), col in zip(vector_targets(amp).items(), TARGET_COLORS):
-                pt = QPointF(sq.center().x() + cb * sq.width(), sq.center().y() - cr * sq.height())
-                p.setPen(QPen(QColor(col), 1.0, Qt.PenStyle.SolidLine if amp == 1.0 else Qt.PenStyle.DotLine))
-                p.drawRect(QRectF(pt.x() - 2.5, pt.y() - 2.5, 5.0, 5.0))
-
-    def _paint_histogram(self, p: QPainter, rect: QRectF):
-        plot = self._paint_grid(p, rect, ire_labels=False)
-        kernel = np.array([0.06, 0.24, 0.40, 0.24, 0.06], dtype=np.float64)
-        smoothed = [np.convolve(np.log1p(h.astype(np.float64)), kernel, mode='same') for h in self._data.histogram]
-        max_count = max(1.0, *(float(s.max()) for s in smoothed))
-        for vals_raw, col in zip(smoothed, CHANNEL_COLORS):
-            vals = vals_raw / max_count
-            path = QPainterPath()
-            fill = QPainterPath()
-            fill.moveTo(plot.left(), plot.bottom())
-            for code, v in enumerate(vals):
-                pt = QPointF(plot.left() + code / 255.0 * plot.width(), plot.bottom() - v * plot.height())
-                if code == 0:
-                    path.moveTo(pt)
-                else:
-                    path.lineTo(pt)
-                fill.lineTo(pt)
-            fill.lineTo(plot.right(), plot.bottom())
-            fill.closeSubpath()
-            fc = QColor(col)
-            fc.setAlpha(58)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(fc)
-            p.drawPath(fill)
-            p.setPen(QPen(QColor(col), 1.35))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(path)
+    def _paint_histogram(self, p, rect):
+        return paint_scope(p, 'histogram', rect, self._data, self._cache)
 
 
 class SecondaryMonitorWindow(QWidget):
@@ -259,7 +170,8 @@ class SecondaryMonitorWindow(QWidget):
     def __init__(self, owner):
         super().__init__(None, Qt.WindowType.Window)
         self.owner = owner
-        self._last_scope_ts = 0.0
+        self._kind = 'none'
+        self._pending = False
         self.setObjectName('secondaryMonitorWindow')
         self.setWindowTitle(tr('CutCat · Dual-Screen Monitor'))
         self.resize(1120, 720)
@@ -319,6 +231,7 @@ class SecondaryMonitorWindow(QWidget):
         hh.addWidget(_make_brand_logo(), 0, Qt.AlignmentFlag.AlignVCenter)
         title_lbl = QLabel(tr('CutCat · Dual-Screen Monitor'))
         title_lbl.setStyleSheet('color: #ECEEF5; font-size: 9.5pt; font-weight: 600; background: transparent;')
+        self.title_lbl = title_lbl
         hh.addWidget(title_lbl)
 
         self.spec_badge = QLabel('')
@@ -415,11 +328,12 @@ class SecondaryMonitorWindow(QWidget):
         fs_icon.setToolTip(tr('Fullscreen (F11)'))
         fs_icon.setCursor(Qt.CursorShape.PointingHandCursor)
         fs_icon.clicked.connect(self.toggle_fullscreen)
+        self.fs_icon = fs_icon
         bh.addWidget(fs_icon)
         tv.addWidget(bar)
 
         self.quad_scopes = QuadScopesDeck(self.split)
-        self.quad_scopes_btn.toggled.connect(self.quad_scopes.setVisible)
+        self.quad_scopes_btn.toggled.connect(self._toggle_quad)
 
         self.split.addWidget(top_stage)
         self.split.addWidget(self.quad_scopes)
@@ -432,12 +346,56 @@ class SecondaryMonitorWindow(QWidget):
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, lambda: self.showNormal() if self.isFullScreen() else None)
         self._refresh_spec_badge()
 
-    def _refresh_spec_badge(self):
-        proj = getattr(self.owner, 'project', None)
-        if proj is not None:
-            fps = float(proj.fps)
-            fps_txt = f'{int(round(fps))}' if abs(fps - round(fps)) < 1e-3 else f'{fps:.2f}'
-            self.spec_badge.setText(f'{proj.width}×{proj.height} · {fps_txt} fps · Rec.709')
+        locale_events.changed.connect(self._retranslate)
+
+    def _retranslate(self, *_):
+        title = tr('CutCat · Dual-Screen Monitor')
+        self.setWindowTitle(title)
+        self.title_lbl.setText(title)
+        self.safe_btn.setText(tr('Safe guides'))
+        self.quad_scopes_btn.setText(tr('Quad Scopes'))
+        self.move_screen_btn.setText(tr('Move to Screen 2'))
+        self.fullscreen_btn.setText(tr('Fullscreen (F11)'))
+        self.exit_btn.setText(tr('Exit Dual-Screen'))
+        self.prev_btn.setToolTip(tr('−1 frame'))
+        self.play_btn.setToolTip(tr('Play') + ' / ' + tr('Pause'))
+        self.next_btn.setToolTip(tr('+1 frame'))
+        self.fs_icon.setToolTip(tr('Fullscreen (F11)'))
+        self._refresh_spec_badge()
+
+    def _toggle_quad(self, visible):
+        self.quad_scopes.setVisible(visible)
+        if not visible:
+            self.quad_scopes.set_analysis(None)
+        self.owner.scope_feed.flush()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.owner.scope_feed.flush()
+
+    def hideEvent(self, event):
+        self.sync_image(QImage())
+        super().hideEvent(event)
+
+    def _refresh_spec_badge(self, *_):
+        proj = self.owner.project
+        fps = float(proj.fps)
+        fps_txt = f'{int(round(fps))}' if abs(fps - round(fps)) < 1e-3 else f'{fps:.2f}'
+        if self._kind == 'mirror':
+            status = tr('Unverified · scopes off')
+        elif self._kind == 'none':
+            status = tr('No preview frame')
+        elif self._pending:
+            status = tr('Updating · previous proxy') if self._kind == 'proxy' else tr('Updating · previous preview')
+        elif self._kind == 'proxy':
+            status = tr('Live proxy · 8-bit RGB · unverified')
+        else:
+            status = tr('Sampled RGB8 · Rec.709 preview')
+        self.spec_badge.setText(f'{proj.width}×{proj.height} · {fps_txt} fps\n{status}')
+        tip = scope_description(self._kind == 'proxy', self.quad_scopes._data)
+        self.spec_badge.setToolTip(tip)
+        self.quad_scopes.setAccessibleDescription(str(status))
+        self.quad_scopes.setToolTip(tip + '\n\n' + tr(VECTOR_EXPLANATION))
 
     def move_to_secondary_display(self):
         screens = QGuiApplication.screens()
@@ -455,21 +413,27 @@ class SecondaryMonitorWindow(QWidget):
         else:
             self.showFullScreen()
 
-    def sync_image(self, image: QImage):
+    def sync_image(self, image: QImage, *, kind='mirror', frame=None, data=None, pending=False):
+        """Present an owner-validated snapshot, never infer a colorspace from a pixmap."""
+        from .timeline_interchange import frames_to_smpte
+        project = self.owner.project
+        if image.isNull():
+            kind, data, pending = 'none', None, False
+        self.canvas.set_frame(image, (project.width, project.height))
+        self._kind = kind
+        self._pending = pending and self.quad_scopes.isVisible()
+        self.quad_scopes.set_analysis(data if self.quad_scopes.isVisible() else None)
         self._refresh_spec_badge()
-        self.canvas.set_frame(image, (self.owner.project.width, self.owner.project.height))
-        if hasattr(self.owner, 'timecode_label'):
-            self.timecode_label.setText(self.owner.timecode_label.text())
-        if hasattr(self, 'scrub') and hasattr(self.owner, 'scrub'):
-            self.scrub.blockSignals(True)
-            self.scrub.setMaximum(max(1, self.owner.scrub.maximum()))
-            self.scrub.setValue(self.owner.scrub.value())
-            self.scrub.blockSignals(False)
-        if self.quad_scopes.isVisible():
-            now = time.monotonic()
-            if self.quad_scopes._data is None or (now - self._last_scope_ts) >= 0.065:
-                self._last_scope_ts = now
-                self.quad_scopes.set_image(image)
+        # A player's positionChanged may arrive after the displayed frame.
+        at = self.owner.timeline.playhead if frame is None else frame
+        self.timecode_label.setText(f'{frames_to_smpte(at, project.fps)} / '
+                                    f'{frames_to_smpte(project.duration_frames, project.fps)}')
+        blocked = self.scrub.blockSignals(True)
+        try:
+            self.scrub.setMaximum(max(0, project.duration_frames - 1))
+            self.scrub.setValue(at)
+        finally:
+            self.scrub.blockSignals(blocked)
 
     def closeEvent(self, event):
         if (getattr(self.owner, '_layout_mode', 'standard') == 'dual_screen'
@@ -522,11 +486,6 @@ class WorkspaceLayoutsMixin:
         mode = self.layout_mode_choice.currentData()
         if mode and mode != getattr(self, '_layout_mode', 'standard'):
             self.apply_layout_mode(str(mode), persist=True, auto_canvas=(str(mode) == 'portrait'))
-
-    def _sync_secondary_monitor_frame(self, image: QImage):
-        win = getattr(self, 'secondary_monitor', None)
-        if win is not None and win.isVisible():
-            win.sync_image(image)
 
     def _restore_classic_hierarchy(self):
         """Ensure bin_card, viewer_card, side_tabs live in main_split, and main_split + timeline_card live in vertical_split."""
@@ -706,9 +665,7 @@ class WorkspaceLayoutsMixin:
                     self.secondary_monitor = SecondaryMonitorWindow(self)
                 self.secondary_monitor.move_to_secondary_display()
                 self.secondary_monitor.show()
-                cur_img = (self.video.proxy_image if (self.video.proxy_frame is not None and not self.video.proxy_image.isNull())
-                           else self.video.image)
-                self.secondary_monitor.sync_image(cur_img)
+                self.scope_feed.flush()
                 self.statusBar().showMessage(tr('Dual-Screen layout active — drag monitor to Screen 2 or press F11 for fullscreen.'), 5000)
 
         if persist and hasattr(self, 'workspace_settings'):

@@ -98,9 +98,19 @@ def test_trimmed_import_range_delivery_and_srt_keep_their_clocks(
     finally:
         dialog.reject()
     pump(app, lambda: not page.jobs, 'Range cleanup did not finish', timeout=15)
+    def choose(dialog, *, whole=False):
+        dialog.profile_choice.setCurrentIndex(dialog.profile_choice.findData('h264_8bit'))
+        assert dialog.range_only_choice.isChecked()
+        if whole:
+            dialog.range_only_choice.setChecked(False)
+
+    selected = tmp_path/'marked.mp4'
+    marked_video, marked_audio, _ = export(app, page, monkeypatch, selected, choose)
+    assert int(marked_video['nb_read_frames']) == 10
+    assert int(marked_audio['duration_ts'])*Fraction(marked_audio['time_base']) == Fraction(10, 25)
+    marked, ma = decode_video(selected), decode_audio(selected)
     target = tmp_path/'delivery.mp4'
-    video, audio, _ = export(app, page, monkeypatch, target, lambda dialog:
-                             dialog.profile_choice.setCurrentIndex(dialog.profile_choice.findData('h264_8bit')))
+    video, audio, _ = export(app, page, monkeypatch, target, lambda dialog: choose(dialog, whole=True))
     assert int(video['nb_read_frames']) == 30 and int(audio['sample_rate']) == 48000
     assert int(audio['duration_ts'])*Fraction(audio['time_base']) == Fraction(30, 25)
     full, fa = decode_video(target), decode_audio(target)
@@ -112,12 +122,17 @@ def test_trimmed_import_range_delivery_and_srt_keep_their_clocks(
     def caption_frames(stack):
         marks = (stack[:, h//2:, :] - stack[:, 15:25, 10:30].mean(axis=(1,2))[:,None,None]) > 40
         return np.flatnonzero(marks.sum(axis=(1,2)) > 50).tolist()
+    assert len(marked) == 10 and len(ma) >= 10*samples
+    assert caption_frames(marked) == list(range(5))
+    assert np.max(np.abs(marked[:, 10:25, 10:30].mean(axis=(1, 2)) - (45+4*np.arange(7, 17)))) < 3
     assert caption_frames(rv) == list(range(5))
     assert caption_frames(full) == list(range(4, 12)) + list(range(19, 25))
     assert len(ra) >= 10*samples and len(fa) >= 30*samples
     inner_start, inner_end = 480, 10*samples - 1024
     full_start = 7*samples
     assert np.corrcoef(ra[inner_start:inner_end],
+                       fa[full_start+inner_start:full_start+inner_end])[0,1] > .97
+    assert np.corrcoef(ma[inner_start:inner_end],
                        fa[full_start+inner_start:full_start+inner_end])[0,1] > .97
     assert abs(ra[480:6*samples].max()) > 6000
 

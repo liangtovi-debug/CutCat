@@ -148,7 +148,7 @@ def bake_cube(config, spec, size=33, cancel=None):
     green, red = np.meshgrid(axis, axis, indexing='ij')
     plane = np.stack((red, green, red.copy()), axis=-1)
     rows = [f'# CutCat OCIO 2.6.0 / config SHA256 {config.digest}',
-            f'# {spec.source} -> {spec.target} / {spec.view}',
+            f'# Input: {spec.source}', f'# Output: {spec.target}', f'# View: {spec.view}',
             f'LUT_3D_SIZE {size}', 'DOMAIN_MIN 0 0 0', 'DOMAIN_MAX 1 1 1']
     for blue in axis:
         if cancel is not None and cancel.is_set():

@@ -203,8 +203,10 @@ def test_audio_selection_does_not_hide_imported_video(window, app, opened, tmp_p
     set_locale('en')
     first = video(tmp_path/'picked-video-a.mp4', 'green')
     second = video(tmp_path/'picked-video-b.mp4', 'blue')
-    sound = Media('separate-audio', str(tmp_path/'music.wav'), 'Music', 2,
-                  has_video=False, has_audio=True)
+    from test_movie_music import pulse_file
+    path = tmp_path / 'calibration.wav'
+    pulse_file(path)
+    sound = probe(path)
     install_media(w, [first,second,sound])
     w.show()
     def select(media_id):
@@ -222,8 +224,13 @@ def test_audio_selection_does_not_hide_imported_video(window, app, opened, tmp_p
         launch_sentence(w, app, 'Make a 2-second video')
     else:
         QTest.mouseClick(w.quick_movie_button, Qt.MouseButton.LeftButton)
+    pump_until(app, lambda: (opened() or w.test_warnings) and not w.jobs)
     created, = opened()
-    assert [c.media_id for c in created.project.clips] == [first.id, second.id]
+    assert [c.media_id for c in created.project.clips] == [first.id, second.id, sound.id]
+    a, b, bed = created.project.clips
+    assert not a.source_audio_enabled and not b.source_audio_enabled
+    assert bed.track == created.project.audio_tracks[0] and bed.end == b.end
+    assert b.start in {m.start_frame for m in created.project.timeline_markers}
     assert not w.test_warnings
 
 

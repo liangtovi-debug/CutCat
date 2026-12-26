@@ -140,6 +140,11 @@ def _transcribe_with_local_whisper(wav_path: Path) -> str | None:
 def _transcribe_with_api(wav_path: Path, session: ApiSettingsSession) -> str | None:
     if not session.base_url:
         return None
+    from urllib.parse import urlsplit
+    from .api_settings import is_blocked_ai_host, is_blocked_ai_model, is_blocked_ai_protocol
+    if (is_blocked_ai_protocol(session.protocol) or is_blocked_ai_model(session.model)
+            or is_blocked_ai_host(urlsplit(session.base_url).hostname)):
+        raise VoiceCaptureError('Claude / Anthropic endpoints and models are blocked by CutCat Studio policy.')
     base = session.base_url.rstrip('/')
     if base.endswith('/chat/completions'):
         base = base[: -len('/chat/completions')]

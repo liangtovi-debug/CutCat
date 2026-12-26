@@ -422,6 +422,15 @@ class RangePreviewDialog(QDialog):
             self.invalidate()
             self.status.setText(tr('Wait for the current task to finish or cancel it before building this range.'))
             return
+        from .render_work import in_workspace
+        from .ui_work_cache import selected_workspace, workspace_error, WorkCacheError
+        try:
+            root = selected_workspace(self.window) if kind == 'render' else None
+        except WorkCacheError as exc:
+            self.state = 'stale'
+            self.status.setText(workspace_error(exc))
+            self._update_buttons()
+            return
         self.state = 'rendering' if kind == 'render' else 'checking'
         self.status.setText(tr('Rendering the bounded final range…') if kind == 'render'
                             else tr('Checking range dependencies in the background…'))
@@ -429,6 +438,12 @@ class RangePreviewDialog(QDialog):
         owner = self._owned
         quick = self.quick
         def operation(cancel, progress):
+            try:
+                return in_workspace(root, capture, cancel)
+            except WorkCacheError as exc:
+                return None, workspace_error(exc)
+
+        def capture(cancel):
             try:
                 detached = copy.deepcopy(project)
                 if cancel.is_set():

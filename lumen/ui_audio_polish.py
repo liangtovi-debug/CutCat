@@ -301,11 +301,13 @@ def build_audio_polish_controls(window, aform):
 
     adv_btn_row = QWidget()
     ab = QHBoxLayout(adv_btn_row); ab.setContentsMargins(0, 0, 0, 0); ab.setSpacing(4)
-    window.voice_stems_button = window._button(tr('Local voice processing…'), lambda: _voice_stems(window))
+    window.voice_stems_button = window._button(tr('Split or denoise…'), lambda: _voice_stems(window))
     window.voice_stems_button.setObjectName('soundCatChip')
     window.voice_stems_button.setMinimumWidth(0)
     window.voice_stems_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-    window.voice_stems_button.setToolTip(tr('Use the source selection before gain and effects. Add WAV files to the audio library.'))
+    window.voice_stems_button.setToolTip(tr(
+        'Split the center band or stereo channels, reduce noise or choose a local model. '
+        'Add WAVs to the library without changing the timeline.'))
     sep_chip = window._button(tr('Separate'), lambda: _trigger_audio_tool(window, 'separate'))
     sep_chip.setObjectName('soundCatChip')
     sep_chip.setMinimumWidth(0)
@@ -314,7 +316,13 @@ def build_audio_polish_controls(window, aform):
     curve_chip.setObjectName('soundCatChip')
     curve_chip.setMinimumWidth(0)
     curve_chip.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-    ab.addWidget(window.voice_stems_button, 2)
+    aform.addRow(window.voice_stems_button)
+    window.audio_fx_rack_button = window._button(tr('Pro DSP Rack (FFT EQ / Reverb)…'), window.open_audio_fx_rack_dialog)
+    window.audio_fx_rack_button.setObjectName('soundCatChip')
+    window.audio_fx_rack_button.setMinimumWidth(0)
+    window.audio_fx_rack_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    window.audio_fx_rack_button.setToolTip(tr('Open 5-band Parametric EQ with live FFT spectrum, De-Esser, Noise Gate, Reverb, Voice FX, and external VST3/CLAP/AU scanner.'))
+    aform.addRow(window.audio_fx_rack_button)
     ab.addWidget(sep_chip, 1)
     ab.addWidget(curve_chip, 1)
     aform.addRow(adv_btn_row)
@@ -479,64 +487,121 @@ def _voice_stems(window):
     from copy import deepcopy
     from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
     from .audio_media_import import AudioImportError
-    from .local_voice_stems import process_clip_audio
-    if window.jobs or window.closing:
+    from .local_voice_stems import local_stamp, process_clip_audio
+
+    if window.jobs or window.closing or window.active_selection_type != 'clip':
         return
     clip = window.selected_parameter_clip()
-    if not clip:
+    project = window.project
+    if not clip or project.is_track_edit_locked(clip.track):
         return
-    media = next((m for m in window.project.media if m.id == clip.media_id), None)
+    media = next((m for m in project.media if m.id == clip.media_id), None)
     if not media or not media.has_audio or not clip.source_audio_enabled or media.compound_id:
         return
-    editor = window.editor
-    revision = editor.revision
-    fps = window.project.fps
+    context = window._tracking_context(), window.selection_generation
+    fps = project.fps
     clip, media = deepcopy(clip), deepcopy(media)
-    title = tr('Local voice processing…')
-    choices = [
-        tr('Built-in · Vocal & Accompaniment split (no model)'),
-        tr('Built-in · Speech denoise (no model)'),
-        tr('Mid / side stereo split · no model'),
-        tr('Demucs · vocals and accompaniment'),
-        tr('RNNoise · speech denoise'),
-    ]
-    label, ok = QInputDialog.getItem(window, title,
-        tr('Process up to ten minutes of source audio into new WAV files. The timeline stays unchanged.'),
-        choices, 0, False)
-    if not ok:
+    title = tr('Split or denoise audio')
+    try:
+        source_stamp = local_stamp(media.path)
+    except AudioImportError as error:
+        QMessageBox.warning(window, title, tr(str(error)))
         return
-    mode = ('spectral_vocal', 'fft_denoise', 'mid_side', 'demucs', 'rnnoise')[choices.index(label)]
-    model = executable = None
-    if mode == 'demucs':
-        executable, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted local Demucs executable'))
-        if not executable:
-            return
-        model, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted Demucs checkpoint'), '', 'Demucs (*.th)')
-        if not model:
-            return
-        if QMessageBox.question(window, title, tr('Run the selected application with this checkpoint and the extracted audio? Use only trusted executables and weights.'),
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            return
-    elif mode == 'rnnoise':
-        model, _ = QFileDialog.getOpenFileName(window, tr('Choose a local RNNoise model'), '', 'RNNoise (*.rnnn)')
-        if not model:
-            return
-    if window.closing or window.jobs or window.editor is not editor or editor.revision != revision:
+
+    def current():
+        if (window.closing or not window._preview_tab_is_current() or window.project is not project
+                or (window._tracking_context(), window.selection_generation) != context
+                or window.active_selection_type != 'clip' or project.fps != fps
+                or project.is_track_edit_locked(clip.track) or window.selected_parameter_clip() != clip
+                or next((m for m in project.media if m.id == media.id), None) != media):
+            return False
+        try:
+            source_stamp.check()
+            return local_stamp(media.path).path == source_stamp.path
+        except AudioImportError:
+            return False
+
+    choices = {
+        tr('Center band + residual · spectral estimate, no model'): 'spectral_vocal',
+        tr('FFT noise reduction · no model'): 'fft_denoise',
+        tr('Mid / Side · stereo sum and difference, no model'): 'mid_side',
+        tr('Demucs · estimate vocals and backing with a local model'): 'demucs',
+        tr('RNNoise · reduce speech noise with a local model'): 'rnnoise',
+    }
+    label, ok = QInputDialog.getItem(window, title, tr(
+        'Use the first audio stream at clip speed, before gain and effects.\n'
+        'Up to 10 minutes. Add stereo 48 kHz WAVs to the library only.\n\n'
+        'Center band and Mid / Side do not isolate vocals.\n'
+        'They also pick up other sounds in the center.\n'
+        'Stems can exceed 0 dBFS. Check gain before mixing.\n\n'
+        'Demucs and RNNoise require trusted local files.'),
+        list(choices), 0, False)
+    if not ok or label not in choices:
+        return
+    mode = choices[label]
+    model = executable = model_stamp = executable_stamp = None
+    prompt = None
+    try:
+        if mode == 'demucs':
+            executable, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted local Demucs executable'))
+            if not executable:
+                return
+            executable_stamp = local_stamp(executable)
+            model, _ = QFileDialog.getOpenFileName(window, tr('Choose a trusted Demucs checkpoint'), '', 'Demucs (*.th)')
+            if not model:
+                return
+            model_stamp = local_stamp(model)
+            prompt = tr('Run Demucs with this model and extracted audio? Only use a trusted program and trusted '
+                        'weights. Both can run code. CutCat cannot prevent a third-party program from using the network.')
+        elif mode == 'rnnoise':
+            model, _ = QFileDialog.getOpenFileName(window, tr('Choose a local RNNoise model'), '', 'RNNoise (*.rnnn)')
+            if not model:
+                return
+            model_stamp = local_stamp(model)
+            prompt = tr('Load the selected RNNoise model in FFmpeg? Only use a trusted model. '
+                        'CutCat has not verified its origin.')
+        if prompt is not None:
+            if QMessageBox.question(window, title, prompt, QMessageBox.Yes | QMessageBox.No,
+                                    QMessageBox.No) != QMessageBox.Yes:
+                return
+            model_stamp.check()
+            if executable_stamp is not None:
+                executable_stamp.check()
+    except AudioImportError as error:
+        QMessageBox.warning(window, title, tr(str(error)))
+        return
+    if window.closing or window.jobs:
+        return
+    if not current():
+        QMessageBox.warning(window, title, tr('Audio import discarded because the selection or project changed.'))
         return
     cache = window._audio_import_cache_dir()
-    labels = {'mid':tr('Mid channel'), 'side':tr('Side channel'), 'vocals':tr('Vocals'),
-              'instrumental':tr('Accompaniment'), 'denoised':tr('Denoised speech')}
+    # Match the complete, ordered backend contract before adding any files.
+    # Media names may themselves contain the separator.
+    outputs = {
+        'mid_side': (('mid', tr('Mid channel')), ('side', tr('Side channel'))),
+        'spectral_vocal': (('center_band', tr('Center band (estimate)')), ('residual', tr('Residual'))),
+        'demucs': (('vocals', tr('Demucs vocal estimate')), ('instrumental', tr('Demucs backing estimate'))),
+        'rnnoise': (('denoised', tr('RNNoise denoised audio')),),
+        'fft_denoise': (('denoised', tr('FFT denoised audio')),),
+    }[mode]
+
     def operation(cancel, progress):
         try:
-            results = process_clip_audio(media, clip, fps, cache, mode, model=model,
-                                         executable=executable, cancel=cancel, progress=progress)
+            results = process_clip_audio(
+                media, clip, fps, cache, mode, model=model, executable=executable, cancel=cancel,
+                progress=progress, source_stamp=source_stamp, model_stamp=model_stamp,
+                executable_stamp=executable_stamp)
         except AudioImportError as error:
             return [], [tr(str(error))]
-        for item in results:
-            base, _, key = item.name.rpartition(' · ')
-            item.name = f'{base} · {labels[key]}'
+        if (len(results) != len(outputs) or
+                any(not item.name.endswith(f' · {role}') for item, (role, _) in zip(results, outputs))):
+            return [], [tr('Local audio processing returned incomplete stems.')]
+        for item, (_, name) in zip(results, outputs, strict=True):
+            item.name = f"{item.name.rpartition(' · ')[0]} · {name}"
         return results, []
-    window._start_media_import(operation, audio=True)
+
+    window._start_media_import(operation, audio=True, accept_if=current, require_all=True)
 
 
 def apply_audio_preset(window):
@@ -568,7 +633,9 @@ def refresh_audio_polish_controls(window, clip, media):
         with QSignalBlocker(choice):
             choice.setCurrentIndex(max(0, choice.findData(clip.audio_preset if has_audio else '')))
         choice.setEnabled(has_audio and not window.project.is_track_edit_locked(clip.track))
-        window.voice_stems_button.setEnabled(has_audio and not media.compound_id and not window.jobs)
+        window.voice_stems_button.setEnabled(
+            has_audio and not media.compound_id and not window.jobs and window.active_selection_type == 'clip'
+            and not window.project.is_track_edit_locked(clip.track))
     window.audio_gain_meter.set_level(gain_db, muted=muted, has_audio=has_audio)
     if hasattr(window, 'audio_mute_pill'):
         window.audio_mute_pill.setEnabled(has_audio)

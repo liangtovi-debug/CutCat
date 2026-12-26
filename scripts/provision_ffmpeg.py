@@ -36,13 +36,13 @@ WINDOWS_SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047
 # ffmpeg-9.0.2-essentials_build.zip.sha256; checked 2026-10-15.
 BREW_FORMULA = "ffmpeg@7"
 BREW_VERSION = "7.1.6"
-BREW_REVISION = 0
+BREW_REVISION = 1
 BREW_BOTTLES = {
-    "arm64_golden_gate": "0a265ad5f7b5401437e2b815a5b8e9a67c6d0d4b123b15bb39d71256671ea378",
-    "arm64_tahoe": "88ff4773065b2cd48429b8eb3cb3b1fd53a45b7e493fd60345c0d223e8466874",
-    "arm64_sequoia": "07e55eca027ca0d945c421c441b9416b2458328ae5fffc09200a849c6a77010d"
+    "arm64_golden_gate": "e18e8b74ded1da78b9e49788961f4e0b0ab7904cf226d5729d9c314b820344f2",
+    "arm64_tahoe": "caa3b548cad1436c69938f2af810863c1f6c6685dbc6b0b803588fed75b060e8",
+    "arm64_sequoia": "cf57f1b1536cfad3caeb2d8eb55c9385083c328a76572d905dfab670605ec909",
 }
-# https://formulae.brew.sh/api/formula/ffmpeg@7.json, checked 2026-12-02.
+# https://formulae.brew.sh/api/formula/ffmpeg@7.json, generated 2026-12-24.
 MACOS_RELEASES = {11: "big_sur", 12: "monterey", 13: "ventura", 14: "sonoma",
                   15: "sequoia", 26: "tahoe", 27: "golden_gate"}
 REQUIRED_FILTERS = frozenset({"drawtext", "zscale", "gblur", "vignette", "rubberband", "vidstabdetect", "vidstabtransform"})
@@ -188,17 +188,27 @@ def install_macos():
     cached = Path(brew_run("--cache", "--force-bottle", BREW_FORMULA).strip())
     if sha256(cached) != BREW_BOTTLES[tag]:
         raise ProvisionError("Downloaded Homebrew FFmpeg bottle does not match the pinned SHA256.")
-    print(f"Installing verified {BREW_FORMULA} {BREW_VERSION}_{BREW_REVISION} ({tag}).", flush=True)
+    # A revision-zero keg has no suffix. ffmpeg -version always reports the
+    # upstream version, while brew info and the Cellar use the package version.
+    expected = f"{BREW_VERSION}_{BREW_REVISION}" if BREW_REVISION else BREW_VERSION
+    print(f"Installing verified {BREW_FORMULA} {expected} ({tag}).", flush=True)
     brew_run("install", "--formula", "--force-bottle", BREW_FORMULA, timeout=900)
     installed = json.loads(brew_run("info", "--json=v2", "--formula", *names))["formulae"]
-    root_installed = next(item for item in installed if item["name"] == BREW_FORMULA)
-    expected = f"{BREW_VERSION}_{BREW_REVISION}"
-    if not any(item.get("version") == expected and item.get("poured_from_bottle")
+    root_installed = {item["name"]: item for item in installed}[BREW_FORMULA]
+    check_brew_pin(root_installed, tag, root_installed["bottle"]["stable"]["files"][tag])
+    if not any(item.get("version") == expected and item.get("poured_from_bottle") is True
                for item in root_installed.get("installed", [])):
         raise ProvisionError(f"Expected the installed {expected} FFmpeg bottle; refusing a source build.")
-    prefix = Path(brew_run("--prefix", BREW_FORMULA).strip())
+    # Several kegs can coexist. Resolve the active prefix and both tools so an
+    # inactive matching bottle cannot authorize a different installation.
+    rack = Path(brew_run("--cellar", BREW_FORMULA).strip()).resolve(strict=True)
+    prefix = Path(brew_run("--prefix", BREW_FORMULA).strip()).resolve(strict=True)
+    if prefix != rack / expected or any((prefix / "bin" / name).resolve(strict=True) != prefix / "bin" / name
+                                        for name in ("ffmpeg", "ffprobe")):
+        raise ProvisionError(f"Active FFmpeg tools do not belong to the verified {expected} keg.")
     provenance = {"provider": "Homebrew/core", "formula": BREW_FORMULA,
                   "version": BREW_VERSION, "revision": BREW_REVISION,
+                  "package_version": expected,
                   "bottle_tag": tag, "bottle_sha256": BREW_BOTTLES[tag],
                   "formula_source_checksum": root.get("ruby_source_checksum"),
                   "metadata_url": "https://formulae.brew.sh/api/formula/ffmpeg@7.json",
@@ -343,13 +353,20 @@ def verify_tools(ffmpeg, ffprobe, expected_version=None):
             "smoke": smoke}
 
 
-def export_github_paths(ffmpeg, ffprobe):
+def export_github_paths(ffmpeg, ffprobe, *, verification=None):
     paths = {"LUMEN_FFMPEG": str(ffmpeg), "LUMEN_FFPROBE": str(ffprobe)}
     if any("\n" in value or "\r" in value for value in paths.values()):
         raise ProvisionError("Executable paths must not contain newlines.")
+    variables = paths.copy()
+    if verification is not None:
+        for name in ("ffmpeg", "ffprobe"):
+            digest = verification[name + "_sha256"]
+            if not re.fullmatch(r"[0-9a-f]{64}", digest) or verification[name] != paths["LUMEN_" + name.upper()]:
+                raise ProvisionError("Invalid media tool verification.")
+            variables["LUMEN_" + name.upper() + "_SHA256"] = digest
     if os.environ.get("GITHUB_ENV"):
         with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as out:
-            out.writelines(f"{key}={value}\n" for key, value in paths.items())
+            out.writelines(f"{key}={value}\n" for key, value in variables.items())
     if os.environ.get("GITHUB_PATH"):
         with Path(os.environ["GITHUB_PATH"]).open("a", encoding="utf-8") as out:
             for directory in dict.fromkeys(str(Path(value).parent) for value in paths.values()):
@@ -380,7 +397,8 @@ def main(argv=None):
         if not ffmpeg or not ffprobe:
             raise ProvisionError("Both external ffmpeg and ffprobe are required.")
         report["verification"] = verify_tools(ffmpeg, ffprobe, provider.get("version"))
-        export_github_paths(report["verification"]["ffmpeg"], report["verification"]["ffprobe"])
+        export_github_paths(report["verification"]["ffmpeg"], report["verification"]["ffprobe"],
+                            verification=report["verification"])
         report["status"] = "passed"
         print("FFmpeg capability and real H.264/AAC/FFV1/ProRes HQ encode/decode checks passed.")
     except (ProvisionError, OSError, ValueError, KeyError, subprocess.TimeoutExpired,

@@ -50,7 +50,7 @@ def test_builtin_spectral_vocal_split_and_fft_denoise(tmp_path):
     stems = process_clip_audio(media, clip, Fraction(30, 1), tmp_path / 'cache', 'spectral_vocal')
     assert len(stems) == 2
     names = [s.name for s in stems]
-    assert any('vocals' in n for n in names) and any('instrumental' in n for n in names)
+    assert names == ['mix · center_band', 'mix · residual']
     denoised = process_clip_audio(media, clip, Fraction(30, 1), tmp_path / 'cache', 'fft_denoise')
     assert len(denoised) == 1 and 'denoised' in denoised[0].name
 

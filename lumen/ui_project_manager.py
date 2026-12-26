@@ -1368,10 +1368,11 @@ class ProjectManagerMixin:
         if self.jobs:
             QMessageBox.information(self, tr('Work in progress'), tr('Cancel or finish the current job before changing projects.'))
             return False
-        if not self.confirm_discard():
+        if not self._can_review_project() or not self.confirm_discard():
             return False
+        state = self._dialog_state()
         path, _ = QFileDialog.getOpenFileName(self, tr('Open project'), '', tr('Lumen project (*.lumen);;JSON (*.json)'))
-        if not path:
+        if not path or not self._still_reviewing(state):
             return False
         return self.open_project_path(path, confirm_discard=False)
 

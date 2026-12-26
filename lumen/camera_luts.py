@@ -6,7 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
-from .color import _load_cube
 
 
 @dataclass(frozen=True)
@@ -91,6 +90,7 @@ def install(item, root, cancel, progress):
                 if z.getinfo(item.member).file_size > 16*1024**2:
                     raise ValueError('Camera LUT download exceeds the size limit.')
                 data = z.read(item.member)
+        from .color import _load_cube
         _load_cube(data)
         if cancel.is_set():
             return None

@@ -311,7 +311,9 @@ class CanvasItemsController:
                 'ah': int(ah),
             }
             self._drag_live_state = dict(self._drag_start_state)
-            if getattr(self.window, 'overlay_selection', '') != item_id and hasattr(self.window, 'select_overlay'):
+            if (hasattr(self.window, 'select_overlay') and
+                    (getattr(self.window, 'overlay_selection', '') != item_id
+                     or getattr(self.window, 'active_selection_type', None) != 'overlay')):
                 self.window.select_overlay(item_id)
         else:
             cap = extra
@@ -327,7 +329,7 @@ class CanvasItemsController:
             self._drag_live_state = dict(self._drag_start_state)
             if hasattr(self.window, 'select_caption'):
                 sel = self.window.selected_caption()
-                if sel is None or sel.id != item_id:
+                if sel is None or sel.id != item_id or getattr(self.window, 'active_selection_type', None) != 'caption':
                     self.window.select_caption(item_id)
         self._apply_cursor(handle, dragging=True)
         return True

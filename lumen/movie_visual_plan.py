@@ -14,6 +14,16 @@ from .movie_model_plan import (MAX_VISUAL_SAMPLES, Candidate, PlanInput, _finger
 from .quick_movie import _allocation, _ordered_video
 from .source_overwrite import complete_source_frames
 
+VISUAL_PACING = (
+    'Select distinct shots in emotional story order. Use create_paced_edit_draft to choose a cadence: '
+    'build makes shots progressively shorter, relaxed lengthens them and steady keeps an even rhythm. '
+    'Select enough distinct shots for the short climax; do not substitute spoken highlights.')
+MUSIC_SYNC = (
+    'Choose at least two shots in story order. Use the last row of music_shot_limits '
+    'whose first value is at most your seconds. Its second value is the maximum number '
+    'of shots one soundtrack could fit; choose fewer when ranges are short. '
+    'CutCat validates spacing and syncs cuts to detected beats locally.')
+
 VISUAL_INTENT = re.compile(
     r'情绪漫剪|情緒漫剪|漫剪|动漫混剪|動漫混剪|按(?:画面|畫面|镜头|鏡頭)|挑(?:表情|眼神|动作|動作)|'
     r'(?:anime|visual|cinematic|emotional)\s+montage|visual highlights',re.I)
@@ -29,6 +39,7 @@ class VisualMovie:
     music: tuple = field(default=(), repr=False)
     images_per_candidate: int = 2
     sample_frames: tuple[int, ...] = ()
+    measured_sources: tuple = field(default=(), repr=False)
 
 
 def _capture(item, at, cancel):
@@ -94,7 +105,7 @@ def _even_subset(items, count):
     return [items[i*(len(items)-1)//(count-1)] for i in range(count)] if count>1 else items[:1]
 
 
-def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_ids=None):
+def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_ids=None, rhythm=None):
     if not isinstance(request,str) or not 1 <= len(request.strip()) <= 420:
         raise ValueError('Enter a short editing request (1–420 characters).')
     if not 1 <= len(media_ids) <= 8:
@@ -104,15 +115,29 @@ def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_
                       fps_den=source.fps_den,media=media)
     project.validate()
     music = ()
+    sources = ()
+    if rhythm is not None:
+        from .movie_rhythm import snapshot, check_sources, PICK
+        if not music_ids or len(music_ids) != 1:
+            raise ValueError(PICK)
     if music_ids is not None:
         from .movie_music import NoReliableBeatError, prepare_music
         standalone = tuple(m for m in source.media if m.has_audio and not m.has_video)
         explicit = tuple(m for m in standalone if m.id in music_ids)
+        if len(explicit) > 1:
+            raise ValueError('Several audio files are imported. Select one imported audio file as the soundtrack and try again.')
+        if not set(music_ids) <= set(media_ids) | {m.id for m in explicit}:
+            raise ValueError('The source project changed. Generate the draft again from the current project.')
+        if rhythm is not None:
+            if len(explicit) != 1:
+                raise ValueError(PICK)
+            sources = snapshot([*media, *explicit])
         fallback = () if explicit else standalone
         first_budget = .15 if len(fallback) == 1 else .30
         try:
             music = prepare_music(project,media_ids,explicit,cancel=cancel,
-                                  progress=lambda val:progress(first_budget*val))
+                                  progress=lambda val:progress(first_budget*val),
+                                  **({'rhythm': rhythm} if rhythm is not None else {}))
         except NoReliableBeatError:
             # Keep the explicit choice (even if it has no clear beat), and
             # prefer usable embedded music before inferring a soundtrack.
@@ -191,15 +216,15 @@ def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_
                'images_per_candidate': per,
                'sample_frames': list(sample_frames)}
     if len(rows)>=3:
-        details['pacing'] = 'Select distinct shots in emotional story order. Use create_paced_edit_draft to choose a cadence: build makes shots progressively shorter, relaxed lengthens them and steady keeps an even rhythm. Select enough distinct shots for the short climax; do not substitute spoken highlights.'
+        details['pacing'] = VISUAL_PACING
     if music:
         from .movie_music import music_shot_limits
         details['music_shot_limits'] = music_shot_limits(music, fps, len(rows))
-        details['music_sync'] = (
-            'Choose at least two shots in story order. Use the last row of music_shot_limits '
-            'whose first value is at most your seconds. Its second value is the maximum number '
-            'of shots one soundtrack could fit; choose fewer when ranges are short. '
-            'CutCat validates spacing and syncs cuts to detected beats locally.')
+        details['music_sync'] = MUSIC_SYNC
+        if rhythm is not None:
+            from .movie_rhythm_evidence import evidence
+            check_sources(sources)
+            details['rhythm_evidence'] = evidence(music[0], fps, images, sample_frames, tuple(rows), per)
     prompt = (
         'Design an emotional montage based only on the sampled images. No whole video or audio is available. '
         'Candidate rows are [id, anonymous source number, start frame, exclusive end frame]. '
@@ -215,7 +240,7 @@ def prepare_visual_movie(source, media_ids, request, *, cancel, progress, music_
     plan = PlanInput(project,tuple(rows),fingerprints,prompt)
     check_movie_inputs(plan)
     progress(1.0)
-    return VisualMovie(plan,images,music,per,sample_frames)
+    return VisualMovie(plan,images,music,per,sample_frames,sources)
 
 
 def build_visual_movie(prepared, reply, *, allow_short_soundtrack=False):
@@ -224,7 +249,7 @@ def build_visual_movie(prepared, reply, *, allow_short_soundtrack=False):
     return draft
 
 
-def build_visual_movie_with_timing(prepared, reply, *, allow_short_soundtrack=False):
+def build_visual_movie_with_timing(prepared, reply, *, allow_short_soundtrack=False, cancel=None):
     """Return the editable draft and the validated timing budget, when used."""
     pulse = None
     planned_frames = None
@@ -235,7 +260,10 @@ def build_visual_movie_with_timing(prepared, reply, *, allow_short_soundtrack=Fa
         if not prepared.music:
             return paced_lengths(lengths,min(sum(lengths),budget),pace)
         pulse, frames = fit_music(prepared.music,lengths,budget,fps,pace=pace,
-                                  allow_short_soundtrack=allow_short_soundtrack)
+                                  allow_short_soundtrack=allow_short_soundtrack, cancel=cancel)
+        if prepared.measured_sources and sum(frames) != budget:
+            from .movie_rhythm import LENGTH
+            raise ValueError(LENGTH)
         return frames
     reviewed = {}
     if prepared.sample_frames and len(prepared.sample_frames) == len(prepared.images):
@@ -244,24 +272,41 @@ def build_visual_movie_with_timing(prepared, reply, *, allow_short_soundtrack=Fa
     draft = build_model_movie(prepared.plan, reply, trim_visual=True, visual_sample_frames=reviewed,
                               visual_timing=timing if prepared.music or len(prepared.plan.candidates)>=3 else None)
     if pulse is not None:
-        from copy import deepcopy
-        from uuid import uuid4
-        from .model import Clip
-        if _fingerprint([pulse.media])[0] != pulse.fingerprint:
-            raise ValueError('A video changed or is unavailable. Import it again.')
-        if all(m.id != pulse.media.id for m in draft.media):
-            draft.media.append(deepcopy(pulse.media))
-        end = draft.duration_frames
-        for clip in draft.clips:
-            clip.source_audio_enabled = False
-        soundtrack = Clip('model-movie-music',pulse.media.id,draft.audio_tracks[0],0,0,end)
-        draft.clips.append(soundtrack)
-        from .timeline_markers import TimelineMarker
-        draft.timeline_markers = [
-            TimelineMarker(uuid4().hex,f'Beat {i}',f'auto-beat · {pulse.bpm:.0f} BPM','cyan',pos,None,soundtrack_clip_id=soundtrack.id)
-            for i,(pos,_) in enumerate(((f,s) for f,s in pulse.beats if 0<=f<end),1)
-        ]
-        draft.validate()
+        attach_soundtrack(draft, pulse)
+    if prepared.measured_sources:
+        from .movie_rhythm import check_sources, FAILED
+        if pulse is None or pulse.evidence is None:
+            raise ValueError(FAILED)
+        check_sources(prepared.measured_sources)
+        draft._measured_sources = prepared.measured_sources
     if draft.captions:
         raise ValueError('The model returned an invalid edit plan.')
     return draft, planned_frames
+
+
+def attach_soundtrack(draft, pulse):
+    """Install the verified soundtrack and its beats on a detached picture edit."""
+    from copy import deepcopy
+    from uuid import uuid4
+    from .model import Clip
+    if _fingerprint([pulse.media])[0] != pulse.fingerprint:
+        raise ValueError('A video changed or is unavailable. Import it again.')
+    if all(m.id != pulse.media.id for m in draft.media):
+        draft.media.append(deepcopy(pulse.media))
+    end = draft.duration_frames
+    for clip in draft.clips:
+        clip.source_audio_enabled = False
+    soundtrack = Clip('model-movie-music',pulse.media.id,draft.audio_tracks[0],0,0,end)
+    draft.clips.append(soundtrack)
+    from .timeline_markers import TimelineMarker
+    local_bpm = {p: bpm for p, _, bpm in pulse.evidence['events']} if pulse.evidence else {}
+    def label(pos):
+        if pulse.evidence:
+            bpm = local_bpm[pos]
+            return 'auto-beat · impact' + (f' · ~{bpm:.1f} BPM' if bpm is not None else '')
+        return f'auto-beat · {pulse.bpm:.0f} BPM'
+    draft.timeline_markers = [
+        TimelineMarker(uuid4().hex,f'Beat {i}',label(pos),'cyan',pos,None,soundtrack_clip_id=soundtrack.id)
+        for i,(pos,_) in enumerate(((f,s) for f,s in pulse.beats if 0<=f<end),1)
+    ]
+    draft.validate()

@@ -8,9 +8,10 @@ Unresolved sessions are never silently evicted to make room for another one.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -20,12 +21,18 @@ import threading
 from typing import Iterator
 from uuid import UUID, uuid4
 
-from .model import MAX_PROJECT_BYTES, Project
+from .model import MAX_PROJECT_BYTES, Project, _project_trees, _serialized_paths
 from .derived_media import archive_generated, generated_directory, managed_source
 
 FORMAT = "cutcat-project-recovery"
 VERSION = 1
 MAX_SNAPSHOT_BYTES = MAX_PROJECT_BYTES
+# Three retained generations, one interrupted prune, up to three temporary
+# writes. Never hash arbitrary extra directory contents to populate a dialog.
+_MAX_GENERATIONS_ON_DISK = 4
+_MAX_SESSION_FILES = _MAX_GENERATIONS_ON_DISK + 3
+_UNCONDITIONAL = object()
+_CHANGED = "Recovery entry changed; refresh the recovery list"
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _SNAPSHOT = re.compile(rf"cutcat-({_UUID})\.([0-9]{{20}})\.json\Z")
 _TEMP = re.compile(rf"\.cutcat-({_UUID})\.[0-9a-f]{{32}}\.tmp\Z")
@@ -52,6 +59,10 @@ class RecoveryEntry:
     project_name: str
     original_path: str | None
     path: Path
+    sha256: str
+    # Not part of the valid entry's identity. A fallback offered by the list
+    # also records which unusable newer snapshots were actually reviewed.
+    skipped: tuple[tuple[str, str], ...] = field(default=(), compare=False, repr=False)
 
 
 def _identity(value: str | UUID) -> str:
@@ -96,16 +107,8 @@ def _absolute_reference(value: str, base: Path) -> str:
 def _project_data(project: Project, original_path: str | None) -> dict:
     data = project.to_dict()
     base = Path(original_path).parent if original_path else Path.cwd()
-    for media in data["media"]:
-        media["path"] = _absolute_reference(media["path"], base)
-    for clip in data["clips"]:
-        if clip["grade"]["lut_path"]:
-            clip["grade"]["lut_path"] = _absolute_reference(clip["grade"]["lut_path"], base)
-    for overlay in data["overlays"]:
-        overlay["asset_path"] = _absolute_reference(overlay["asset_path"], base)
-    if data["caption_style"]["font_directory"]:
-        data["caption_style"]["font_directory"] = _absolute_reference(
-            data["caption_style"]["font_directory"], base)
+    for owner, key in _serialized_paths(data):
+        owner[key] = _absolute_reference(owner[key], base)
     # Re-validate normalized paths using the project's own schema.
     Project.from_dict(data)
     return data
@@ -133,6 +136,8 @@ class RecoveryStore:
         self.generations = generations
         self.max_sessions = max_sessions
         self.unrecoverable_identities: tuple[str, ...] = ()
+        self.listed_tokens: dict[str, str] = {}
+        self._next_page = 0
         self._locks: dict[str, int] = {}
         self._mutex = threading.RLock()
         self._directory_fd: int | None = None
@@ -228,7 +233,18 @@ class RecoveryStore:
             os.close(fd)
 
     def _lock(self, name: str) -> int | None:
-        fd = self._open(name, os.O_RDWR | os.O_CREAT)
+        try:
+            fd = self._open(name, os.O_RDWR | os.O_CREAT)
+        except FileNotFoundError:
+            # On macOS concurrent first openat(O_CREAT | O_NOFOLLOW) of the
+            # permanent lock can report ENOENT. Treat a now-present safe lock
+            # as busy, never as permission to operate without a lease.
+            if name != ".cutcat-recovery.lock":
+                raise
+            info = self._stat(name)
+            if _unsafe(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RecoveryError("Recovery file is not a private regular file")
+            return None
         try:
             if os.name == "nt":
                 import msvcrt
@@ -330,17 +346,32 @@ class RecoveryStore:
     def __exit__(self, *_):
         self.close()
 
-    def _read(self, name: str) -> tuple[RecoveryEntry, Project]:
+    def _payload(self, name: str) -> tuple[bytes, str]:
+        fd = self._open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(fd)
+            if before.st_size > MAX_SNAPSHOT_BYTES:
+                raise RecoveryError("Recovery snapshot exceeds 32 MiB")
+            payload = stream.read(MAX_SNAPSHOT_BYTES + 1)
+            after = os.fstat(fd)
+            current = self._stat(name)
+            if (len(payload) != before.st_size or after.st_size != before.st_size
+                    or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)
+                    or _unsafe(current) or current.st_nlink != 1
+                    or (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino)):
+                raise RecoveryError(_CHANGED)
+        if len(payload) > MAX_SNAPSHOT_BYTES:
+            raise RecoveryError("Recovery snapshot exceeds 32 MiB")
+        return payload, hashlib.sha256(payload).hexdigest()
+
+    def _read(self, name: str, digests: dict[str, str] | None = None) -> tuple[RecoveryEntry, Project]:
         match = _SNAPSHOT.fullmatch(name)
         if not match:
             raise RecoveryError("Invalid recovery snapshot filename")
-        fd = self._open(name, os.O_RDONLY)
-        with os.fdopen(fd, "rb") as stream:
-            if os.fstat(stream.fileno()).st_size > MAX_SNAPSHOT_BYTES:
-                raise RecoveryError("Recovery snapshot exceeds 32 MiB")
-            payload = stream.read(MAX_SNAPSHOT_BYTES + 1)
-        if len(payload) > MAX_SNAPSHOT_BYTES:
-            raise RecoveryError("Recovery snapshot exceeds 32 MiB")
+        payload, digest = self._payload(name)
+        if digests is not None:
+            # Include malformed JSON in the discard confirmation as well.
+            digests[name] = digest
         try:
             data = json.loads(payload, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
             if not isinstance(data, dict) or set(data) != {
@@ -362,24 +393,46 @@ class RecoveryStore:
                     or not (Path(original).is_absolute() or PureWindowsPath(original).is_absolute())):
                 raise RecoveryError("Invalid original project path")
             project = Project.from_dict(data["project"])
-            self._protect_inputs(project.to_dict(), original)
-            references = [item.path for item in project.media]
-            references += [item.grade.lut_path for item in project.clips if item.grade.lut_path]
-            references += [item.asset_path for item in project.overlays]
-            if project.caption_style.font_directory:
-                references.append(project.caption_style.font_directory)
+            normalized = project.to_dict()
+            self._protect_inputs(normalized, original)
+            references = [owner[key] for owner, key in _serialized_paths(normalized)]
+            for tree in _project_trees(normalized):
+                for media in tree.get("media", ()):
+                    if not media.get("compound_id") and media["path"].startswith("compound://"):
+                        raise RecoveryError("Invalid compound media reference.")
             if any(not (Path(value).is_absolute() or PureWindowsPath(value).is_absolute()) for value in references):
                 raise RecoveryError("Recovery contains a relative input reference")
             return RecoveryEntry(match[1], data["generation"], created, project.name, original,
-                                 self.root / name), project
+                                 self.root / name, digest), project
         except (UnicodeError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
             raise RecoveryError(f"Invalid recovery snapshot: {exc}") from exc
 
-    def list_entries(self, *, include_active: bool = False) -> tuple[list[RecoveryEntry], list[str]]:
+    def _session_names(self, identity: str) -> list[str]:
+        return [name for name in self._names()
+                if (match := (_SNAPSHOT.fullmatch(name) or _TEMP.fullmatch(name))) and match[1] == identity]
+
+    def _session_token(self, names: list[str], digests: dict[str, str]) -> str:
+        """Hash the complete group under its lease, reusing any validated reads."""
+        if len(names) > _MAX_SESSION_FILES:
+            raise RecoveryCapacityError("Too many recovery files to confirm discard")
+        token = hashlib.sha256()
+        for name in sorted(names):
+            digest = digests.get(name) or self._payload(name)[1]
+            token.update(name.encode("ascii") + b"\0" + bytes.fromhex(digest))
+        return token.hexdigest()
+
+    def list_entries(self, *, include_active: bool = False,
+                     capture_tokens: bool = True) -> tuple[list[RecoveryEntry], list[str]]:
+        """Copy listed_tokens with the displayed rows before any subsequent scan.
+
+        Status-only callers may omit the history and temporary-file hashing.
+        A row without a token must never authorize a destructive UI action.
+        """
         entries, warnings = [], []
         with self._mutex:
             unrecoverable = []
             self.unrecoverable_identities = ()
+            self.listed_tokens = {}
             if not self._directory(create=False):
                 return entries, warnings
             with self._transaction():
@@ -388,10 +441,21 @@ class RecoveryStore:
                 for name in self._names():
                     match = _SNAPSHOT.fullmatch(name) or _TEMP.fullmatch(name)
                     if match:
-                        grouped.setdefault(match[1], [])
-                        if _SNAPSHOT.fullmatch(name):
-                            grouped[match[1]].append(name)
-                for identity, names in grouped.items():
+                        grouped.setdefault(match[1], []).append(name)
+                # A migrated or externally modified directory may exceed the
+                # writer's limit. Bound each scan and rotate the visible page
+                # on dialog refresh, so no overflow session stays hidden.
+                identities = sorted(grouped)
+                if len(identities) > self.max_sessions:
+                    warnings.append("Recovery storage is full; review existing recovery sessions first")
+                    start = self._next_page % len(identities)
+                    if capture_tokens:
+                        self._next_page = start + self.max_sessions
+                    identities = (identities[start:] + identities[:start])[:self.max_sessions]
+                else:
+                    self._next_page = 0
+                for identity in identities:
+                    names = grouped[identity]
                     lease = None
                     try:
                         if not include_active:
@@ -400,18 +464,23 @@ class RecoveryStore:
                             lease = self._lock(f".cutcat-{identity}.lock")
                             if lease is None:
                                 continue
-                        for name in sorted(names, reverse=True):
+                        digests = {}
+                        snapshots = sorted((n for n in names if _SNAPSHOT.fullmatch(n)), reverse=True)
+                        for name in snapshots[:_MAX_GENERATIONS_ON_DISK]:
                             try:
-                                entry, _ = self._read(name)
+                                entry, _ = self._read(name, digests)
                             except (OSError, RecoveryError) as exc:
                                 warnings.append(f"Skipped recovery {name}: {exc}")
                                 continue
-                            entries.append(entry)
+                            skipped = tuple((n, digests[n]) for n in snapshots if n > name and n in digests)
+                            entries.append(replace(entry, skipped=skipped))
                             break
                         else:
                             unrecoverable.append(identity)
-                            if not names:
+                            if not snapshots:
                                 warnings.append(f"Unfinished recovery session {identity} has no complete snapshot")
+                        if capture_tokens:
+                            self.listed_tokens[identity] = self._session_token(names, digests)
                     except (OSError, RecoveryError) as exc:
                         warnings.append(f"Skipped recovery session {identity}: {exc}")
                     finally:
@@ -433,9 +502,25 @@ class RecoveryStore:
             if not self.acquire(identity):
                 raise RecoveryBusyError("Recovery is open in another editor")
             try:
+                # A different editor may have written another generation and
+                # crashed while the nonmodal recovery list was still open.
+                # Check only after acquiring its lease. Corrupt newer snapshots
+                # still permit the same validated fallback offered by listing.
+                newer = sorted((name for name in self._session_names(identity)
+                                if _SNAPSHOT.fullmatch(name) and name > expected.name), reverse=True)
+                if len(newer) >= _MAX_GENERATIONS_ON_DISK or newer != [n for n, _ in entry.skipped]:
+                    raise RecoveryError(_CHANGED)
+                for name, digest in entry.skipped:
+                    seen = {}
+                    try:
+                        self._read(name, seen)
+                    except RecoveryError:
+                        if seen.get(name) == digest:
+                            continue
+                    raise RecoveryError(_CHANGED)
                 actual, project = self._read(expected.name)
                 if actual != entry:
-                    raise RecoveryError("Recovery entry changed; refresh the recovery list")
+                    raise RecoveryError(_CHANGED)
                 return project
             except BaseException:
                 if not already_owned:
@@ -474,22 +559,19 @@ class RecoveryStore:
                 self._unlink(name)
 
     def _protect_inputs(self, data: dict, original: str | None) -> None:
-        references = [item["path"] for item in data["media"]]
-        references += [item["grade"]["lut_path"] for item in data["clips"] if item["grade"]["lut_path"]]
-        references += [item["asset_path"] for item in data["overlays"]]
+        references = [owner[key] for owner, key in _serialized_paths(data)]
         if original:
             references.append(original)
-        font = data["caption_style"]["font_directory"]
-        if font:
-            references.append(font)
         for value in references:
             if os.name != "nt" and PureWindowsPath(value).is_absolute():
                 continue
             path = Path(value).resolve()
             if path == self.root or self.root in path.parents:
                 raise RecoveryError("Project inputs and original files must be outside the recovery directory")
-        if font:
-            font_path = Path(font).resolve()
+        for owner, key in _serialized_paths(data):
+            if key != "font_directory":
+                continue
+            font_path = Path(owner[key]).resolve()
             if font_path == self.root or font_path in self.root.parents:
                 raise RecoveryError("Recovery directory must not be inside the caption font directory")
 
@@ -503,7 +585,9 @@ class RecoveryStore:
             self._protect_inputs(data, original)
             previous = original or getattr(project, "_last_saved_path", None)
             moves = []
-            for item in data["media"]:
+            for item, key in _serialized_paths(data):
+                if key != "path":
+                    continue
                 path = Path(item["path"])
                 if item.get("sound_provenance") and not path.is_file():
                     filename = item["sound_provenance"]["output_sha256"] + ".wav"
@@ -589,26 +673,32 @@ class RecoveryStore:
                     if match[1] == identity:
                         self._unlink(old)
                 self._sync_directory()
-                return RecoveryEntry(identity, generation, created, project.name, original, self.root / name)
+                return RecoveryEntry(identity, generation, created, project.name, original,
+                                     self.root / name, hashlib.sha256(payload).hexdigest())
 
-    def discard(self, identity: str | UUID) -> None:
+    def discard(self, identity: str | UUID, *, expected=_UNCONDITIONAL) -> None:
+        """UI callers pass a token. Only internal cleanup may discard a live lease."""
         identity = _identity(identity)
         with self._mutex:
-            if not self._directory(create=False):
-                return
-            names = [name for name in self._names()
-                     if (match := (_SNAPSHOT.fullmatch(name) or _TEMP.fullmatch(name))) and match[1] == identity]
-            if not names:
-                return
             already_owned = identity in self._locks
+            checked = expected is not _UNCONDITIONAL
+            if checked and already_owned:
+                raise RecoveryBusyError("Recovery is open in another editor")
+            if checked and not isinstance(expected, str):
+                raise RecoveryError(_CHANGED)
+            if not self._directory(create=False) or not self._session_names(identity):
+                if checked:
+                    raise RecoveryError(_CHANGED)
+                return
             if not self.acquire(identity):
                 raise RecoveryBusyError("Recovery is open in another editor")
             try:
                 with self._transaction():
                     # Validate the full set first, so an unsafe file does not
                     # cause a partially completed discard.
-                    names = [name for name in self._names()
-                             if (match := (_SNAPSHOT.fullmatch(name) or _TEMP.fullmatch(name))) and match[1] == identity]
+                    names = self._session_names(identity)
+                    if checked and (not names or self._session_token(names, {}) != expected):
+                        raise RecoveryError(_CHANGED)
                     for name in names:
                         info = self._stat(name)
                         if _unsafe(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:

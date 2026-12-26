@@ -361,8 +361,11 @@ def test_narrow_reference_controls_at_real_fractional_dpi(tmp_path, locale, scal
     assert report['scale'] == scale and report['locale'] == locale
     assert len(report['records']) == 6
     assert len(report['status_records']) == 4
+    assert report['long_readout']['splitter']['clear']
+    assert report['long_readout']['position']['text_fits']
     for record in report['status_records']:
         assert record['video_fully_visible'] and record['scopes_fully_visible']
+        assert record['splitter']['clear'], record['splitter']
         assert record['capture_disabled'] and record['reference_preserved']
         assert record['display_only_state_unchanged']
         assert record['status_tooltip_complete']
@@ -372,6 +375,7 @@ def test_narrow_reference_controls_at_real_fractional_dpi(tmp_path, locale, scal
         assert record['window_size'] in ([1000, 700], [1000, 820])
         assert record['scopes_fully_visible'] and record['scope_canvas_height'] >= 44
         assert record['video_fully_visible']
+        assert record['splitter']['clear'], record['splitter']
         assert record['viewer_width'] <= 470
         for row in record['controls']:
             assert row['fully_visible'], row
@@ -418,6 +422,35 @@ def control_geometry(widget):
                 text_width=text_width, usable_width=usable_width)
 
 
+def splitter_geometry(w):
+    # A grabbed child can look intact while its sibling splitter handle
+    # paints across the preview and reference controls in the actual window.
+    split = w.main_split
+    panels = [split.widget(i).geometry() for i in range(split.count())]
+    handles = [split.handle(i).geometry() for i in range(1, split.count())]
+    areas = panels + handles
+    clear = (all(not rect.isEmpty() and split.rect().contains(rect) for rect in areas)
+             and not any(a.intersects(b) for i, a in enumerate(areas) for b in areas[i+1:]))
+    bar = w.monitor_controls_bar
+    controls = (w.position_label, w.range_preview_button, w.preview_mode_choice, w.play_button,
+                w.preview_button, w.final_frame_preview_button, w.canvas_gizmo_button,
+                w.scopes_toggle_button, w.live_quality_button, w.proxy_mode_pill,
+                w.monitor_zoom_choice, w.reference_controls)
+    buttons = [button for button in bar.findChildren(IconButton) if button.isVisible()]
+    assert len(buttons) >= 11  # range, five playback, three extras, capture and clear
+    for c in (*controls, *buttons):
+        assert c.isVisible() and c.visibleRegion().boundingRect() == c.rect(), (
+            c.objectName(), c.geometry(), c.visibleRegion().boundingRect())
+    # Include the two single-frame buttons, which have no MainWindow attribute.
+    outside_ref = [b for b in buttons if not w.reference_controls.isAncestorOf(b)]
+    boxes = [QRect(c.mapTo(bar, QPoint()), c.size()) for c in dict.fromkeys((*controls, *outside_ref))]
+    assert all(bar.rect().contains(box) for box in boxes), boxes
+    assert not any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[i+1:]), boxes
+    return dict(clear=clear, bounds=split.rect().getRect(), bar=bar.rect().getRect(),
+                groups=[r.getRect() for r in boxes],
+                panels=[r.getRect() for r in panels], handles=[r.getRect() for r in handles])
+
+
 def capture_layout(output, locale, scale):
     """Save untouched native QWidget captures, using only synthetic scene pixels."""
     output.mkdir(parents=True, exist_ok=True)
@@ -428,6 +461,10 @@ def capture_layout(output, locale, scale):
     runtime = output / '_runtime'
     w = make_window(runtime, locale)
     w.set_workspace_mode('professional')
+    # Standard studio keeps inline scopes collapsed until explicitly opened.
+    if not w.scopes_toggle_button.isChecked():
+        w.scopes_toggle_button.click()
+    assert w.scopes_toggle_button.isChecked() and w.scopes.isVisible()
     w.inspector_tabs.setCurrentIndex(1); w.color_tabs.setCurrentIndex(0)
     w.resize(1000, 820); w.side_tabs.setFixedWidth(320)
     w.main_split.setSizes([210, 450, 320])
@@ -450,6 +487,7 @@ def capture_layout(output, locale, scale):
                 assert w.grab().save(str(output / screenshot))
                 assert w.video.parentWidget().grab().save(str(output / viewer_screenshot))
                 records.append(dict(mode=mode, window_size=[w.width(), w.height()],
+                    splitter=splitter_geometry(w),
                     viewer_width=w.video.width(), viewer_height=w.video.height(),
                     video_fully_visible=w.video.visibleRegion().boundingRect() == w.video.rect(),
                     scopes_fully_visible=all(child.visibleRegion().boundingRect() == child.rect()
@@ -460,6 +498,13 @@ def capture_layout(output, locale, scale):
                     wipe_fully_visible=not w.wipe_slider.isVisible() or w.wipe_slider.visibleRegion().boundingRect() == w.wipe_slider.rect(),
                     project_and_history_unchanged=transaction_state(w) == before,
                     screenshot=screenshot, viewer_screenshot=viewer_screenshot))
+        # A longer timecode can require moving playback to the next row
+        # without changing the window size or the number of rows.
+        original = w.position_label.text()
+        w.position_label.setText('9999:59.967 · f17999999')
+        for _ in range(6): app.processEvents(); QTest.qWait(20)
+        long_readout = dict(splitter=splitter_geometry(w), position=control_geometry(w.position_label))
+        w.position_label.setText(original)
         choose(w.comparison_mode_choice, 'side_by_side')
         w.resize(1440, 960); w.side_tabs.setFixedWidth(360)
         w.main_split.setSizes([210, 800, 360])
@@ -484,6 +529,7 @@ def capture_layout(output, locale, scale):
                 name = f'reference-{locale}-{state}-{height}-{scale:g}.png'
                 assert w.video.parentWidget().grab().save(str(output / name))
                 status_records.append(dict(state=state, height=height,
+                    splitter=splitter_geometry(w),
                     scope_geometry={key:dict(rect=value.geometry().getRect(), visible=value.visibleRegion().boundingRect().getRect(), minimum=value.minimumSize().toTuple(), hint=value.minimumSizeHint().toTuple()) for key,value in dict(panel=w.scopes,source=w.scopes.source_label,selector=w.scopes.mode_choice,canvas=w.scopes.canvas,viewer=w.video.parentWidget(),main_split=w.main_split,vertical_split=w.vertical_split,timeline_panel=w.timeline_scroll.parentWidget(),central=w.centralWidget(),window=w).items()},
                     video_fully_visible=w.video.visibleRegion().boundingRect() == w.video.rect(),
                     scopes_fully_visible=all(child.visibleRegion().boundingRect() == child.rect()
@@ -495,7 +541,8 @@ def capture_layout(output, locale, scale):
                     screenshot=name))
         (output / 'geometry.json').write_text(json.dumps(dict(locale=locale, scale=scale,
             scope=f'Qt offscreen on {sys.platform}; synthetic decoded-frame UI, not desktop display or color accuracy',
-            records=records, status_records=status_records), ensure_ascii=True, indent=2), encoding='utf-8')
+            records=records, status_records=status_records, long_readout=long_readout),
+            ensure_ascii=True, indent=2), encoding='utf-8')
     finally:
         close_window(w, app)
 

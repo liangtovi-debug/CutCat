@@ -120,7 +120,7 @@ class FinalFramePreviewDialog(QDialog):
         layout.addWidget(self.metadata)
         self.profile = self._label(tr('Matches H.264/playback 8-bit composition before encoding; not a ProRes 10-bit, HDR or calibrated-monitor reference.'))
         layout.addWidget(self.profile)
-        self.precision = self._label(tr('Original SDR canvas, up to 1920 × 1080 or 1080 × 1920. Full composition, not realtime playback or a proxy. Active stabilization, cross dissolves and unsupported combinations require Build full timeline preview.'))
+        self.precision = self._label(tr('Original SDR canvas up to 1920 × 1080 or 1080 × 1920. Stabilization here requires a compatible Apple Log 1 clip. For other stabilization or cross dissolves, build the full timeline preview.'))
         layout.addWidget(self.precision)
         self.freshness = self._label(tr('Source, LUT and sticker checks run in the background. This separate 8-bit display does not replace playback, scopes or reference stills.'))
         layout.addWidget(self.freshness)
@@ -293,6 +293,15 @@ class FinalFramePreviewDialog(QDialog):
             self.status.setText(tr('Wait for the current task to finish or cancel it before refreshing this frame.'))
             self._update_buttons()
             return
+        from .render_work import in_workspace
+        from .ui_work_cache import selected_workspace, workspace_error, WorkCacheError
+        try:
+            root = selected_workspace(self.window) if kind == 'render' else None
+        except WorkCacheError as exc:
+            self.state = 'stale'
+            self.status.setText(workspace_error(exc))
+            self._update_buttons()
+            return
         self.state = 'rendering' if kind == 'render' else 'checking'
         if kind == 'render':
             self.status.setText(tr('Rendering the final target frame… New requests replace this one.'))
@@ -300,6 +309,12 @@ class FinalFramePreviewDialog(QDialog):
             self.status.setText(tr('Checking source, LUT and sticker dependencies before display…'))
 
         def operation(cancel, progress):
+            try:
+                return in_workspace(root, capture, cancel)
+            except WorkCacheError as exc:
+                return None, workspace_error(exc)
+
+        def capture(cancel):
             try:
                 # Detach metadata off the GUI thread. A concurrent committed
                 # edit changes context and discards this request before display.

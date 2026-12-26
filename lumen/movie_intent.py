@@ -184,3 +184,21 @@ def parse_movie_intent(text: str) -> MovieIntent:
     return MovieIntent(durations[0] if durations else DEFAULT_SECONDS,
                        next(iter(orientations), 'keep'), bool(pos))
 
+
+
+def movie_duration(text):
+    """Recognize the same bounded durations in a free-form visual request."""
+    values = {_seconds(match) for match in _DURATION.finditer(unicodedata.normalize('NFKC', text).casefold())}
+    if len(values) > 1:
+        raise MovieIntentError('conflicting_duration')
+    return next(iter(values), None)
+
+
+def visual_constraints(text):
+    normalized = unicodedata.normalize('NFKC', text).casefold()
+    orientations = {key for key, pattern in _ORIENTATION.items() if pattern.search(normalized)}
+    if len(orientations) > 1 or re.search(r'方形|正方|1:1|\bsquare\b', normalized):
+        raise MovieIntentError('conflicting_orientation')
+    if _POSITIVE_CAPTIONS.search(_NEGATIVE_CAPTIONS.sub(' ', normalized)):
+        raise MovieIntentError('unsupported')
+    return movie_duration(normalized), next(iter(orientations), None)

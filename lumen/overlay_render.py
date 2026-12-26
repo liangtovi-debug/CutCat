@@ -1,9 +1,9 @@
 """Deterministic, frame-indexed sticker composition shared by preview and export.
 
-Transforms are evaluated in project frames. QPainter composites premultiplied
-8-bit RGBA in source-over order; the boundary exports straight RGBA to a lossless
-FFV1/BGRA stream. This is an SDR code-value compositor, not a linear-light HDR
-renderer. No asset name or user-authored expression enters an FFmpeg filter.
+Transforms are evaluated in project frames. QPainter composites the 8-bit art
+in source-over order, using a wider accumulator for 10-bit delivery. The
+boundary exports straight RGBA to a lossless FFV1/BGRA stream. Blending uses
+SDR code values. No asset name or user expression enters an FFmpeg filter.
 """
 from __future__ import annotations
 
@@ -93,7 +93,8 @@ def animation_frame(asset, local_frame: int) -> int:
 
 class FrameImageCache:
     """Bound decoded image storage, even for a long sequence or many overlays."""
-    def __init__(self, max_bytes=64 * 1024 * 1024, cancel=None):
+    def __init__(self, max_bytes=64 * 1024 * 1024, cancel=None, *, rgb16=False):
+        self.rgb16 = rgb16
         self.max_bytes = max_bytes
         self.cancel = cancel
         self._images = OrderedDict()
@@ -112,7 +113,11 @@ class FrameImageCache:
         image = QImage.fromData(data, 'PNG')
         if image.isNull():
             raise OverlayRenderError(f'Cannot decode verified sticker frame: {Path(path).name}')
-        image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        # Import straight RGBA64 for picture sequences. Qt's direct conversion
+        # from an 8-bit PNG to premultiplied RGBA64 can darken opaque pixels
+        # next to transparent ones. Let the painter premultiply on the canvas.
+        image = image.convertToFormat(QImage.Format.Format_RGBA64 if self.rgb16 else
+                                      QImage.Format.Format_ARGB32_Premultiplied)
         size = image.sizeInBytes()
         while self._images and self._bytes + size > self.max_bytes:
             _, removed = self._images.popitem(last=False)
@@ -123,15 +128,20 @@ class FrameImageCache:
         return image
 
 
-def compose_frame(project, timeline_frame: int, assets, image_cache=None) -> QImage:
+def compose_frame(project, timeline_frame: int, assets, image_cache=None, *, high_bit=False, rgb16=False) -> QImage:
     """Return one project-sized straight RGBA image, transparent outside stickers.
 
     ``assets`` maps overlay IDs to already verified StickerAsset records.
     Callers must not reuse a decoded-image cache across asset verification runs.
     """
     validate_canvas(project)
-    image_cache = image_cache if image_cache is not None else FrameImageCache()
-    canvas = QImage(project.width, project.height, QImage.Format.Format_ARGB32_Premultiplied)
+    image_cache = image_cache if image_cache is not None else FrameImageCache(rgb16=rgb16)
+    # Qt's 8-bit scaled painter can truncate 25% opacity to 62/255.
+    # Keep extra precision during blending, then round once into the same
+    # straight RGBA8 sticker cache. Preview and 8-bit exports stay byte-stable.
+    raster = (QImage.Format.Format_RGBA64_Premultiplied if high_bit or rgb16
+              else QImage.Format.Format_ARGB32_Premultiplied)
+    canvas = QImage(project.width, project.height, raster)
     if canvas.isNull():
         raise OverlayRenderError('Cannot allocate the overlay frame.')
     canvas.fill(0)
@@ -158,7 +168,10 @@ def compose_frame(project, timeline_frame: int, assets, image_cache=None) -> QIm
             painter.drawImage(QRectF(pose.x, pose.y, width, height), source)
     finally:
         painter.end()
-    return canvas.convertToFormat(QImage.Format.Format_RGBA8888)
+    result = canvas.convertToFormat(QImage.Format.Format_RGBA64 if rgb16 else QImage.Format.Format_RGBA8888)
+    if result.isNull():
+        raise OverlayRenderError('Cannot convert the overlay frame.')
+    return result
 
 
 ALPHA_EFFECT_KINDS = ('chroma_key_green', 'chroma_key_blue')
@@ -621,7 +634,7 @@ def render_chroma_matte_frame(project, clip_id: str, timeline_frame: int, *,
     return qimg, stats
 
 
-def render_overlay_segment(project, assets, target, timeout, cancel=None, progress=None, *, frame_window=None):
+def render_overlay_segment(project, assets, target, timeout, cancel=None, progress=None, *, frame_window=None, high_bit=False, rgb16=False, output_fd=None):
     """Stream bounded-memory frames into FFV1; reap on failure/cancel/timeout.
 
     The caller supplies a unique temporary target and owns atomic publication.
@@ -664,20 +677,23 @@ def render_overlay_segment(project, assets, target, timeout, cancel=None, progre
         try:
             process = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', '-threads', '1',
-                '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{project.width}x{project.height}',
+                '-f', 'rawvideo', '-pix_fmt', 'rgba64le' if rgb16 else 'rgba', '-s', f'{project.width}x{project.height}',
                 '-r', f'{project.fps_num}/{project.fps_den}', '-protocol_whitelist', 'file,pipe',
-                '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'bgra', '-threads', '1',
+                '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'gbrap16le' if rgb16 else 'bgra', '-threads', '1',
                 '-color_range', 'pc', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb',
-                str(target)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
+                *([str(target)] if output_fd is None else ['-f', 'matroska', f'/dev/fd/{output_fd}'])],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
+                **({'pass_fds': (output_fd,)} if output_fd is not None else {}))
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()
-            cache = FrameImageCache(cancel=cancel)
+            cache = FrameImageCache(cancel=cancel, rgb16=True) if rgb16 else FrameImageCache(cancel=cancel)
             first, end = frame_window if frame_window is not None else (0, project.duration_frames)
             for frame in range(first, end):
                 check()
-                image = compose_frame(project, frame, assets, cache)
+                image = compose_frame(project, frame, assets, cache, high_bit=high_bit,
+                                      **({'rgb16': True} if rgb16 else {}))
                 check()
-                # RGBA rows are width * 4 bytes and therefore need no Qt padding.
+                # RGBA rows are width * 4 or width * 8 bytes and therefore need no Qt padding.
                 process.stdin.write(image.constBits())
                 if progress:
                     progress((frame - first + 1) / (end - first))
@@ -710,5 +726,5 @@ def render_overlay_segment(project, assets, target, timeout, cancel=None, progre
                         process.stdin.close()
                     except (BrokenPipeError, OSError):
                         pass
-            if not succeeded:
+            if not succeeded and output_fd is None:
                 target.unlink(missing_ok=True)

@@ -1,6 +1,6 @@
 """Explicit SDR delivery contracts. Higher bit depth never implies HDR.
 
-The two profiles share bounded RGB16 graded caches, not final compositors.
+High-bit profiles share bounded RGB16 graded caches and a 10-bit composite.
 Unverified 8-bit graphics/effect branches fail closed for high-bit delivery.
 """
 from dataclasses import dataclass
@@ -52,7 +52,15 @@ AV1_8BIT = ExportProfile('av1_8bit', ('.mp4',), 'yuv420p', False, software_mp4=S
     # on moving footage. Use the rate-controlled realtime mode for explicit targets.
     ('-usage', 'realtime', '-lag-in-frames', '0'),
 ))
-EXPORT_PROFILES = {p.key: p for p in (H264_8BIT, H264_HW_8BIT, HEVC_HW_8BIT, PRORES_10BIT, HEVC_8BIT, AV1_8BIT)}
+HEVC_MAIN10 = ExportProfile('hevc_main10_vt', ('.mp4',), 'yuv420p10le', True, hardware=True)
+HEVC_MAIN10_SW = ExportProfile('hevc_main10_sw', ('.mp4',), 'yuv420p10le', True)
+MAIN10_PROFILES = (HEVC_MAIN10, HEVC_MAIN10_SW)
+MAIN10_SIZE_ERROR = 'HEVC Main 10 requires even project and output dimensions from 32 pixels per side up to 4K UHD.'
+MAIN10_RATE_ERROR = 'HEVC Main 10 supports frame rates up to 60 fps.'
+MAIN10_UNAVAILABLE = 'HEVC Main 10 requires a verified VideoToolbox Main 10 encoder on macOS.'
+MAIN10_CPU_UNAVAILABLE = 'HEVC Main 10 requires a verified 10-bit libx265 encoder on macOS.'
+MAIN10_COMPOUND_ERROR = 'HEVC Main 10 cannot use the 8-bit compound clip cache. Expand compound clips first.'
+EXPORT_PROFILES = {p.key: p for p in (H264_8BIT, H264_HW_8BIT, HEVC_HW_8BIT, PRORES_10BIT, HEVC_8BIT, AV1_8BIT, *MAIN10_PROFILES)}
 
 
 # These are delivery sizes, not project canvas presets. Keep the output bound
@@ -66,6 +74,10 @@ DELIVERY_SIZES = (UHD_LANDSCAPE, UHD_PORTRAIT)
 BITRATE_ERROR = 'Enter a target video bitrate from 0.1 to 200 Mbps.'
 BITRATE_PROFILES = frozenset((H264_8BIT.key, HEVC_8BIT.key, AV1_8BIT.key))
 CUSTOM_SIZE_ERROR = 'Enter even widths and heights from 32 to 3840 with no more than 4K UHD pixels.'
+PRORES_RANGE_ERROR = (
+    'ProRes exports the whole timeline. Choose H.264 for the marked range, '
+    'or clear the range option in H.264 before choosing ProRes.'
+)
 
 
 @dataclass(frozen=True)
@@ -182,6 +194,18 @@ def detect_hardware_hevc_encoder(ffmpeg_bin: str) -> str | None:
     return None
 
 
+def validate_main10_rate(rate):
+    if not 0 < rate <= 60:
+        raise ValueError(MAIN10_RATE_ERROR)
+
+
+def detect_main10_encoder(ffmpeg_bin: str, *, software=False, check_cancel=None) -> str | None:
+    if sys.platform != 'darwin':
+        return None
+    from .main10 import probe_encoder
+    return probe_encoder(ffmpeg_bin, software=software, check_cancel=check_cancel)
+
+
 def validate_export_profile(project, profile='h264_8bit', *, output_size=None):
     if not isinstance(profile, str) or profile not in EXPORT_PROFILES:
         raise ValueError('Unknown export profile.')
@@ -198,12 +222,21 @@ def validate_export_profile(project, profile='h264_8bit', *, output_size=None):
                 or max(w, h) > 3840 or w * h > 3840 * 2160):
             name = selected.software_mp4.label
             raise ValueError(f'{name} export supports up to 4K UHD. Choose a 4K delivery size or a smaller canvas.')
+    if selected in MAIN10_PROFILES:
+        try:
+            validate_delivery_size((project.width, project.height))
+        except ValueError as exc:
+            raise ValueError(MAIN10_SIZE_ERROR) from exc
+        used = {c.media_id for c in project.clips}
+        if any(m.id in used and getattr(m, 'compound_id', '') for m in project.media):
+            raise ValueError(MAIN10_COMPOUND_ERROR)
     if selected.high_bit:
+        family = 'HEVC Main 10' if selected in MAIN10_PROFILES else 'ProRes 10-bit'
         if any(o.enabled and Path(o.asset_path).suffix.lower() != '.png'
                for o in getattr(project, 'overlays', [])):
             from .highbit_stickers import STATIC_PNG_ERROR
-            raise ValueError(STATIC_PNG_ERROR)
+            raise ValueError(STATIC_PNG_ERROR.replace('ProRes 10-bit', family))
         from .highbit_effects import RGB16_EFFECTS, UNSUPPORTED_EFFECT_ERROR, project_picture_effects
         if any(e.enabled and e.amount > 0 and e.kind not in RGB16_EFFECTS for e in project_picture_effects(project)):
-            raise ValueError(UNSUPPORTED_EFFECT_ERROR)
+            raise ValueError(UNSUPPORTED_EFFECT_ERROR.replace('ProRes 10-bit', family))
     return selected

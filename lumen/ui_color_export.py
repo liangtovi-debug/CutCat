@@ -6,13 +6,17 @@ no selection.  Preview quality is deliberately described separately.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import re
+import sys
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QVBoxLayout
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QStyle, QStyleOptionComboBox, QVBoxLayout
 
 from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, HEVC_HW_8BIT, PRORES_10BIT,
                            AV1_TARGET_BITRATE_DISABLED, BITRATE_ERROR, BITRATE_PROFILES, CUSTOM_SIZE_ERROR,
+                           HEVC_MAIN10, HEVC_MAIN10_SW, MAIN10_CPU_UNAVAILABLE, MAIN10_UNAVAILABLE,
+                           PRORES_RANGE_ERROR, detect_main10_encoder, validate_main10_rate,
                            av1_target_bitrate_blocked,
                            UHD_LANDSCAPE, UHD_PORTRAIT, UHD8_LANDSCAPE, ExportSettings,
                            validate_8k_timing,
@@ -23,9 +27,13 @@ from .i18n import locale_events, tr, tr_error
 from .i18n_catalog_color_foundation import VALIDATION_MESSAGES
 from .i18n_widgets import (QCheckBox, QComboBox, QDialog, QGroupBox, QLabel, QLineEdit, QPushButton,
                            QScrollArea, QWidget)
+from .media import ffmpeg_binary
 from .ui_style import apply_ui_layout_tokens
 
 
+_MAIN10_PROFILES = (HEVC_MAIN10.key, HEVC_MAIN10_SW.key)
+_MAIN10_PROBES = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cutcat-main10')
+_MAIN10_DRAFTS = 'Clear the custom bitrate and optical flow settings to use HEVC Main 10.'
 _OUTPUT_RATES = {str(rate): rate for _, rate in EXPORT_FPS}
 _OUTPUT_SIZES = {'3840x2160': UHD_LANDSCAPE, '2160x3840': UHD_PORTRAIT, '7680x4320': UHD8_LANDSCAPE}
 
@@ -52,6 +60,7 @@ class ExportProfileDialog(QDialog):
             and marked_range[0] < marked_range[1]
         ) else None
         self.range_only_choice = None
+        self._range_requested = self._marked_range is not None
         self.selected_profile: str | None = None
         self.selected_settings: ExportSettings | None = None
         self._finished = False
@@ -63,6 +72,11 @@ class ExportProfileDialog(QDialog):
         self.optical_flow_choice = None
         self._optical_flow_requested = False
         self.video_bitrate = None
+        self.main10_reset = None
+        self._main10_probe = None
+        self._probe_timer = QTimer(self)
+        self._probe_timer.setInterval(30)
+        self._probe_timer.timeout.connect(self._check_main10_result)
         self.setMinimumSize(380, 360)
         self.resize(640, 580)
 
@@ -97,9 +111,9 @@ class ExportProfileDialog(QDialog):
             layout.addWidget(_note(tr('The whole picture fits without cropping or stretching. A different aspect ratio adds black bars.'), secondary=True))
         layout.addWidget(_note(tr('Choose the delivery format, then choose a new filename. Your project and source files stay unchanged.'), secondary=True))
 
-        scroll = QScrollArea()
+        scroll = self._profile_scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         content = QWidget()
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 0, 6, 0)
@@ -132,16 +146,20 @@ class ExportProfileDialog(QDialog):
         self.profile_choice.addItem(tr('H.265 (HEVC) · GPU Hardware Accelerated · MP4'), HEVC_HW_8BIT.key)
         self.profile_choice.addItem(tr('H.265 (HEVC) · 8-bit SDR · MP4'), HEVC_8BIT.key)
         self.profile_choice.addItem(tr('AV1 · 8-bit SDR · MP4'), AV1_8BIT.key)
+        if sys.platform == 'darwin':
+            self.profile_choice.addItem(tr('HEVC Main 10 · VideoToolbox · MP4'), HEVC_MAIN10.key)
+            self.profile_choice.addItem(tr('HEVC Main 10 · CPU · MP4'), HEVC_MAIN10_SW.key)
         self.profile_choice.setCurrentIndex(0)
         group_layout.addWidget(self.profile_choice)
         if self._marked_range is not None:
             r_start, r_end = self._marked_range
             self.range_only_choice = QCheckBox(
                 tr('Export marked range only (I → O: f{start}–f{end}, {count} frames)',
-                   start=r_start, end=r_end, count=r_end - r_start)
+                   start=r_start, end=r_end - 1, count=r_end - r_start)
             )
             self.range_only_choice.setObjectName('exportMarkedRangeOnly')
-            self.range_only_choice.setChecked(True)
+            self.range_only_choice.setChecked(self._range_requested)
+            self.range_only_choice.toggled.connect(self._remember_range)
             group_layout.addWidget(self.range_only_choice)
         if include_resolution:
             self.video_bitrate = self._dimension_field(group_layout, tr('Target video bitrate (Mbps)'),
@@ -151,6 +169,10 @@ class ExportProfileDialog(QDialog):
             group_layout.addWidget(self.bitrate_note)
             self.av1_bitrate_note = _note(tr('A target bitrate uses faster AV1 encoding, which can trade image detail for bitrate control.'), secondary=True)
             group_layout.addWidget(self.av1_bitrate_note)
+            self.main10_reset = QPushButton(tr('Reset bitrate and optical flow'))
+            self.main10_reset.setAutoDefault(False)
+            self.main10_reset.clicked.connect(self._reset_main10_drafts)
+            group_layout.addWidget(self.main10_reset)
         self.profile_detail = _note()
         group_layout.addWidget(self.profile_detail)
         self.profile_limits = _note()
@@ -203,6 +225,7 @@ class ExportProfileDialog(QDialog):
             self.optical_flow_choice.toggled.connect(self._remember_optical_flow)
             locale_events.changed.connect(self._update_optical_flow)
         locale_events.changed.connect(self._refresh_error)
+        locale_events.changed.connect(self._fit_profile_controls)
         self._profile_changed()
         apply_ui_layout_tokens(self)
 
@@ -246,6 +269,21 @@ class ExportProfileDialog(QDialog):
         validate_video_bitrate(profile, kbps)
         return kbps
 
+    def _main10_has_drafts(self):
+        return (self.profile_choice.currentData() in _MAIN10_PROFILES
+                and self.video_bitrate is not None
+                and bool(self.video_bitrate.text().strip() or self._optical_flow_requested))
+
+    def _reset_main10_drafts(self):
+        self._optical_flow_requested = False
+        self.video_bitrate.clear()
+        self._profile_changed()
+
+    def _remember_range(self, checked):
+        if self.range_only_choice.isEnabled():
+            self._range_requested = checked
+            self._clear_validation()
+
     def _remember_optical_flow(self, checked):
         if self.optical_flow_choice.isEnabled():
             self._optical_flow_requested = checked
@@ -282,8 +320,9 @@ class ExportProfileDialog(QDialog):
         if self.range_only_choice is not None:
             can_range = self.profile_choice.currentData() != PRORES_10BIT.key
             self.range_only_choice.setEnabled(can_range)
-            if not can_range:
-                self.range_only_choice.setChecked(False)
+            # A format change must not silently turn a marked export into a full one.
+            with QSignalBlocker(self.range_only_choice):
+                self.range_only_choice.setChecked(can_range and self._range_requested)
         self._clear_validation()
         if self.profile_choice.currentData() == PRORES_10BIT.key:
             self.profile_detail.setText(tr('SDR Rec.709 only. The graded RGB16 cache clamps values to 0–1, then the export converts to 10-bit YUV 4:2:2. This is not HDR or an unbounded floating-point master.'))
@@ -297,6 +336,10 @@ class ExportProfileDialog(QDialog):
             self.effect_note.hide()
             self.graphics_note.clear()
             self.graphics_note.hide()
+            if self.profile_choice.currentData() in _MAIN10_PROFILES:
+                self.profile_detail.setText(tr('H.265 10-bit YUV 4:2:0 in MP4. Output is SDR Rec.709. Apple Log is converted to SDR. HDR and Log passthrough are unavailable.'))
+                self.profile_limits.setText(tr('Automatic bitrate, up to 4K UHD and 60 fps. Optical flow is unavailable. The selected encoder must pass verification. An 8-bit source gains no extra detail.'))
+                return
             if self.profile_choice.currentData() == HEVC_HW_8BIT.key:
                 self.profile_detail.setText(tr('H.265 (HEVC) GPU Accelerated: hardware encoding via NVENC / AMF / QSV / VideoToolbox.'))
                 self.profile_limits.setText(tr('Requires a supported GPU driver. Choose CPU H.265 if no compatible GPU encoder is present.'))
@@ -317,6 +360,14 @@ class ExportProfileDialog(QDialog):
             self.profile_limits.setText(tr('Uses the existing effects, sticker and caption pipeline. Higher-bit-depth sources are delivered as 8-bit; this profile is not HDR.'))
 
     def _clear_validation(self, *_):
+        # A late probe must never confirm a different choice or a closed dialog.
+        self._probe_timer.stop()
+        if self._main10_probe is not None:
+            self._main10_probe.cancel()
+            self._main10_probe = None
+        self.continue_button.setEnabled(True)
+        if self.main10_reset is not None:
+            self.main10_reset.setVisible(self._main10_has_drafts())
         self.selected_profile = self.selected_settings = None
         self._validation_error = None
         self.validation_notice.clear()
@@ -330,13 +381,36 @@ class ExportProfileDialog(QDialog):
         self.validation_notice.setText(tr('This export format cannot be used:\n{error}', error=detail))
         self.validation_notice.show()
 
+    def _check_main10_result(self):
+        probe = self._main10_probe
+        if probe is None or not probe.done():
+            return
+        self._clear_validation()
+        try:
+            encoder = probe.result()
+        except Exception:
+            encoder = None
+        software = self.profile_choice.currentData() == HEVC_MAIN10_SW.key
+        if encoder != ('libx265' if software else 'hevc_videotoolbox'):
+            self._validation_error = ValueError(MAIN10_CPU_UNAVAILABLE if software else MAIN10_UNAVAILABLE)
+            self._refresh_error()
+            return
+        self._accept_settings(main10_checked=True)
+
     def accept(self):
-        if self._finished:
+        self._accept_settings(main10_checked=False)
+
+    def _accept_settings(self, *, main10_checked):
+        if self._finished or self._main10_probe is not None:
             return
         profile = self.profile_choice.currentData()
         rate_key = self.output_rate_choice.currentData() if self.output_rate_choice is not None else None
         rate = _OUTPUT_RATES.get(rate_key)
         try:
+            if profile == PRORES_10BIT.key and self._range_requested:
+                raise ValueError(PRORES_RANGE_ERROR)
+            if self._main10_has_drafts():
+                raise ValueError(_MAIN10_DRAFTS)
             size = self._selected_size()
             bitrate = self._selected_bitrate(profile, size)
             flow = (self._optical_flow_requested
@@ -345,6 +419,17 @@ class ExportProfileDialog(QDialog):
             timing = ExportTiming(rate, flow)
             validate_8k_timing(self.project, size, timing, bitrate)
             timing.validate_optical_flow(self.project, profile, size)
+            if profile in _MAIN10_PROFILES:
+                validate_main10_rate(timing.rate(self.project))
+                if not main10_checked:
+                    self._main10_probe = _MAIN10_PROBES.submit(
+                        detect_main10_encoder, ffmpeg_binary(), software=profile == HEVC_MAIN10_SW.key)
+                    self._validation_error = None
+                    self.validation_notice.setText(tr('Checking the selected HEVC Main 10 encoder…'))
+                    self.validation_notice.show()
+                    self.continue_button.setEnabled(False)
+                    self._probe_timer.start()
+                    return
         except ValueError as exc:
             self.selected_profile = self.selected_settings = None
             self._validation_error = exc
@@ -362,22 +447,42 @@ class ExportProfileDialog(QDialog):
         super().accept()
 
     def reject(self):
-        self.selected_profile = self.selected_settings = None
+        self._clear_validation()
         self._finished = True
         super().reject()
 
+    def _fit_profile_controls(self, *_):
+        # The compact inspector policy ignores combo size hints. Reserve the
+        # widest translated delivery option and its native arrow here, including
+        # the initial content hint Cocoa may have cached before layout styling.
+        combo = self.profile_choice
+        option = QStyleOptionComboBox()
+        combo.initStyleOption(option)
+        metrics = combo.fontMetrics()
+        longest = max(metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count()))
+        styled = combo.style().sizeFromContents(QStyle.ContentsType.CT_ComboBox, option,
+                                                QSize(longest, metrics.height()), combo)
+        group = combo.parentWidget()
+        scroll = self._profile_scroll
+        insets = (group.contentsMargins() + group.layout().contentsMargins()
+                  + scroll.widget().layout().contentsMargins())
+        required = max(styled.width(), combo.minimumSizeHint().width()) + insets.left() + insets.right()
+        margins = self.layout().contentsMargins()
+        width = (max(required, scroll.widget().minimumSizeHint().width()) + margins.left() + margins.right()
+                 + 2 * scroll.frameWidth() + scroll.verticalScrollBar().sizeHint().width())
+        limit = self.screen().availableGeometry().width() - 32
+        self.setMinimumWidth(max(380, min(width, limit)))
+
     def showEvent(self, event):
         # A reused dialog must not leak an earlier accepted selection.
-        self.selected_profile = self.selected_settings = None
         self._finished = False
-        self._validation_error = None
-        self.validation_notice.clear()
-        self.validation_notice.hide()
         if self.optical_flow_choice is not None:
             self._optical_flow_requested = False
             self._update_optical_flow()
         if self.video_bitrate is not None:
             self.video_bitrate.clear()
+        self._clear_validation()
+        self._fit_profile_controls()
         super().showEvent(event)
 
 

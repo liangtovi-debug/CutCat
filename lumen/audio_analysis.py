@@ -34,7 +34,8 @@ import numpy as np
 
 from .audio_true_peak import TruePeakEstimator
 from .audio_mix import compile_audio_mix, ordered_clips
-from .audio_timing import AUDIO_TIMING_ALGORITHM, SAMPLE_RATE, compile_audio_timing
+from .audio_timing import (AUDIO_TIMING_ALGORITHM, PROJECT_OFFSET_POLICY, SAMPLE_RATE,
+                           compile_audio_timing, project_audio_offset)
 from .file_identity import is_plain_file, path_matches_descriptor, same_file_state
 from .media import ffmpeg_binary, ffprobe_binary
 
@@ -179,13 +180,17 @@ def _settings(project):
                 asdict(item.speech_provenance) if item.speech_provenance else None,
                 asdict(item.sound_provenance) if item.sound_provenance else None)
                for key, item in sorted(media.items()) if key in {clip.media_id for clip in clips}]
-    return {'fps': [project.fps_num, project.fps_den], 'end': project.duration_frames,
-            'master_gain_db': float(project.master_gain_db),
-            'audio_strips': {key: asdict(strip) for key, strip in project.audio_strips.items()},
-            'clips': rows, 'media': entries, 'timing_algorithm': AUDIO_TIMING_ALGORITHM,
-            'analysis_algorithm': ANALYSIS_ALGORITHM,
-            'mix_order_algorithm': AUDIO_MIX_ORDER_ALGORITHM,
-            'audio_gain_algorithm': AUDIO_GAIN_ALGORITHM_ID}, active
+    settings = {'fps': [project.fps_num, project.fps_den], 'end': project.duration_frames,
+                'master_gain_db': float(project.master_gain_db),
+                'audio_strips': {key: asdict(strip) for key, strip in project.audio_strips.items()},
+                'clips': rows, 'media': entries, 'timing_algorithm': AUDIO_TIMING_ALGORITHM,
+                'audio_origin': PROJECT_OFFSET_POLICY,
+                'analysis_algorithm': ANALYSIS_ALGORITHM,
+                'mix_order_algorithm': AUDIO_MIX_ORDER_ALGORITHM,
+                'audio_gain_algorithm': AUDIO_GAIN_ALGORITHM_ID}
+    if project.audio_crossfades:
+        settings['audio_crossfades'] = [asdict(xf) for xf in project.audio_crossfades]
+    return settings, active
 
 
 def _hash_json(value):
@@ -318,7 +323,7 @@ def _decoder_failure_note(command, returncode, diagnostics, totals):
     }, sort_keys=True)
 
 
-def _run(command, budget, stdout_limit, stderr_limit, consume=None, *, input_data=None):
+def _run(command, budget, stdout_limit, stderr_limit, consume=None, *, input_data=None, env=None):
     """Bound both pipes, total bytes, wall clock and queued memory on all OSes."""
     budget.check()
     process = None
@@ -351,6 +356,7 @@ def _run(command, budget, stdout_limit, stderr_limit, consume=None, *, input_dat
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, bufsize=0, start_new_session=os.name != 'nt',
+                                   **({'env': env} if env is not None else {}),
                                    creationflags=(getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                                                   | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)))
         for index, pipe in enumerate((process.stdout, process.stderr)):
@@ -442,6 +448,9 @@ def _probe(path, item, budget, limits):
             raise ValueError
         anchor = float(videos[0].get('start_time', first.get('start_time', 0))) if videos else float(first.get('start_time', 0))
         offset = float(first.get('start_time', anchor)) - anchor
+        if bool(videos) != item.has_video:
+            raise ValueError
+        offset = project_audio_offset(item, has_video=bool(videos), has_audio=True, measured=offset)
         if not math.isfinite(offset) or abs(offset - item.audio_offset) > 1e-9:
             raise ValueError
         # Reproduce media._probe's source-duration rule without decoding any
@@ -659,6 +668,10 @@ def analyze_audio(project, cancel: Cancel = None, *, limits: AnalysisLimits | No
                     checked[key] = replace(item, path=str(target))
             finally:
                 _SNAPSHOT_LOCK.release()
+            if owned.audio_crossfades:
+                from .audio_crossfade import verify_overlap_sources
+                # Verify the very same private snapshots used for measurement.
+                verify_overlap_sources(owned, checked, check_cancel=budget.check)
             plan = compile_audio_mix(owned, checked)
             if plan.end_sample * 8 > limits.max_pcm_bytes:
                 raise AudioAnalysisError('The final audio mix exceeds its PCM size limit.')

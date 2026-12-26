@@ -33,7 +33,7 @@ from .effect_track import (
     CompoundClipSpec, EffectTrackClip, MAX_COMPOUND_DEPTH, MAX_FX_TRACKS,
     validate_compounds, validate_effect_track_clips,
 )
-from .audio_crossfade import AudioCrossfade, validate_audio_crossfades
+from .audio_crossfade import AudioCrossfade, MUTED, has_overlap, validate_audio_crossfades
 from .sound_sources import SOURCE_FIELDS, validate_source_metadata
 from .clip_transform import ClipTransform, validate_transform, is_identity
 from .clip_composite import ClipComposite, validate_composite
@@ -110,6 +110,7 @@ MAX_PROJECT_BYTES = 32 * 1024 * 1024
 SOUNDTRACK_BEAT_VERSION = 44
 EMBEDDED_BEAT_VERSION = 45
 SOLO_VERSION = 46  # Only while reversible track solo is active.
+AUDIO_OVERLAP_VERSION = 48  # Prevent older readers silently playing a serial fade.
 SPLIT_SCREEN_VERSION = 47  # Only while a clip uses an explicit half-screen crop.
 MAX_CLIP_GROUPS = 10000
 MAX_CLIP_GROUP_MEMBERS = 20000
@@ -377,7 +378,7 @@ class Grade:
     hue_hue_curve: list[list[float]] = field(default_factory=lambda: [[0.0, 0.0], [1.0, 0.0]])
     hue_sat_curve: list[list[float]] = field(default_factory=lambda: [[0.0, 1.0], [1.0, 1.0]])
     qualifier: QualifierSettings = field(default_factory=QualifierSettings)
-    # Appended DaVinci Resolve multi-group color wheel extensions (omitted at default).
+    # Appended multi-group color wheel extensions (omitted at default).
     # Keep these before the historical white-balance tail so old positional
     # constructor and field-order contracts remain stable.
     offset: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -387,6 +388,8 @@ class Grade:
     color_boost: float = 0.0
     midtone_detail: float = 0.0
     lut_before_grade: bool = field(default=False, kw_only=True)
+    # Multi-node color graph (Serial / Parallel / Layer / Outside); omitted at default.
+    node_graph: list = field(default_factory=list, kw_only=True)
     # Encoded Rec.709 RGB code value, not linear-light middle gray. Appended
     # to preserve every earlier positional Grade constructor and field-order
     # compatibility for the historical white-balance tail.
@@ -398,6 +401,12 @@ class Grade:
     def __post_init__(self):
         if isinstance(self.qualifier, dict):
             self.qualifier = QualifierSettings.from_dict(self.qualifier)
+        if self.node_graph:
+            from .color_node_graph import ColorGraphNode
+            self.node_graph = [
+                ColorGraphNode.from_dict(item) if isinstance(item, dict) else item
+                for item in self.node_graph
+            ]
 
 
 @dataclass
@@ -482,12 +491,24 @@ class Clip:
     beauty: BeautySettings = field(default_factory=BeautySettings)
     mask: ClipMask = field(default_factory=ClipMask)
     spatial_key: SpatialKeySettings = field(default_factory=SpatialKeySettings)
+    # Keyword-only pro studio DSP, motion blur, clip disable/color labels & cinema optics (omitted at default).
+    audio_fx_rack: Any = field(default=None, kw_only=True)
+    motion_blur_shutter: float = field(default=0.0, kw_only=True)
+    enabled: bool = field(default=True, kw_only=True)
+    color_label: str = field(default="", kw_only=True)
+    optics: Any = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_audio_gain_keyframes(self.audio_gain_keyframes)
         self.audio_gain_keyframes = list(self.audio_gain_keyframes)
         validate_motion_keyframes(self.motion_keyframes)
         self.motion_keyframes = list(self.motion_keyframes)
+        if isinstance(self.audio_fx_rack, dict):
+            from .audio_fx_rack import AudioFxRack
+            self.audio_fx_rack = AudioFxRack.from_dict(self.audio_fx_rack)
+        if isinstance(self.optics, dict):
+            from .cinema_optics import CinemaOpticsSettings
+            self.optics = CinemaOpticsSettings.from_dict(self.optics)
         if self.time_map is not None:
             validate_time_map(self.time_map)
             self.source_in = self.time_map.source_in
@@ -997,6 +1018,9 @@ class Project:
     muted_tracks: list[int] = field(default_factory=list, kw_only=True)
     track_clip_mutes: dict[str, bool] = field(default_factory=dict, kw_only=True)
     audio_strips: dict[str, AudioStrip] = field(default_factory=dict, kw_only=True)
+    sequences: list = field(default_factory=list, kw_only=True)
+    active_sequence_id: str = field(default="", kw_only=True)
+    version_snapshots: list = field(default_factory=list, kw_only=True)
 
     @property
     def fx_track_indices(self) -> list[int]:
@@ -1273,6 +1297,20 @@ class Project:
             validate_beauty_settings(clip.beauty)
             validate_clip_mask(clip.mask)
             validate_spatial_key(clip.spatial_key)
+            if clip.grade.node_graph:
+                from .color_node_graph import validate_color_node_graph
+                validate_color_node_graph(clip.grade.node_graph)
+            if clip.audio_fx_rack is not None:
+                from .audio_fx_rack import validate_audio_fx_rack
+                validate_audio_fx_rack(clip.audio_fx_rack)
+            from .motion_blur import validate_motion_blur_shutter
+            validate_motion_blur_shutter(clip.motion_blur_shutter)
+            _boolean(clip.enabled, "clip enabled")
+            if clip.color_label not in ("", "violet", "blue", "teal", "green", "amber", "coral", "rose", "gray"):
+                raise ValueError("Unsupported clip color label")
+            if clip.optics is not None:
+                from .cinema_optics import validate_cinema_optics
+                validate_cinema_optics(clip.optics)
             tracks[clip.track].append(clip)
         for clips in tracks.values():
             ordered = sorted(clips, key=lambda c: c.start)
@@ -1309,6 +1347,16 @@ class Project:
         data = asdict(self)
         if not self.audio_strips:
             data.pop("audio_strips")
+        if not self.sequences:
+            data.pop("sequences", None)
+        else:
+            data["sequences"] = [s.to_dict() for s in self.sequences]
+        if not self.active_sequence_id:
+            data.pop("active_sequence_id", None)
+        if not self.version_snapshots:
+            data.pop("version_snapshots", None)
+        else:
+            data["version_snapshots"] = [v.to_dict() for v in self.version_snapshots]
         if self.solo_track_id is None:
             data.pop("solo_track_id")
             data.pop("solo_original_mutes")
@@ -1325,12 +1373,17 @@ class Project:
                 entry.pop("is_adjustment_layer", None)
             if entry.get("grade") is None:
                 entry.pop("grade", None)
+            elif isinstance(entry.get("grade"), dict) and not entry["grade"].get("node_graph"):
+                entry["grade"].pop("node_graph", None)
         if not self.effect_clips:
             data.pop("effect_clips", None)
         if not self.compounds:
             data.pop("compounds", None)
         if not self.audio_crossfades:
             data.pop("audio_crossfades", None)
+        elif not has_overlap(self):
+            for entry in data["audio_crossfades"]:
+                entry.pop("mode")
         if not self.muted_tracks:
             data.pop('muted_tracks')
             data.pop('track_clip_mutes')
@@ -1380,13 +1433,31 @@ class Project:
                 serialized['beauty']=clip.beauty.to_dict()
             if clip.mask.is_default():
                 serialized.pop("mask", None)
-            elif not clip.mask.center_keys:
-                serialized["mask"].pop("center_keys", None)
+            else:
+                serialized["mask"] = clip.mask.to_dict()
             if clip.spatial_key.is_default():
                 serialized.pop("spatial_key", None)
+            if clip.audio_fx_rack is None or clip.audio_fx_rack.is_default():
+                serialized.pop("audio_fx_rack", None)
+            else:
+                serialized["audio_fx_rack"] = clip.audio_fx_rack.to_dict()
+            if float(clip.motion_blur_shutter) == 0.0:
+                serialized.pop("motion_blur_shutter", None)
+            if clip.enabled:
+                serialized.pop("enabled", None)
+            if not clip.color_label:
+                serialized.pop("color_label", None)
+            if clip.optics is None or clip.optics.is_default():
+                serialized.pop("optics", None)
+            else:
+                serialized["optics"] = clip.optics.to_dict()
             ser_grade = serialized["grade"]
             if not clip.grade.lut_before_grade:
                 ser_grade.pop('lut_before_grade', None)
+            if not clip.grade.node_graph:
+                ser_grade.pop('node_graph', None)
+            else:
+                ser_grade['node_graph'] = [n.to_dict() for n in clip.grade.node_graph]
             for vec_key in ("offset", "log_shadows", "log_midtones", "log_highlights"):
                 if getattr(clip.grade, vec_key) == [0.0, 0.0, 0.0]:
                     ser_grade.pop(vec_key, None)
@@ -1407,6 +1478,8 @@ class Project:
             version = SOLO_VERSION
         if any(clip.composite.split_side is not None for clip in self.clips):
             version = SPLIT_SCREEN_VERSION
+        if has_overlap(self):
+            version = AUDIO_OVERLAP_VERSION
         return {"format": FORMAT, "version": version, **data}
 
     def _validate_soundtrack_beats(self, *, allow_embedded=True) -> bool:
@@ -1435,7 +1508,7 @@ class Project:
         version = data.pop("version", None)
         if (data.pop("format", None) != FORMAT or type(version) is not int or
                 not (1 <= version <= VERSION or version in (SOUNDTRACK_BEAT_VERSION, EMBEDDED_BEAT_VERSION,
-                                                           SOLO_VERSION, SPLIT_SCREEN_VERSION))):
+                                                           SOLO_VERSION, SPLIT_SCREEN_VERSION, AUDIO_OVERLAP_VERSION))):
             raise ValueError("Unsupported project format or version")
         try:
             if version == SOLO_VERSION and (data.get('solo_track_id') is None or 'solo_original_mutes' not in data):
@@ -1707,6 +1780,12 @@ class Project:
                     item["mask"] = ClipMask.from_dict(item["mask"])
                 if "spatial_key" in item:
                     item["spatial_key"] = SpatialKeySettings.from_dict(item["spatial_key"])
+                if "audio_fx_rack" in item and item["audio_fx_rack"] is not None:
+                    from .audio_fx_rack import AudioFxRack
+                    item["audio_fx_rack"] = AudioFxRack.from_dict(item["audio_fx_rack"])
+                if "optics" in item and item["optics"] is not None:
+                    from .cinema_optics import CinemaOpticsSettings
+                    item["optics"] = CinemaOpticsSettings.from_dict(item["optics"])
                 clip_obj = Clip(**item)
                 clips.append(clip_obj)
             data["clips"] = clips
@@ -1736,11 +1815,23 @@ class Project:
             raw_xf = data.pop("audio_crossfades", [])
             if not isinstance(raw_xf, list):
                 raise ValueError("Audio crossfades must be a list")
+            if version == AUDIO_OVERLAP_VERSION and (
+                    not any(isinstance(x, dict) and x.get('mode') == 'overlap' for x in raw_xf)
+                    or any(not isinstance(x, dict) or 'mode' not in x for x in raw_xf)):
+                raise ValueError("Unsupported project format or version")
+            if version < AUDIO_OVERLAP_VERSION and any(isinstance(x, dict) and 'mode' in x for x in raw_xf):
+                raise ValueError("Unsupported project format or version")
             data["audio_crossfades"] = [AudioCrossfade.from_dict(item) for item in raw_xf]
             if "auto_match_first_clip" in data:
                 _boolean(data["auto_match_first_clip"], "auto_match_first_clip")
             if "audio_strips" in data:
                 data["audio_strips"] = parse_strips(data["audio_strips"])
+            if "sequences" in data:
+                from .sequences_snapshots import SequenceEntry
+                data["sequences"] = [SequenceEntry.from_dict(s) for s in data["sequences"]]
+            if "version_snapshots" in data:
+                from .sequences_snapshots import VersionSnapshotEntry
+                data["version_snapshots"] = [VersionSnapshotEntry.from_dict(v) for v in data["version_snapshots"]]
             project = cls(**data)
             missing_caption_fields = {
                 key for key in ('animation', 'animation_frames')
@@ -1769,11 +1860,20 @@ class Project:
 
         return generated_identity(path) or getattr(self, "_saved_derived_digests", {}).get(str(path))
 
-    def save(self, path: str | Path, *, overwrite: bool = True, source_project=None) -> None:
+    def save(self, path: str | Path, *, overwrite: bool = True, source_project=None,
+             require_new: bool = False, allow_verified_create: bool = False) -> None:
+        """Adopt a new path only after publication. Copies and restores require atomicity.
+
+        Only a fresh ordinary Save As can opt into exclusive, read-back-verified
+        creation when macOS external drives lack atomic no-replace operations.
+        """
+        if allow_verified_create and not (require_new and overwrite):
+            raise ValueError("Verified creation requires a new current document")
         from .derived_media import archive_generated, managed_source
 
         destination = Path(path).expanduser()
-        if overwrite:
+        new_file = require_new or not overwrite
+        if not new_file:
             destination = destination.resolve()
         else:
             # Resolve the directory but never follow the final filename:
@@ -1784,33 +1884,33 @@ class Project:
         data = self.to_dict()
         # Save-as must never destroy an input, including a symlink or hardlink
         # alias. Compare missing inputs too: restoring one must remain possible.
-        protected = [m.path for m in self.media if not getattr(m, "compound_id", "")]
-        protected.extend(c.grade.lut_path for c in self.clips if c.grade.lut_path)
-        protected.extend(overlay.asset_path for overlay in self.overlays)
-        for overlay in self.overlays:
-            if Path(overlay.asset_path).suffix.lower() != ".json":
+        protected = []
+        for owner, key in _serialized_paths(data):
+            source = owner[key]
+            protected.append(source)
+            if key == "font_directory":
+                font_root = Path(source).expanduser().resolve()
+                if destination == font_root or font_root in destination.parents:
+                    raise ValueError("A project cannot overwrite a file in its caption font directory")
+            if key != "asset_path" or Path(source).suffix.lower() != ".json":
                 continue
             # This dependency reader is bounded and does not decode PNG data.
             # Keep it lazy so ordinary model edits have no asset/backend cost.
             from .sticker_assets import StickerAssetError, sticker_input_paths
             try:
-                protected.extend(sticker_input_paths(overlay.asset_path))
+                protected.extend(sticker_input_paths(source))
             except StickerAssetError:
                 # Broken or temporarily missing packs must remain saveable,
                 # without risking destruction of a recoverable frame. Their
                 # contained inputs cannot be enumerated reliably, so preserve
                 # the whole pack directory until it can be read again.
-                pack_root = Path(overlay.asset_path).expanduser().resolve().parent
+                pack_root = Path(source).expanduser().resolve().parent
                 # A hardlink outside that directory may still alias a frame
                 # whose name we could not discover. Do not replace such an
                 # alias while the pack is unreadable either.
                 hardlink = destination.exists() and destination.stat().st_nlink > 1
                 if destination == pack_root or pack_root in destination.parents or hardlink:
                     raise ValueError("A project cannot overwrite a possible input of an unreadable overlay frame pack")
-        if self.caption_style.font_directory:
-            font_root = Path(self.caption_style.font_directory).expanduser().resolve()
-            if destination == font_root or font_root in destination.parents:
-                raise ValueError("A project cannot overwrite a file in its caption font directory")
         for source in protected:
             source_path = Path(source).expanduser().resolve()
             aliases = source_path == destination
@@ -1820,17 +1920,18 @@ class Project:
                 raise ValueError("A project cannot overwrite an input media, LUT, or overlay asset file")
         # Do not copy managed audio to a volume that cannot publish a new
         # project atomically. A single-file copy needs no separate preflight.
-        derived = {m["id"]: self.derived_media_digest(m["path"]) for m in data["media"]}
-        if not overwrite and any(m.get("sound_provenance") or derived[m["id"]] for m in data["media"]):
+        # IDs are timeline-local. A child may have relinked the same ID
+        # to different bytes. Use paths for identities across nested projects.
+        inputs = [item for item, key in _serialized_paths(data) if key == "path"]
+        derived = {path: self.derived_media_digest(path) for path in dict.fromkeys(m["path"] for m in inputs)}
+        if new_file and not allow_verified_create and any(m.get("sound_provenance") or derived[m["path"]] for m in inputs):
             _preflight_project_copy(destination.parent)
         # Sound-library files travel with a saved project. No source is changed,
         # and unrelated imported video/audio retain the existing relink behavior.
         previous_project = source_project or getattr(self, "_last_saved_path", None)
         pending_sounds = []
         pending_derived = []
-        for media in data["media"]:
-            if media.get("compound_id") or str(media.get("path", "")).startswith("compound://"):
-                continue
+        for media in inputs:
             provenance = media.get("sound_provenance")
             if provenance:
                 target = destination.parent / (destination.stem + ".assets") / "sounds" / (provenance["output_sha256"] + ".wav")
@@ -1838,7 +1939,7 @@ class Project:
                 if source.is_file():
                     pending_sounds.append((source, target, provenance))
                     media["path"] = str(target)
-            elif digest := derived[media["id"]]:
+            elif digest := derived[media["path"]]:
                 source = Path(media["path"])
                 folder = destination.parent / (destination.stem + ".assets") / "derived"
                 filename = "cutcat-derived-" + digest + source.suffix.lower()
@@ -1847,24 +1948,8 @@ class Project:
                     pending_derived.append((source, folder, digest))
                     media["path"] = str(folder / filename)
             # Missing sources remain saveable for subsequent explicit relinking.
-            media["path"] = _relative_path(media["path"], destination.parent)
-        for clip in data["clips"]:
-            if clip["grade"]["lut_path"]:
-                clip["grade"]["lut_path"] = _relative_path(clip["grade"]["lut_path"], destination.parent)
-        for overlay in data["overlays"]:
-            overlay["asset_path"] = _relative_path(overlay["asset_path"], destination.parent)
-        if data["caption_style"]["font_directory"]:
-            data["caption_style"]["font_directory"] = _relative_path(data["caption_style"]["font_directory"], destination.parent)
-        def _relativize_compounds(compounds_list):
-            for spec_dict in compounds_list or ():
-                sub = spec_dict.get("sub_project")
-                if not isinstance(sub, dict):
-                    continue
-                for sm in sub.get("media") or ():
-                    if isinstance(sm, dict) and not sm.get("compound_id") and not str(sm.get("path", "")).startswith("compound://"):
-                        sm["path"] = _relative_path(sm["path"], destination.parent)
-                _relativize_compounds(sub.get("compounds"))
-        _relativize_compounds(data.get("compounds"))
+        for owner, key in _serialized_paths(data):
+            owner[key] = _relative_path(owner[key], destination.parent)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent, delete=False) as stream:
@@ -1883,14 +1968,22 @@ class Project:
                     verify_sound_file(source, provenance["output_sha256"],
                                       provenance["sample_rate"], provenance["sample_count"])
                     copy_sound_asset(source, provenance["output_sha256"], target)
-            for source, folder, digest in pending_derived:
+            for source, folder, digest in dict.fromkeys(pending_derived):
                 archive_generated(source, folder, digest)
-            if overwrite:
-                os.replace(temporary, destination)
-                self._last_saved_path = destination
-                self._saved_derived_digests = {m.path: derived[m.id] for m in self.media if derived[m.id]}
+            if new_file:
+                try:
+                    _publish_project_copy(temporary, destination)
+                except ProjectCopyUnsupportedError:
+                    import sys
+                    if not allow_verified_create or sys.platform != 'darwin':
+                        raise
+                    from .archive_publish import publish_archive
+                    publish_archive(Path(temporary), destination, as_zip=True, selected_at_start=None)
             else:
-                _publish_project_copy(temporary, destination)
+                os.replace(temporary, destination)
+            if overwrite:
+                self._last_saved_path = destination
+                self._saved_derived_digests = {raw: digest for raw, digest in derived.items() if digest}
         finally:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)
@@ -1913,18 +2006,11 @@ class Project:
         for media in project.media:
             if not media.compound_id and not str(media.path).startswith("compound://"):
                 media.path = str((path.parent / media.path).resolve())
-        def _resolve_compounds(compounds_list):
-            for spec in compounds_list or ():
-                sub = spec.sub_project
-                if not isinstance(sub, dict):
-                    continue
-                for sm in sub.get("media") or ():
-                    if isinstance(sm, dict) and not sm.get("compound_id") and not str(sm.get("path", "")).startswith("compound://"):
-                        sm["path"] = str((path.parent / sm["path"]).resolve())
-                _resolve_compounds(sub.get("compounds"))
-        _resolve_compounds(project.compounds)
-        for clip in project.clips:
-            if clip.grade.lut_path:
+        for spec in project.compounds:
+            for owner, key in _serialized_paths(spec.sub_project):
+                owner[key] = str((path.parent / owner[key]).resolve())
+        for clip in (*project.clips, *project.effect_clips):
+            if clip.grade and clip.grade.lut_path:
                 clip.grade.lut_path = str((path.parent / clip.grade.lut_path).resolve())
         for overlay in project.overlays:
             overlay.asset_path = str((path.parent / overlay.asset_path).resolve())
@@ -1960,6 +2046,29 @@ def _preflight_project_copy(directory):
         before = Path(check) / "staged"
         before.touch()
         _publish_project_copy(before, Path(check) / "published")
+
+
+def _project_trees(data):
+    """Serialized compound timelines share the directory of the outer .lumen."""
+    yield data
+    for spec in data.get("compounds", ()):
+        yield from _project_trees(spec["sub_project"])
+
+
+def _serialized_paths(data):
+    for tree in _project_trees(data):
+        for media in tree.get("media", ()):
+            if not media.get("compound_id") and not str(media.get("path", "")).startswith("compound://"):
+                yield media, "path"
+        for clip in (*tree.get("clips", ()), *tree.get("effect_clips", ())):
+            grade = clip.get("grade")
+            if grade and grade.get("lut_path"):
+                yield grade, "lut_path"
+        for overlay in tree.get("overlays", ()):
+            yield overlay, "asset_path"
+        style = tree.get("caption_style")
+        if style and style.get("font_directory"):
+            yield style, "font_directory"
 
 
 def _relative_path(path: str, base: Path) -> str:
@@ -2153,6 +2262,9 @@ class Editor:
                     self._sync_solo_edits(before, soundtrack_splits)
                 if self.project.audio_crossfades and self.project.audio_crossfades == before.audio_crossfades:
                     live = {c.id: c for c in self.project.clips}
+                    if any(live[key].speed != 1 for xf in before.audio_crossfades if xf.mode == 'overlap'
+                           for key in (xf.left_clip_id, xf.right_clip_id) if key in live):
+                        raise ValueError("Remove the audio crossfade before moving or trimming its clips")
                     self.project.audio_crossfades = [
                         xf for xf in self.project.audio_crossfades
                         if (xf.left_clip_id in live and xf.right_clip_id in live
@@ -2216,6 +2328,7 @@ class Editor:
         for name, references in (
                 ("clip_groups", lambda value: set(value.clip_ids)),
                 ("av_links", lambda value: set(value.clip_ids)),
+                ("audio_crossfades", lambda value: {value.left_clip_id, value.right_clip_id}),
                 ("video_transitions", lambda value: {value.left_clip_id, value.right_clip_id})):
             old = [value for value in getattr(before, name) if ids & references(value)]
             new = [value for value in getattr(after, name) if ids & references(value)]
@@ -2616,11 +2729,15 @@ class Editor:
             return candidate
         return self._commit(change)
 
-    def set_canvas_size(self, width: int, height: int) -> None:
+    @staticmethod
+    def _validate_canvas_size(width: int, height: int) -> None:
         if (type(width) is not int or type(height) is not int
                 or width < 2 or height < 2 or width % 2 or height % 2
                 or width > 7680 or height > 7680):
             raise ValueError("Canvas width and height must be even integers between 2 and 7680")
+
+    def set_canvas_size(self, width: int, height: int) -> None:
+        self._validate_canvas_size(width, height)
         if (self.project.width, self.project.height) == (width, height) and not self.project.auto_match_first_clip:
             return
         def change():
@@ -2629,6 +2746,191 @@ class Editor:
             self.project.auto_match_first_clip = False
             self.project.validate()
         self._commit(change)
+
+    def check_auto_reframe(self, clip_id: str, width: int, height: int) -> None:
+        """Preflight both before decoding and at the transaction boundary."""
+        self._assert_owner()
+        self._validate_canvas_size(width, height)
+        clip = self._clip(clip_id)
+        media = next(m for m in self.project.media if m.id == clip.media_id)
+        if (not self.project.is_video_track(clip.track) or not media.has_video
+                or media.compound_id or not media.width or not media.height):
+            raise ValueError("Select one original video clip for Auto-Reframe.")
+        if self.project.is_track_edit_locked(clip.track):
+            raise ValueError("Track is edit-locked. Unlock the track before editing it.")
+        if ((width, height) != (self.project.width, self.project.height)
+                and any(self.project.is_track_edit_locked(c.track) for c in self.project.clips)):
+            raise ValueError("Unlock populated tracks before changing project dimensions or frame rate")
+        if (clip.motion_keyframes or clip.transform.x or clip.transform.y
+                or clip.transform.scale != 1 or clip.composite.split_side
+                or clip.composite.transparent_outside_transform):
+            raise ValueError("Existing motion or picture-in-picture framing is protected. Choose a clip without these edits.")
+        # These operations change the visible foreground before the transform.
+        # Do not track the untouched decoder frame on their behalf.
+        from .foreground_matting import cutout_spans
+        if (clip.stabilization.enabled or clip.frame_interpolation != "none"
+                or clip.composite.blend_mode != "normal" or clip.mask.is_active()
+                or clip.spatial_key.is_active() or cutout_spans(self.project, clip)
+                or any(e.enabled and e.amount > 0 and (e.kind.startswith("chroma_key")
+                       or e.kind in ("mirror_split", "fisheye_lens")) for e in clip.effects)
+                or any(clip_id in (t.left_clip_id, t.right_clip_id) for t in self.project.video_transitions)):
+            raise ValueError("Auto-Reframe cannot combine with transitions, stabilization, interpolation, masks, keying, blending, fisheye or mirror split.")
+        if clip.duration > 18000:
+            raise ValueError("Track up to 18000 frames at once.")
+
+    def apply_auto_reframe(self, clip_id: str, keys: list[ClipMotionKeyframe],
+                           width: int, height: int, *, on_changed=None) -> bool:
+        """Publish only canvas and selected motion, including one Undo record."""
+        self.check_auto_reframe(clip_id, width, height)
+        validate_motion_keyframes(keys)
+        clip = self._clip(clip_id)
+        error = "Invalid Auto-Reframe result. Analyze the selected clip again."
+        if (not keys or keys[0].frame != 0 or keys[-1].frame != clip.duration - 1
+                or any(k.opacity != clip.composite.opacity or k.scale < 1
+                       or k.scale != keys[0].scale for k in keys)):
+            raise ValueError(error)
+
+        # Work on a detached project even when the last validation/GUI update
+        # fails. Do not leave a partially edited object with another owner.
+        current = self.project
+        candidate = deepcopy(current)
+        if (candidate.width, candidate.height) != (width, height):
+            candidate.width, candidate.height = width, height
+            candidate.auto_match_first_clip = False
+        selected = next(c for c in candidate.clips if c.id == clip_id)
+        selected.motion_keyframes = deepcopy(keys)
+
+        def change():
+            self._project = deepcopy(candidate)
+
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            revision, undo_size, redo = self.revision, len(self._undo), self._redo.copy()
+            try:
+                self._commit(change)
+                self.__transaction_active = True
+                if on_changed is not None:
+                    on_changed()
+                if self.project != candidate or self.revision != revision + 1:
+                    raise ValueError(error)
+            except BaseException:
+                self._project = current
+                del self._undo[undo_size:]
+                self._redo[:] = redo
+                self.revision = revision
+                raise
+            finally:
+                self.__transaction_active = False
+        return True
+
+    def apply_movie_draft(self, draft: Project, *, on_changed=None) -> None:
+        """Replace the timeline with one generated movie, preserving this session.
+
+        Reconstruct only the records emitted by the movie builders. In particular
+        the sole structural audio change allowed here is a complete soundtrack
+        replacing the original sound of every picture in the new sequence.
+        """
+        from .source_overwrite import complete_source_frames
+
+        self._assert_owner()
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            error = "Movie draft is incompatible with this project."
+            current = self.project
+            if type(draft) is not Project or draft is current:
+                raise ValueError(error)
+            if (any(current.track_edit_locks) or current.solo_track_id is not None
+                    or current.muted_tracks or current.track_clip_mutes or current.solo_original_mutes):
+                raise ValueError("Unlock all tracks and turn off track mute and solo before replacing the timeline.")
+            # Validate detached snapshots. Project.validate canonicalizes some
+            # values, and validating a failed request must leave no live edits.
+            before = deepcopy(current)
+            before.validate()
+            before._validate_soundtrack_beats()
+            draft = deepcopy(draft)
+            draft.validate()
+            draft._validate_soundtrack_beats()
+            if ((draft.fps_num, draft.fps_den) != (before.fps_num, before.fps_den)
+                    or any(n % 2 or not 2 <= n <= 7680 for n in (draft.width, draft.height))):
+                raise ValueError(error)
+            sources = {m.id: m for m in before.media}
+            if any(m.compound_id or sources.get(m.id) != m for m in draft.media):
+                raise ValueError("The source project changed. Generate the draft again from the current project.")
+
+            # A fresh default project is the allowlist for all other fields.
+            # This cannot import arbitrary assets, links, groups, LUTs or tracks.
+            expected = Project(name=draft.name, width=draft.width, height=draft.height,
+                               fps_num=draft.fps_num, fps_den=draft.fps_den, media=draft.media)
+            music = draft.clips[-1] if draft.clips and draft.clips[-1].track == expected.audio_tracks[0] else None
+            pictures = draft.clips[:-1] if music else draft.clips
+            if not pictures:
+                raise ValueError(error)
+            cursor = 0
+            for c in pictures:
+                source = sources[c.media_id]
+                if c.source_out > complete_source_frames(source, before.fps):
+                    raise ValueError(error)
+                piece = Clip(c.id, source.id, expected.video_tracks[0], cursor,
+                             c.source_in, c.duration, source_audio_enabled=music is None)
+                piece.grade.input_encoding = source.input_encoding
+                expected.clips.append(piece)
+                cursor = piece.end
+            if music:
+                expected.clips.append(Clip(music.id, music.media_id, expected.audio_tracks[0], 0, 0, cursor))
+            for cue in draft.captions:
+                if cue.end > cursor:
+                    raise ValueError(error)
+                expected.captions.append(Caption(cue.id, cue.start, cue.duration, cue.text, cue.language))
+            for marker in draft.timeline_markers:
+                if music is None or marker.soundtrack_clip_id != music.id:
+                    raise ValueError(error)
+                expected.timeline_markers.append(marker)
+            if draft != expected:
+                raise ValueError(error)
+
+            # Retain library, bins, compounds, named source ranges, custom lane
+            # IDs, mixer, caption styling and private save/derived-media state.
+            candidate = deepcopy(before)
+            candidate.width, candidate.height = draft.width, draft.height
+            candidate.auto_match_first_clip = False
+            candidate.clip_groups, candidate.av_links = [], []
+            candidate.video_transitions, candidate.audio_crossfades = [], []
+            candidate.overlays, candidate.effect_clips = [], []
+            ids = {c.id: uuid4().hex for c in expected.clips}
+            candidate.clips = [
+                replace(c, id=ids[c.id], track=(candidate.audio_tracks[0]
+                        if expected.is_audio_track(c.track) else candidate.video_tracks[0]))
+                for c in expected.clips
+            ]
+            candidate.captions = [replace(c, id=uuid4().hex) for c in expected.captions]
+            candidate.timeline_markers = [
+                replace(m, id=uuid4().hex, soundtrack_clip_id=ids[m.soundtrack_clip_id])
+                for m in expected.timeline_markers
+            ]
+            self._guard_track_edit_locks(before, candidate)
+            candidate.validate()
+            candidate._validate_soundtrack_beats()
+
+            # The notifier sees the committed revision and the new Undo state.
+            # Keep the original objects untouched until notification succeeds.
+            undo, redo, revision = self._undo, self._redo, self.revision
+            self.__transaction_active = True
+            try:
+                self._project = deepcopy(candidate)
+                self._undo, self._redo = [*undo, before], []
+                self.revision = revision + 1
+                if on_changed is not None:
+                    on_changed()
+                if self.project != candidate:
+                    raise ValueError(error)
+            except BaseException:
+                self._project = current
+                self._undo, self._redo, self.revision = undo, redo, revision
+                raise
+            finally:
+                self.__transaction_active = False
 
     def set_project_format(
         self,
@@ -4285,6 +4587,7 @@ class Editor:
             "audio_gain_keyframes", "transform", "composite",
             "gain_db", "fade_in", "fade_out",
             "beauty", "frame_interpolation", "mask", "spatial_key",
+            "enabled", "color_label", "optics", "motion_blur_shutter", "audio_fx_rack",
         }
         if not updates:
             return []
@@ -4553,6 +4856,14 @@ class Editor:
                     value = ClipMask.from_dict(value)
                 if key == "spatial_key" and isinstance(value, dict):
                     value = SpatialKeySettings.from_dict(value)
+                if key == "audio_fx_rack" and isinstance(value, dict):
+                    from .audio_fx_rack import AudioFxRack
+                    value = AudioFxRack.from_dict(value)
+                if key == "motion_blur_shutter":
+                    value = float(value)
+                if key == "optics" and isinstance(value, dict):
+                    from .cinema_optics import CinemaOpticsSettings
+                    value = CinemaOpticsSettings.from_dict(value)
                 if key == "motion_keyframes" and isinstance(value, list):
                     value = [ClipMotionKeyframe.from_dict(item) if isinstance(item, dict) else item
                              for item in value]
@@ -4566,6 +4877,69 @@ class Editor:
                 clip.beauty = preserved_beauty
             return clip
         return self._commit(change)
+
+    def apply_object_tracking(self, clip_id: str, kind: str, target_id: str, changes: dict,
+                              *, on_changed=None) -> bool:
+        """Publish one checked binding and refresh, or retain the old project and history."""
+        self._assert_owner()
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            clip = self._clip(clip_id)
+            self.guard_track_editable(clip.track)
+            error = "The tracking path does not match the clip."
+            if not self.project.is_video_track(clip.track) or type(changes) is not dict:
+                raise ValueError(error)
+            if kind == 'mask_position' and target_id == clip_id:
+                mask = changes.get('mask')
+                if (not clip.mask.is_active() or clip.mask.center_keys or clip.mask.rotation
+                        or type(mask) is not ClipMask or not mask.center_keys
+                        or replace(mask, center_keys=[]) != clip.mask):
+                    raise ValueError(error)
+                update, allowed = self.update_clip, {'mask'}
+            elif kind == 'mask' and target_id == clip_id:
+                if not clip.mask.is_default():
+                    raise ValueError('This clip already has a mask. Existing settings will not be replaced.')
+                update, allowed = self.update_clip, {'mask'}
+            elif kind == 'caption':
+                if self._caption(target_id).tracking_keyframes:
+                    raise ValueError('This caption already has tracking keys. Choose a different caption.')
+                update, allowed = self.update_caption, {'pos_x', 'pos_y', 'tracking_keyframes'}
+            elif kind == 'overlay':
+                keys = self._overlay(target_id).keyframes
+                if len(keys) != 1 or keys[0].frame != 0:
+                    raise ValueError('This sticker already has motion keys. Choose a static sticker.')
+                update, allowed = self.update_overlay, {'keyframes'}
+            else:
+                raise ValueError(error)
+            if set(changes) != allowed:
+                raise ValueError(error)
+
+            # Exercise the existing update validation on a detached project.
+            # No observer retaining the previous live object sees a failed edit.
+            current, revision = self.project, self.revision
+            undo_size, redo = len(self._undo), self._redo.copy()
+            try:
+                self._project = deepcopy(current)
+                update(target_id, **changes)
+                if self.revision == revision:
+                    self._project = current
+                    return False
+                self.__transaction_active = True
+                expected = deepcopy(self.project)
+                if on_changed is not None:
+                    on_changed()
+                if self.project != expected or self.revision != revision + 1:
+                    raise ValueError(error)
+            except BaseException:
+                self._project = current
+                del self._undo[undo_size:]
+                self._redo[:] = redo
+                self.revision = revision
+                raise
+            finally:
+                self.__transaction_active = False
+        return True
 
     def convert_clip_motion_to_static(self, clip_id: str, frame: int | Fraction) -> Clip:
         """Freeze evaluated local-frame geometry/opacity and clear keys in one undo.
@@ -4962,6 +5336,8 @@ class Editor:
             if left.track != right.track or left.end != right.start:
                 raise ValueError("Audio crossfade requires directly adjacent clips on the same track")
             self.guard_track_editable(left.track)
+            if left.muted or right.muted:
+                raise ValueError(MUTED)
             self.project.audio_crossfades = [
                 xf for xf in self.project.audio_crossfades
                 if not (xf.left_clip_id == left.id and xf.right_clip_id == right.id)
@@ -4971,12 +5347,42 @@ class Editor:
                 track=left.track,
                 left_clip_id=left.id,
                 right_clip_id=right.id,
-                duration_frames=int(duration_frames),
-                curve=str(curve),
+                duration_frames=duration_frames,
+                curve=curve, mode="overlap",
             )
             self.project.audio_crossfades.append(xf)
             return xf
         return self._commit(change)
+
+    def publish_audio_crossfade(self, candidate, *, on_changed):
+        """Commit only the checked edit. Restore history if the UI cannot refresh."""
+        self._assert_owner()
+        with self._lock:
+            if self.__transaction_active:
+                raise ValueError("Nested editor transactions are not supported")
+            current = self.project
+            revision, undo_size, redo = self.revision, len(self._undo), self._redo.copy()
+            def change():
+                for xf in (*current.audio_crossfades, *candidate.audio_crossfades):
+                    if xf not in current.audio_crossfades or xf not in candidate.audio_crossfades:
+                        self.guard_track_editable(xf.track)
+                self._project = replace(deepcopy(current), audio_crossfades=list(candidate.audio_crossfades))
+            try:
+                self._commit(change)
+                if self.project != candidate or self.revision != revision + 1:
+                    raise ValueError("Audio crossfade edit is stale.")
+                self.__transaction_active = True
+                on_changed()
+                if self.project != candidate:
+                    raise ValueError("Audio crossfade edit is stale.")
+            except BaseException:
+                self._project = current
+                self.revision = revision
+                del self._undo[undo_size:]
+                self._redo[:] = redo
+                raise
+            finally:
+                self.__transaction_active = False
 
     def remove_audio_crossfade(self, crossfade_id: str) -> None:
         """Remove an audio crossfade in one Undo step."""

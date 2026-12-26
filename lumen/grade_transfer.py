@@ -21,10 +21,15 @@ MAX_LUT_BYTES = 64 * 1024 * 1024
 _CREATIVE_FIELDS = frozenset(field.name for field in fields(Grade)) - {'input_encoding'}
 
 
+class GradeLUTError(ValueError):
+    """A source LUT could not be snapshotted for a safe transfer."""
+
+
 @dataclass(frozen=True)
 class LUTIdentity:
     resolved_path: str
     sha256: str
+    declared_rec709: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,7 +62,7 @@ def _picture_clip(project: Project, clip_id: str):
 
 
 def _changed_lut(before, after, *, stage):
-    error = ValueError('Grade LUT changed while it was being read. Try copying the grade again.')
+    error = GradeLUTError('Grade LUT changed while it was being read. Try copying the grade again.')
     names = ('st_dev', 'st_ino', 'st_mode', 'st_size', 'st_mtime_ns',
              'st_ctime_ns', 'st_birthtime_ns')
     # Report field differences, never paths, file IDs, or LUT contents.
@@ -80,14 +85,14 @@ def _read_lut_identity(path: str) -> LUTIdentity:
     """
     if (not isinstance(path, str) or not path or path.startswith(('//', '\\\\'))
             or '://' in path or any(ord(char) < 32 for char in path)):
-        raise ValueError('Grade LUT must be a local regular .cube file.')
+        raise GradeLUTError('Grade LUT must be a local regular .cube file.')
     try:
         source = Path(path).expanduser().resolve(strict=True)
         before = source.stat()
         if source.suffix.lower() != '.cube' or not stat.S_ISREG(before.st_mode):
-            raise ValueError('Grade LUT must be a local regular .cube file.')
+            raise GradeLUTError('Grade LUT must be a local regular .cube file.')
         if before.st_size > MAX_LUT_BYTES:
-            raise ValueError('Grade LUT exceeds 64 MiB.')
+            raise GradeLUTError('Grade LUT exceeds 64 MiB.')
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
         descriptor = os.open(source, flags)
         try:
@@ -102,23 +107,26 @@ def _read_lut_identity(path: str) -> LUTIdentity:
             payload = stream.read(MAX_LUT_BYTES + 1)
             after = os.fstat(stream.fileno())
         if len(payload) > MAX_LUT_BYTES:
-            raise ValueError('Grade LUT exceeds 64 MiB.')
+            raise GradeLUTError('Grade LUT exceeds 64 MiB.')
         if not same_file_state(opened, after):
             raise _changed_lut(opened, after, stage='descriptor_after_read')
         current = source.stat()
         if not same_file_state(before, current):
             raise _changed_lut(before, current, stage='path_after_read')
         if str(Path(path).expanduser().resolve(strict=True)) != str(source):
-            raise ValueError('Grade LUT changed while it was being read. Try copying the grade again.')
+            raise GradeLUTError('Grade LUT changed while it was being read. Try copying the grade again.')
     except (OSError, RuntimeError) as exc:
-        raise ValueError('Cannot read the grade LUT. Locate the original .cube file and copy the grade again.') from exc
+        raise GradeLUTError('Cannot read the grade LUT. Locate the original .cube file and copy the grade again.') from exc
     try:
         # The owned parser is cached by bytes and never rereads the path.
-        from .color import _load_cube
-        _load_cube(payload)
+        from .color import _load_cube, require_look
+        from .lut_contract import LUTDomainError
+        cube = require_look(_load_cube(payload))
+    except LUTDomainError as exc:
+        raise GradeLUTError(str(exc)) from exc
     except (ValueError, UnicodeError, OverflowError) as exc:
-        raise ValueError('Grade LUT is invalid. Choose a valid 3D .cube file and copy the grade again.') from exc
-    return LUTIdentity(str(source), hashlib.sha256(payload).hexdigest())
+        raise GradeLUTError('Grade LUT is invalid. Choose a valid 3D .cube file and copy the grade again.') from exc
+    return LUTIdentity(str(source), hashlib.sha256(payload).hexdigest(), cube.look_domain == 'rec709')
 
 
 def copy_grade(project: Project, clip_id: str) -> CopiedGrade:
@@ -142,6 +150,12 @@ def grade_for_paste(project: Project, clip_id: str, copied: CopiedGrade | None) 
     candidate = deepcopy(project)
     next(item for item in candidate.clips if item.id == clip_id).grade = grade
     candidate.validate()
+    verify_copied_lut(grade, copied)
+    return grade
+
+
+def verify_copied_lut(grade: Grade, copied: CopiedGrade) -> None:
+    """Recheck the assigned source file once, even if the look is bypassed."""
     if grade.lut_path:
         if not isinstance(copied.lut_identity, LUTIdentity):
             raise ValueError('Copied grade LUT identity is missing. Copy the grade again.')
@@ -149,7 +163,6 @@ def grade_for_paste(project: Project, clip_id: str, copied: CopiedGrade | None) 
             raise ValueError('Copied grade LUT has changed or moved. Restore the original file or copy the grade again.')
     elif copied.lut_identity is not None:
         raise ValueError('Copied grade data is invalid. Copy the grade again.')
-    return grade
 
 
 def paste_grade(editor: Editor, clip_id: str, copied: CopiedGrade | None) -> bool:

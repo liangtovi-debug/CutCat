@@ -10,7 +10,8 @@ from uuid import uuid4
 
 import pytest
 
-from lumen.model import (Clip, Editor, Media, Project, SPLIT_SCREEN_VERSION,
+from project_schema_fixture import FUTURE_PROJECT_VERSION
+from lumen.model import (Clip, Editor, Media, Project,
                          SOUNDTRACK_BEAT_VERSION, VERSION)
 from lumen.project_recovery import RecoveryStore
 from lumen.timeline_markers import (TimelineMarker, TIMELINE_MARKER_COLORS,
@@ -72,7 +73,7 @@ def test_current_field_required_forward_fence_and_default_list_independent():
     assert b.timeline_markers==[]
     value=a.to_dict();value.pop('timeline_markers')
     with pytest.raises(ValueError,match='require timeline markers'):Project.from_dict(value)
-    value=b.to_dict();value['version']=SPLIT_SCREEN_VERSION+1
+    value=b.to_dict();value['version']=FUTURE_PROJECT_VERSION
     with pytest.raises(ValueError,match='Unsupported'):Project.from_dict(value)
     assert Project.__match_args__[17:21] == ('timeline_markers', 'av_links', 'video_tracks', 'audio_tracks')
 

@@ -17,6 +17,9 @@ def configure_vision_workers():
 
 def main(argv=None):
     args = list(argv or sys.argv)
+    if len(args) == 3 and args[1] == '--lumen-measured-pulse' and sys.platform == 'darwin':
+        from .rhythm_worker import isolated_main
+        return isolated_main(args[2:])
     if len(args) == 3 and args[1] == '--lumen-public-music':
         from .audio_music_worker import main as worker_main
         return worker_main(args[2:])

@@ -3,7 +3,7 @@
 2. Final composite still preview & PNG frame export
 3. Range playback preview (Spacebar local render)
 4. Full RenderEngine MP4 export & cache fingerprint isolation
-5. Every single one of the 15 Wink beauty sliders independently produces a real visual effect
+5. Every single one of the 35 Wink beauty sliders independently produces a real visual effect
 """
 from __future__ import annotations
 
@@ -33,6 +33,18 @@ from lumen.range_preview import capture_range_preview
 from lumen.render import RenderEngine
 from lumen.source_playback import capture_scrub_frame, clear_realtime_caches
 from lumen.ui import MainWindow
+
+
+@pytest.fixture(autouse=True)
+def synthetic_landmarks(monkeypatch):
+    # The procedural ellipse has no detected face. Give it the authored
+    # landmarks, rather than relying on a skin-colour guess. The no-face
+    # contract is tested separately with the real detector.
+    from lumen.face_detect import DetectedFace
+    f = DetectedFace(0, 104, 18, 112, 126, (142, 72), (178, 72),
+                     (160, 86), (146, 103), (174, 103), .99)
+    monkeypatch.setattr('lumen.beauty.detect_faces_rgb_u8',
+                       lambda pixels, **kw: (f.scaled(pixels.shape[1]/320, pixels.shape[0]/180),))
 
 
 def _synthetic_portrait_frame(width: int = 320, height: int = 180) -> tuple[np.ndarray, dict[str, np.ndarray]]:

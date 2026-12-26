@@ -17,6 +17,7 @@ from . import color
 from .media import (
     APPLE_CUSTOM_GAMMA_TAG, apple_log_stream_with_range, ffmpeg_binary, ffprobe_binary,
 )
+from .log_axis import decoder_options, rgb_permutation
 from .color_source import APPLE_LOG_ENCODING, source_color_from_stream
 
 
@@ -25,7 +26,7 @@ def read_source_color(source, timeout, error_type, input_encoding="rec709", *, r
     entries = 'stream=pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data'
     if input_encoding == APPLE_LOG_ENCODING:
         # Include only the relevant MOV tag; ordinary SDR probes are unchanged.
-        entries += f':stream=codec_name,codec_tag_string:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
+        entries += f':stream=codec_name,codec_tag_string:stream_tags=rotate:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
     try:
         result = (run_process or subprocess.run)([
             ffprobe_binary(), '-v', 'error', '-select_streams', 'V:0',
@@ -98,26 +99,22 @@ def source_rgb_filters(source, timeout, error_type, source_color=None):
             return _expand_rgb16()
         return ['format=rgb48le']
     return [f'zscale=matrixin={info.matrix}:matrix=gbr:rangein={info.range}:range=full',
-            'format=gbrp16le', 'format=rgb48le']
+            'format=gbrp16le', *rgb_permutation(info.log_turn), 'format=rgb48le']
 
 
 def fitted_picture_filters(width, height, source_color=None):
     """Fit the decoder's display-oriented source to the canvas before padding."""
-    if source_color is not None and source_color.is_rgb and source_color.range == 'limited':
-        # Stay planar for both resizes. swscale's RGB48 resize may perturb
-        # constant 16-bit patches by dozens of code values on Windows.
-        w, h = int(width), int(height)
-        if w < 1 or h < 1:
-            raise ValueError('Invalid picture dimensions')
-        return [
-            'format=gbrp16le', "zscale=w='max(1,trunc(iw*sar))':h=ih", 'setsar=1',
-            f"zscale=w='max(1,min({w},round({h}*iw/ih)))':h='max(1,min({h},round({w}*ih/iw)))'",
-            'format=gbrp16le', 'format=rgb48le',
-        ]
-    return ['scale=w=iw*sar:h=ih:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-            'format=rgb48le', 'setsar=1',
-            f'scale={width}:{height}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:out_range=full',
-            'format=rgb48le']
+    # source_rgb_filters has already applied matrix and range conversion.
+    # swscale can internally go through YUV when resizing packed RGB48,
+    # changing even solid colours. Stay planar for both RGB16 resizes.
+    w, h = int(width), int(height)
+    if w < 1 or h < 1:
+        raise ValueError('Invalid picture dimensions')
+    return [
+        'format=gbrp16le', "zscale=w='max(1,trunc(iw*sar))':h=ih", 'setsar=1',
+        f"zscale=w='max(1,min({w},round({h}*iw/ih)))':h='max(1,min({h},round({w}*ih/iw)))'",
+        'format=gbrp16le', 'format=rgb48le',
+    ]
 
 
 def decoder_identity(cancel, error_type, cancelled_type):
@@ -141,7 +138,7 @@ def decoder_identity(cancel, error_type, cancelled_type):
 
 
 def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
-                        error_type, cancelled_type):
+                        error_type, cancelled_type, *, bounded_input=False):
     """Measure the actual unpadded decoder geometry without guessing SAR/rotation.
 
     FFmpeg resolves its own autorotation, scale-expression truncation and aspect
@@ -149,6 +146,11 @@ def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
     its pixel payload is discarded and is never used as a restoration input.
     Both the probe and the delivered decoder use the identical spatial chain.
     """
+    restrictions = []
+    if bounded_input:
+        from .source_viewer import MAX_SOURCE_PIXELS, SAFE_INPUT_FORMATS
+        restrictions = ['-format_whitelist', SAFE_INPUT_FORMATS, '-max_pixels', str(MAX_SOURCE_PIXELS),
+                        '-filter_threads', '1']
     began = time.monotonic()
     process = None
     with tempfile.TemporaryFile() as result, tempfile.TemporaryFile() as log:
@@ -157,7 +159,8 @@ def active_picture_size(source, spatial_filters, width, height, timeout, cancel,
                 raise cancelled_type('Render cancelled.')
             process = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1',
-                '-protocol_whitelist', 'file,pipe', '-i', str(source), '-map', '0:V:0', '-an',
+                '-protocol_whitelist', 'file,pipe',
+                *restrictions, *decoder_options(spatial_filters), '-i', str(source), '-map', '0:V:0', '-an',
                 '-vf', ','.join(spatial_filters), '-frames:v', '1', '-c:v', 'rawvideo',
                 '-threads', '1', '-pix_fmt', 'rgb48le', '-f', 'framecrc', 'pipe:1'],
                 stdout=result, stderr=log)
@@ -226,7 +229,8 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                   decode_size=None, pre_grade_transform=None, normalized_transform=None,
                   post_grade_transform=None,
                   preserve_decoded_frames=False, output_frame_offset=0, bounded_preview=False,
-                  input_seek_seconds=None, input_duration_seconds=None, alpha_transform=None):
+                  input_seek_seconds=None, input_duration_seconds=None, alpha_transform=None,
+                  expected_frames=None, output_fd=None):
     """Preserve compiler frame selection, grading one RGB48 frame at a time."""
     processes = []
     finished = threading.Event()
@@ -276,7 +280,7 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                 seek_args += ['-t', format(float(input_duration_seconds), '.12g')]
             decoder = subprocess.Popen([
                 ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', decode_threads,
-                '-protocol_whitelist', 'file,pipe', *seek_args, '-i', str(source),
+                '-protocol_whitelist', 'file,pipe', *seek_args, *decoder_options(trim_filters), '-i', str(source),
                 '-map', '0:V:0', '-an', '-vf', ','.join(trim_filters + ['format=rgb48le']),
                 '-threads', '1', *(['-fps_mode', 'passthrough'] if preserve_decoded_frames else []),
                 '-f', 'rawvideo', '-pix_fmt', 'rgb48le', 'pipe:1'],
@@ -290,8 +294,9 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                 '-protocol_whitelist', 'file,pipe', '-i', 'pipe:0', '-an', '-c:v', 'ffv1', '-level', '3',
                 '-pix_fmt', 'gbrap16le' if alpha_transform else 'gbrp16le', '-threads', '1', '-color_range', 'pc',
                 '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'rgb',
-                '-f', 'matroska', str(target)],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_log)
+                '-f', 'matroska', str(target) if output_fd is None else f'/dev/fd/{output_fd}'],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encode_log,
+                **({'pass_fds': (output_fd,)} if output_fd is not None else {}))
             processes.append(encoder)
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()
@@ -376,6 +381,8 @@ def grade_segment(source, target, grade, width, height, trim_filters, rate,
                     emitted += 1
             if requested is not None and wanted is not None:
                 raise error_type('Source ended before the requested retime frame.')
+            if expected_frames is not None and emitted != expected_frames:
+                raise error_type('PNG sequence frame data or count is invalid.')
             if emitted == 0:
                 raise error_type('No picture frames were decoded for this clip.')
             encoder.stdin.close()

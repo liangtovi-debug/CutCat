@@ -160,6 +160,22 @@ class _WrappedCaptionNote(QLabel):
         self._fit_wrapped_height()
 
 
+class _InspectorNote(_WrappedCaptionNote):
+    """Keep guidance in view when neighboring tools make the inspector pan."""
+    def __init__(self, text, scroll):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self._pan = scroll.horizontalScrollBar()
+        self._pan.valueChanged.connect(self._fit_viewport)
+        self._pan.rangeChanged.connect(self._fit_viewport)
+
+    def _fit_viewport(self, *_):
+        left = self._pan.value()
+        self.setContentsMargins(left, 0, self._pan.maximum() - left, 0)
+        self._fit_wrapped_height()
+
+
 class VoiceComboBox(QComboBox):
     """Documented IDs only; value/setValue retain old programmatic UI callers."""
     def value(self):
@@ -312,9 +328,52 @@ class _CaptionStylePreviewWidget(QWidget):
             painter.restore()
 
 
+def _animation_options():
+    """Shared persistent ID, card title and full description."""
+    return (
+        ('none', tr('Static'), tr('None (Static)')),
+        ('fade', tr('Fade'), tr('Fade In & Out')),
+        ('slide_up', tr('Slide Up'), tr('Slide Up')),
+        ('slide_down', tr('Slide Down'), tr('Slide Down')),
+        ('pop_in', tr('Pop Bounce'), tr('Pop Bounce')),
+        ('typewriter', tr('Typewriter'), tr('Typewriter')),
+        ('slide_left', tr('Slide Left'), tr('Slide Left')),
+        ('slide_right', tr('Slide Right'), tr('Slide Right')),
+        ('zoom_in', tr('Zoom In'), tr('Zoom In')),
+        ('glitch_in', tr('Glitch'), tr('Glitch Flicker')),
+        ('karaoke', tr('Karaoke'), tr('Karaoke Highlight')),
+    )
+
+
+@dataclass(frozen=True)
+class _CueFields:
+    start: int
+    duration: int
+    text: str
+    language: str
+    layer: int
+    easing: str
+
+    @classmethod
+    def saved(cls, cue):
+        if cue is None:
+            return cls(0, 60, '', 'und', 0, 'ease-out')
+        return cls(cue.start, cue.duration, cue.text, cue.language, cue.layer, cue.slide_easing)
+
+
+@dataclass(frozen=True)
+class _CueDraft:
+    original: _CueFields
+    fields: _CueFields
+    anchor: int
+    position: int
+
+
 class CaptionPanelMixin:
     def build_caption_panel(self):
-        self._caption_fields_editor = None
+        self._caption_session = None
+        self._caption_drafts: dict[str | None, _CueDraft] = {}
+        self._caption_fields_style = None
         self._caption_fields_cue = None
         scroll = QScrollArea(); scroll.setWidgetResizable(True)
         panel = QWidget(); layout = QVBoxLayout(panel); scroll.setWidget(panel)
@@ -416,6 +475,12 @@ class CaptionPanelMixin:
         for title, action in [(tr('Add'), self.add_caption), (tr('Update'), self.update_caption), (tr('Delete'), self.delete_caption)]:
             row.addWidget(self._button(title, action))
         layout.addLayout(row)
+        self.caption_resume_new = self._button(tr('Resume new subtitle'), self._resume_new_caption)
+        self.caption_resume_new.hide()
+        layout.addWidget(self.caption_resume_new)
+        self.caption_draft_note = _InspectorNote(tr('Drafts last only in this session. Click Add or Update for each subtitle before saving.'), scroll)
+        self.caption_draft_note.hide()
+        layout.addWidget(self.caption_draft_note)
         row = QHBoxLayout(); row.addWidget(self._button(tr('Import SRT…'), self.import_srt)); row.addWidget(self._button(tr('Export SRT…'), self.export_srt)); layout.addLayout(row)
         layout.addWidget(self._button(tr('Auto-split long captions'), self.auto_split_long_captions_ui))
         style = QGroupBox(tr('Subtitle appearance')); sf = QFormLayout(style)
@@ -479,20 +544,8 @@ class CaptionPanelMixin:
         self.caption_animation = QComboBox()
         self.caption_animation.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.caption_animation.setMinimumContentsLength(6)
-        for anim_label, anim_key in (
-            ('None (Static)', 'none'),
-            ('Fade In & Out', 'fade'),
-            ('Slide Up', 'slide_up'),
-            ('Slide Down', 'slide_down'),
-            ('Pop Bounce', 'pop_in'),
-            ('Typewriter', 'typewriter'),
-            ('Slide Left', 'slide_left'),
-            ('Slide Right', 'slide_right'),
-            ('Zoom In', 'zoom_in'),
-            ('Glitch Flicker', 'glitch_in'),
-            ('Karaoke Highlight', 'karaoke'),
-        ):
-            self.caption_animation.addItem(tr(anim_label), anim_key)
+        for key, _, full in _animation_options():
+            self.caption_animation.addItem(full, key)
         self.caption_animation.setToolTip(tr('Entrance and exit animation applied to subtitles in preview and export (including 10-bit ProRes).'))
         self.caption_animation.currentIndexChanged.connect(self._on_caption_animation_synced)
         self.caption_animation.hide()
@@ -532,6 +585,10 @@ class CaptionPanelMixin:
         sf.addRow(self.caption_animation)
         sf.addRow(QLabel(tr('Subtitle animation')))
         sf.addRow(self.caption_anim_gallery)
+        self.caption_karaoke_note = _InspectorNote(tr(
+            'Highlights use evenly spaced steps across each subtitle (up to 20). Timing is estimated, without speech alignment.'), scroll)
+        self.caption_karaoke_note.hide()
+        sf.addRow(self.caption_karaoke_note)
         sf.addRow(tr('Animation duration'), self.caption_animation_frames)
         sf.addRow(tr('Font folder'), font_row)
         sf.addRow(tr('Font family'), self.caption_font); sf.addRow(tr('Size · output pixels'), self.caption_size); sf.addRow(tr('Bottom margin'), self.caption_margin)
@@ -556,6 +613,12 @@ class CaptionPanelMixin:
         self.caption_wrap_note = _WrappedCaptionNote(tr('Wrapping affects preview/export only. Original caption/SRT text stays unchanged. Text that cannot fit requires smaller type or shorter cues.'))
         self.caption_wrap_note.setWordWrap(True); sf.addRow(self.caption_wrap_note)
         sf.addRow(self._button(tr('Apply appearance'), self.apply_caption_style)); layout.addWidget(style)
+        self.caption_text.textChanged.connect(self._update_caption_style_preview)
+        for signal in (self.caption_text.textChanged, self.caption_language.textChanged,
+                       self.caption_start.valueChanged, self.caption_duration.valueChanged,
+                       self.caption_layer.currentIndexChanged, self.caption_easing.currentIndexChanged):
+            signal.connect(self._update_caption_draft_note)
+        locale_events.changed.connect(self._update_caption_style_preview)
         asr = QGroupBox(tr('Transcribe locally')); af = QFormLayout(asr)
         note = QLabel(tr('Select a timeline clip and generate editable captions. Audio stays on this device.'))
         note.setWordWrap(True); af.addRow(note)
@@ -664,7 +727,7 @@ class CaptionPanelMixin:
         return next((c for c in self.project.captions if c.id == cid), None)
 
     def refresh_captions(self):
-        same_editor = self._caption_fields_editor is self.editor
+        same_editor = self._caption_session == self.editor.session_id
         selected = self.selected_caption() if same_editor else None
         cid = selected.id if selected else None
         self.caption_list.blockSignals(True); self.caption_list.clear()
@@ -678,7 +741,16 @@ class CaptionPanelMixin:
             if caption.id == cid: self.caption_list.setCurrentItem(item)
         self.caption_list.blockSignals(False)
         self._refresh_caption_find()
+        # A text update, undo or save refreshes the list. Keep any staged
+        # appearance when the underlying global style hasn't changed.
         style = self.project.caption_style
+        if not same_editor or style != self._caption_fields_style:
+            self._load_caption_style(style)
+        self.load_caption()
+        self._update_caption_style_preview()
+
+    def _load_caption_style(self, style):
+        self._caption_fields_style = replace(style)
         self._caption_color_value = style.color.upper()
         self._caption_outline_color_value = style.outline_color.upper()
         self._style_caption_color_button(self.caption_color_button, self._caption_color_value)
@@ -693,14 +765,10 @@ class CaptionPanelMixin:
         self.caption_animation.blockSignals(True)
         self.caption_animation.setCurrentIndex(anim_idx if anim_idx >= 0 else 0)
         self.caption_animation.blockSignals(False)
-        if hasattr(self, 'caption_anim_gallery'):
-            self.caption_anim_gallery.blockSignals(True)
-            self.caption_anim_gallery.setCurrentRow(anim_idx if anim_idx >= 0 else 0)
-            self.caption_anim_gallery.blockSignals(False)
+        self._sync_animation_card()
         self.caption_animation_frames.blockSignals(True)
         self.caption_animation_frames.setValue(getattr(style, 'animation_frames', 8))
         self.caption_animation_frames.blockSignals(False)
-        self.caption_animation_frames.setEnabled((self.caption_animation.currentData() or 'none') != 'none')
         if hasattr(self, 'caption_box_enabled'):
             self.caption_box_enabled.blockSignals(True)
             self.caption_box_enabled.setChecked(bool(getattr(style, 'box_enabled', False)))
@@ -710,8 +778,6 @@ class CaptionPanelMixin:
             self.caption_shadow_enabled.blockSignals(False)
             self._caption_karaoke_color_value = str(getattr(style, 'karaoke_highlight_color', '#FFD84D')).upper()
             self._style_caption_color_button(self.caption_karaoke_color_btn, self._caption_karaoke_color_value)
-        self.load_caption()
-        self._update_caption_style_preview()
 
     def _set_caption_find_rows(self, rows):
         self._caption_find_rows = rows
@@ -814,13 +880,40 @@ class CaptionPanelMixin:
         self.caption_list.scrollToItem(self.caption_list.item(target))
         self.locate_selected_caption()
 
+    def _cue_fields(self):
+        return _CueFields(self.caption_start.value(), self.caption_duration.value(),
+                          self.caption_text.toPlainText(), self.caption_language.text(),
+                          self.caption_layer.currentIndex(), self.caption_easing.currentData())
+
     def _caption_has_unapplied_changes(self):
-        cue = self.selected_caption()
-        saved = (cue.start, cue.duration, cue.text, cue.language) if cue else (0, 60, '', 'und')
-        fields = (self.caption_start.value(), self.caption_duration.value(),
-                  self.caption_text.toPlainText(), self.caption_language.text())
-        return (fields != saved or self.caption_layer.currentIndex() != (cue.layer if cue else 0)
-                or self.caption_easing.currentData() != (cue.slide_easing if cue else 'ease-out'))
+        return self._cue_fields() != _CueFields.saved(self.selected_caption())
+
+    def _resume_new_caption(self):
+        if None not in self._caption_drafts:
+            return
+        self.caption_list.setCurrentRow(-1)
+        # Selecting a clip may already have cleared the list with signals blocked.
+        if self._caption_fields_cue is not None:
+            self.load_caption()
+        self.caption_text.setFocus()
+
+    def _update_caption_draft_note(self, *_):
+        self.caption_resume_new.setVisible(None in self._caption_drafts)
+        pending = bool(self._caption_drafts) or self._cue_fields() != _CueFields.saved(self._caption_fields_cue)
+        self.caption_draft_note.setVisible(pending)
+
+    def _load_cue_fields(self, values, draft=None):
+        self.caption_layer.setCurrentIndex(values.layer)
+        self.caption_easing.setCurrentIndex(self.caption_easing.findData(values.easing))
+        self.caption_start.setValue(values.start)
+        self.caption_duration.setValue(values.duration)
+        self.caption_text.setPlainText(values.text)
+        self.caption_language.setText(values.language)
+        if draft is not None:
+            cursor = self.caption_text.textCursor()
+            cursor.setPosition(draft.anchor)
+            cursor.setPosition(draft.position, cursor.MoveMode.KeepAnchor)
+            self.caption_text.setTextCursor(cursor)
 
     def locate_selected_caption(self):
         if self.closing or not self._preview_tab_is_current():
@@ -837,28 +930,39 @@ class CaptionPanelMixin:
     def load_caption(self, *_):
         caption = self.selected_caption()
         self.caption_locate_button.setEnabled(caption is not None)
-        previous_editor, previous_cue = self._caption_fields_editor, self._caption_fields_cue
-        self._caption_fields_editor = self.editor
+        previous = self._caption_fields_cue
+        previous_id = previous.id if previous else None
+        cid = caption.id if caption else None  # None is the unbound, new-cue form.
+        fresh = self._caption_session != self.editor.session_id
+        original, saved = _CueFields.saved(previous), _CueFields.saved(caption)
+        if fresh:
+            self._caption_drafts.clear()
+            self._caption_session = self.editor.session_id
+        elif previous_id != cid:
+            # Never commit on selection. Save the cursor's direction, too.
+            fields = self._cue_fields()
+            if fields != original:
+                cursor = self.caption_text.textCursor()
+                self._caption_drafts[previous_id] = _CueDraft(original, fields, cursor.anchor(), cursor.position())
+        if self._caption_drafts:
+            # Undo and batch replacement can delete or change a hidden cue.
+            # Never resurrect a stale draft if its ID is subsequently reused.
+            valid = {cue.id for cue in self.project.captions
+                     if (draft := self._caption_drafts.get(cue.id)) and draft.original == _CueFields.saved(cue)}
+            for key in self._caption_drafts.keys() - valid - {None}:
+                del self._caption_drafts[key]
+        # Preserve the live document across unrelated edits and tracking changes.
+        if fresh or previous_id != cid or original != saved:
+            self._caption_fields_cue = replace(caption) if caption else None
+            draft = self._caption_drafts.pop(cid, None)
+            self._load_cue_fields(draft.fields if draft else saved, draft)
+        self._update_caption_draft_note()
         if caption is None:
-            self._caption_fields_cue = None
-            self.caption_layer.setCurrentIndex(0)
-            self.caption_easing.setCurrentIndex(0)
             self.timeline.caption_selection = ""
-            if previous_cue is not None or (previous_editor is not None and previous_editor is not self.editor):
-                self.caption_start.setValue(0); self.caption_duration.setValue(60)
-                self.caption_text.clear(); self.caption_language.setText('und')
             self._sync_caption_position_controls(None)
             if hasattr(self, 'video'):
                 self.video.update()
             return
-        # Keep the live widgets (especially the document, cursor and selection)
-        # when a refresh leaves this cue's committed values unchanged.
-        if previous_editor is not self.editor or caption != previous_cue:
-            self._caption_fields_cue = replace(caption)
-            self.caption_layer.setCurrentIndex(caption.layer)
-            self.caption_easing.setCurrentIndex(self.caption_easing.findData(caption.slide_easing))
-            self.caption_start.setValue(caption.start); self.caption_duration.setValue(caption.duration)
-            self.caption_text.setPlainText(caption.text); self.caption_language.setText(caption.language)
         self.active_selection_type = "caption"; self.clear_clip_selection()
         self.refresh_inspector(); self.refresh_clip_effects()
         self.timeline.caption_selection = caption.id; self.timeline.update()
@@ -948,9 +1052,20 @@ class CaptionPanelMixin:
             if item.data(Qt.ItemDataRole.UserRole) == cid:
                 self.caption_list.setCurrentItem(item); self.load_caption(); break
 
+    def _insert_caption(self, fields):
+        caption = self.edit(lambda: self.editor.add_caption(
+            fields.start, fields.duration, fields.text, fields.language.strip() or 'und',
+            layer=fields.layer, slide_easing=fields.easing))
+        if caption:
+            if self._caption_fields_cue is None:
+                # The new-cue draft has just been committed. Do not stash it
+                # again when the list selects the inserted cue.
+                self._load_cue_fields(_CueFields.saved(None))
+            self.select_caption(caption.id)
+        return caption
+
     def add_caption(self):
-        caption = self.edit(lambda: self.editor.add_caption(self.caption_start.value(), self.caption_duration.value(), self.caption_text.toPlainText(), self.caption_language.text().strip() or 'und', layer=self.caption_layer.currentIndex(), slide_easing=self.caption_easing.currentData()))
-        if caption: self.select_caption(caption.id)
+        self._insert_caption(self._cue_fields())
 
     def update_caption(self):
         caption = self.selected_caption()
@@ -970,7 +1085,7 @@ class CaptionPanelMixin:
         button.setStyleSheet(
             f'QPushButton {{ background: {hex_color}; color: {fg}; '
             'font-family: Consolas, monospace; font-weight: 600; border: 1px solid #3c3857; '
-            'border-radius: 6px; padding: 3px 8px; min-height: 22px; }}'
+            'border-radius: 6px; padding: 3px 8px; min-height: 22px; }'
         )
 
     def _pick_caption_color(self, *, outline: bool):
@@ -992,13 +1107,15 @@ class CaptionPanelMixin:
         if not hasattr(self, 'caption_style_preview'):
             return
         anim_key = self.caption_animation.currentData() if hasattr(self, 'caption_animation') else 'none'
-        if hasattr(self, 'caption_animation_frames'):
-            self.caption_animation_frames.setEnabled((anim_key or 'none') != 'none')
+        karaoke = anim_key == 'karaoke'
+        self.caption_karaoke_note.setVisible(karaoke)
+        self.caption_animation_frames.setEnabled(anim_key not in ('none', 'karaoke'))
         anim_badge = ''
-        if anim_key and anim_key != 'none':
+        if karaoke:
+            anim_badge = tr('Karaoke')
+        elif anim_key and anim_key != 'none':
             anim_badge = f'{self.caption_animation.currentText()} · {self.caption_animation_frames.value()}f'
-        cue = self.selected_caption()
-        sample = cue.text if cue is not None and cue.text.strip() else ''
+        sample = self.caption_text.toPlainText()
         self.caption_style_preview.set_style_preview(
             text=sample,
             font_family=self.caption_font.text().strip(),
@@ -1075,10 +1192,13 @@ class CaptionPanelMixin:
 
     def quick_add_caption_at_playhead(self):
         self.open_asset_panel(self.captions_panel)
-        self.caption_start.setValue(max(0, int(self.timeline.playhead)))
-        if not self.caption_text.toPlainText().strip():
-            self.caption_text.setPlainText(tr('New subtitle'))
-        self.add_caption()
+        start = max(0, int(self.timeline.playhead))
+        # Never use another cue's text (or its staged edits) as a new
+        # subtitle. A rejected insertion must not mutate even the empty form.
+        fields = self._cue_fields() if self._caption_fields_cue is None else _CueFields.saved(None)
+        text = fields.text if fields.text.strip() else str(tr('New subtitle'))
+        if not self._insert_caption(replace(fields, start=start, text=text)):
+            return
         self.caption_text.setFocus()
         self.caption_text.selectAll()
 
@@ -1133,41 +1253,38 @@ class CaptionPanelMixin:
     def _populate_caption_anim_gallery(self, *_):
         if not hasattr(self, 'caption_anim_gallery'):
             return
-        cur = self.caption_animation.currentIndex() if hasattr(self, 'caption_animation') else 0
-        specs = (
-            ('none', tr('Static'), tr('None (Static)')),
-            ('fade', tr('Fade'), tr('Fade In & Out')),
-            ('slide_up', tr('Slide Up'), tr('Slide Up')),
-            ('slide_down', tr('Slide Down'), tr('Slide Down')),
-            ('pop_in', tr('Pop Bounce'), tr('Pop Bounce')),
-            ('typewriter', tr('Typewriter'), tr('Typewriter')),
-            ('slide_left', tr('Slide Left'), tr('Slide Left')),
-            ('slide_right', tr('Slide Right'), tr('Slide Right')),
-            ('zoom_in', tr('Zoom In'), tr('Zoom In')),
-            ('glitch_in', tr('Glitch'), tr('Glitch Flicker')),
-            ('karaoke', tr('Karaoke'), tr('Karaoke Highlight')),
-        )
-        self.caption_anim_gallery.blockSignals(True)
-        self.caption_anim_gallery.clear()
-        for key, short, full in specs:
+        gallery = self.caption_anim_gallery
+        gallery.blockSignals(True)
+        gallery.clear()
+        for key, short, full in _animation_options():
             item = QListWidgetItem(caption_animation_icon(key), short)
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setToolTip(f'{full}\n{tr("Click to choose; double-click to apply")}')
-            self.caption_anim_gallery.addItem(item)
-        if 0 <= cur < self.caption_anim_gallery.count():
-            self.caption_anim_gallery.setCurrentRow(cur)
-        self.caption_anim_gallery.blockSignals(False)
-        self.caption_anim_gallery.reflow()
+            gallery.addItem(item)
+        gallery.blockSignals(False)
+        self._sync_animation_card()
+        gallery.reflow()
+
+    def _sync_animation_card(self):
+        gallery = self.caption_anim_gallery
+        key = self.caption_animation.currentData()
+        for row in range(gallery.count()):
+            if gallery.item(row).data(Qt.ItemDataRole.UserRole) == key:
+                if row != gallery.currentRow():
+                    blocked = gallery.blockSignals(True)
+                    gallery.setCurrentRow(row)
+                    gallery.blockSignals(blocked)
+                return
 
     def _on_caption_anim_gallery_selected(self, row: int):
-        if 0 <= row < self.caption_animation.count() and self.caption_animation.currentIndex() != row:
-            self.caption_animation.setCurrentIndex(row)
+        if row >= 0:
+            key = self.caption_anim_gallery.item(row).data(Qt.ItemDataRole.UserRole)
+            index = self.caption_animation.findData(key)
+            if index >= 0:
+                self.caption_animation.setCurrentIndex(index)
 
     def _on_caption_animation_synced(self, row: int):
-        if hasattr(self, 'caption_anim_gallery') and 0 <= row < self.caption_anim_gallery.count() and self.caption_anim_gallery.currentRow() != row:
-            self.caption_anim_gallery.blockSignals(True)
-            self.caption_anim_gallery.setCurrentRow(row)
-            self.caption_anim_gallery.blockSignals(False)
+        self._sync_animation_card()
         self._update_caption_style_preview()
 
     def _apply_caption_style_preset(self, *_):
@@ -1365,12 +1482,16 @@ class CaptionPanelMixin:
             if not media.has_audio: raise ValueError('This source has no audio stream to transcribe.')
             runtime_text, model_text = self.asr_runtime.text().strip(), self.asr_model.text().strip()
             language = self.asr_language.text().strip() or 'auto'
+            from .model_consumer import CLI, CaptionGuard, manual_runtime_snapshot, selected_pack, verify_selected
+            pack = selected_pack(self, check_disk=True)
             config = None
+            if pack and not runtime_text:
+                raise ValueError(CLI)
             if runtime_text or model_text:
                 if not (runtime_text and model_text):
                     raise ValueError('Choose both local transcription files, or clear both fields to use the installed model.')
                 runtime, model = Path(runtime_text).expanduser(), Path(model_text).expanduser()
-                if not runtime.is_file() or not model.is_file():
+                if not pack and (not runtime.is_file() or not model.is_file()):
                     raise ValueError('Choose an existing whisper.cpp runtime and model file first. Nothing is downloaded automatically.')
                 config = ASRConfig(runtime_path=runtime, model_path=model, language=language, threads=4)
             source_duration = self.project.media_frames(media)
@@ -1382,6 +1503,28 @@ class CaptionPanelMixin:
             selection_context = (self.selected_clip_ids, self.selection_generation)
             settings_key = (self.asr_runtime.text(), self.asr_model.text(),
                             self.asr_language.text(), self.asr_source.currentIndex())
+            if pack:
+                # An approved data file does not authorize an arbitrary executable.
+                # Prompt once per job, with a non-interpreted, complete path.
+                runtime_id = manual_runtime_snapshot(runtime)
+                question = QMessageBox(self)
+                question.setIcon(QMessageBox.Icon.Warning)
+                question.setTextFormat(Qt.TextFormat.PlainText)
+                question.setWindowTitle(tr('Trust this speech runtime for one transcription?'))
+                question.setText(tr('CutCat has not verified this program or its libraries. It will run with your permissions and access the extracted audio. Continue only if you trust the source.'))
+                question.setInformativeText(str(runtime))
+                question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+                question.setDefaultButton(QMessageBox.StandardButton.No)
+                answer = question.exec()
+                question.deleteLater()
+                if (answer != QMessageBox.StandardButton.Yes or self.closing or getattr(self, 'asr_job', None)
+                        or settings_key != (self.asr_runtime.text(), self.asr_model.text(),
+                                            self.asr_language.text(), self.asr_source.currentIndex())
+                        or project_context != (self.editor, self.project, self.revision)
+                        or tab_epoch != self._preview_tab_epoch or not self._preview_tab_is_current()
+                        or (clip is not None and selection_context != (self.selected_clip_ids, self.selection_generation))
+                        or (clip is None and bin_generation != self._asr_bin_generation)):
+                    return
             def operation(cancel, progress):
                 bounds = ({'source_start': clip.source_in / fps,
                            'source_end': clip.source_out / fps} if clip else {})
@@ -1389,6 +1532,10 @@ class CaptionPanelMixin:
                 if resolved is None:
                     from .asr_builtin import packaged_asr_config
                     resolved = replace(packaged_asr_config(cancel), language=language)
+                elif pack:
+                    guard = CaptionGuard(runtime, runtime_id, model, verify_selected(model, cancel))
+                    guard.check()
+                    resolved = replace(config, caption_guard=guard)
                 segments = transcribe(source, resolved, progress=progress, cancel=cancel, **bounds)
                 collapsed = []
                 captions = segments_to_captions(segments, fps, time_map=clip.timing if clip else None,

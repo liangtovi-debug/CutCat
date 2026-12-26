@@ -7,11 +7,12 @@ an audio-only graph never probes, decodes, grades or prepares picture sources.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 import math
 from typing import Mapping, TYPE_CHECKING
 
+from .audio_crossfade import overlap_plan
 from .audio_timing import AudioTiming, SAMPLE_RATE, compile_audio_timing
 from .timing import sample_boundary
 from .audio_components import clip_emits_source_audio, audio_mix_order_key
@@ -77,16 +78,35 @@ class AudioMixBuilder:
     def clip_fragment(self, index: int, media: Media, *,
                       input_index: int | None = None) -> AudioMixClip | None:
         clip = self.clips[index]
+        if not getattr(clip, 'enabled', True):
+            return None
         if not clip_emits_source_audio(clip, media):
             return None
         plan = compile_audio_timing(clip, self.fps, media.audio_offset)
         if plan.silent:
             return None
+        overlap = overlap_plan(clip, media, self.fps, self.crossfades) if self.crossfades else None
+        lead = 0
+        if overlap:
+            lo, hi, lead, tail, fades = overlap
+            # Exact source samples. No asynchronous gap fill or padded handles.
+            source = ('asetpts=PTS-STARTPTS', 'aresample=48000:async=0',
+                      'aformat=sample_fmts=fltp:channel_layouts=stereo',
+                      f'atrim=start_sample={lo}:end_sample={hi}', 'asetpts=N/SR/TB')
+            plan = AudioTiming(source, plan.start_sample - lead, plan.sample_count + lead + tail,
+                               0, lo, hi, False)
         filters = [*plan.filters, f'volume={_number(clip.gain_db)}dB']
         if getattr(clip, 'audio_preset', ''):
             from .audio_presets import audio_preset_filters
             filters += list(audio_preset_filters(getattr(clip, 'audio_preset')))
-        filters += compile_audio_gain_filters(clip.audio_gain_keyframes, plan.sample_count)
+        rack = getattr(clip, 'audio_fx_rack', None)
+        if rack is not None and not rack.is_default():
+            from .audio_fx_rack import compile_audio_fx_rack
+            filters += compile_audio_fx_rack(rack)
+        keys = clip.audio_gain_keyframes
+        if lead and keys:
+            keys = [replace(key, sample=key.sample + lead) for key in keys]
+        filters += compile_audio_gain_filters(keys, plan.sample_count)
         if clip.fade_in:
             fade_samples = sample_boundary(clip.start + clip.fade_in, self.fps, SAMPLE_RATE) - plan.start_sample
             filters += [f'afade=t=in:ss=0:ns={fade_samples}']
@@ -94,6 +114,8 @@ class AudioMixBuilder:
             fade_start = sample_boundary(clip.end - clip.fade_out, self.fps, SAMPLE_RATE) - plan.start_sample
             filters += [f'afade=t=out:ss={fade_start}:ns={plan.sample_count - fade_start}']
         for xf in self.crossfades:
+            if xf.mode != 'legacy':
+                continue
             half_f = max(1, (xf.duration_frames + 1) // 2)
             if xf.left_clip_id == clip.id:
                 xf_f = min(half_f, clip.duration)
@@ -104,6 +126,9 @@ class AudioMixBuilder:
                 xf_f = min(half_f, clip.duration)
                 xf_ns = max(1, sample_boundary(clip.start + xf_f, self.fps, SAMPLE_RATE) - plan.start_sample)
                 filters += [f'afade=t=in:ss=0:ns={xf_ns}:curve={xf.curve}']
+        if overlap:
+            for direction, first, count, curve in fades:
+                filters.append(f'afade=t={direction}:ss={first - plan.start_sample}:ns={count}:curve={curve}')
         filters += [f'adelay={plan.start_sample}S:all=1']
         source_index = index if input_index is None else input_index
         label = f'a{index}'

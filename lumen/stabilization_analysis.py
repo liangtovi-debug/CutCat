@@ -293,10 +293,11 @@ def _tool_identity(binary: str, cwd: Path, budget: _Budget) -> dict:
     return {'sha256': digest, 'version': version.strip()}
 
 
-def _snapshot(source: Path, destination: Path, budget: _Budget) -> tuple[str, os.stat_result]:
+def _snapshot(source: Path, destination: Path, budget: _Budget, max_bytes=MAX_SOURCE_BYTES) -> tuple[str, os.stat_result]:
     """Hash and copy together; both external passes see the exact same owned bytes."""
+    max_bytes = min(max_bytes, MAX_SOURCE_BYTES)
     before = source.lstat()
-    if not is_plain_file(before) or before.st_size <= 0 or before.st_size > MAX_SOURCE_BYTES:
+    if not is_plain_file(before) or before.st_size <= 0 or before.st_size > max_bytes:
         raise StabilizationAnalysisError('Stabilization needs a regular source file no larger than 16 GiB.')
     digest = hashlib.sha256()
     copied = 0
@@ -307,7 +308,7 @@ def _snapshot(source: Path, destination: Path, budget: _Budget) -> tuple[str, os
         while block := incoming.read(1024**2):
             budget.check()
             copied += len(block)
-            if copied > MAX_SOURCE_BYTES:
+            if copied > max_bytes:
                 raise StabilizationAnalysisError('Stabilization source exceeds 16 GiB.')
             digest.update(block)
             outgoing.write(block)
@@ -543,7 +544,7 @@ def _persist_snapshot(owned: Path, cache: Path, digest: str, budget: _Budget) ->
 
 def analyze_motion(path, *, fps_num: int, fps_den: int, project_width: int,
                    project_height: int, cache_dir=None, cancel=None,
-                   timeout=300.0) -> MotionAnalysis:
+                   timeout=300.0, verify_snapshot=None, max_bytes=MAX_SOURCE_BYTES) -> MotionAnalysis:
     """Analyze a complete source; trim/speed/frame-floor mapping belongs to caller.
 
     Limits are 600 seconds, 18,000 canonical frames and a 16 GiB local source.
@@ -558,10 +559,18 @@ def analyze_motion(path, *, fps_num: int, fps_den: int, project_width: int,
     try:
         # Resolve once; reject special files when taking the actual snapshot.
         source = Path(path).expanduser().resolve(strict=True)
-        with tempfile.TemporaryDirectory(prefix='lumen-motion-') as directory:
+        # Keep the (potentially large) source copy on the cache volume too.
+        if cache_dir is not None:
+            Path(cache_dir).mkdir(parents=True, exist_ok=True)
+            if Path(cache_dir).is_symlink():
+                raise StabilizationAnalysisError('Motion cache folder changed.')
+        with tempfile.TemporaryDirectory(prefix='lumen-motion-', dir=cache_dir) as directory:
             cwd = Path(directory)
             owned = cwd / 'source.media'
-            source_hash, source_state = _snapshot(source, owned, budget)
+            source_hash, source_state = _snapshot(source, owned, budget, min(MAX_SOURCE_BYTES, max_bytes))
+            # Qualify the *owned* Log codes and PTS before using even cached motion.
+            expected = verify_snapshot(owned) if verify_snapshot is not None else None
+            budget.check()
             geometry = _probe(owned, project_width, project_height, budget, ffprobe)
             fps = Fraction(fps_num, fps_den)
             if geometry.duration * float(fps) > MAX_FRAMES + 1:
@@ -587,9 +596,13 @@ def analyze_motion(path, *, fps_num: int, fps_den: int, project_width: int,
                     budget.check()
                     if not same_file_state(source_state, source.lstat()):
                         raise StabilizationAnalysisError('Source changed during cached stabilization analysis.')
+                    if expected is not None and cached.frame_count != expected:
+                        raise StabilizationAnalysisError('Stabilization analysis does not match the source frame count.')
                     return cached
             rows, quality_path, quality_shape = _two_passes(binary, str(owned), geometry,
                                                             fps_num, fps_den, cwd, budget)
+            if expected is not None and len(rows) != expected:
+                raise StabilizationAnalysisError('Stabilization analysis does not match the source frame count.')
             cuts, confidence, statistics = _quality_metrics(quality_path, quality_shape, rows, geometry, budget)
             statistics['frame_count'] = len(rows)
             if not same_file_state(source_state, source.lstat()):

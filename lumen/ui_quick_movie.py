@@ -3,7 +3,10 @@ from __future__ import annotations
 
 
 from copy import deepcopy
+import json
 from pathlib import Path
+import re
+import unicodedata
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QVBoxLayout
@@ -11,12 +14,17 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QVBoxLayou
 from .i18n import get_locale, tr, tr_error
 from .i18n_widgets import QComboBox, QDialog, QLabel, QPlainTextEdit, QPushButton
 from .model import Editor
+from .ui_local_vision import (LocalVisionFlow, LocalVisionSession, VISION_DEFAULT, TRUST_NOTE,
+                              DISCLOSURE, CHECKED, PICK_TRACK, add_fields, vision_context)
+from .ui_rhythm import REVIEW, checked_operation, draft_ready, rhythm_context, selected_rhythm
+from .movie_assembly import (MUSIC, STALE, apply_reviewed_draft, check_music_policy, check_visual_request,
+                             check_visual_result, ordered_music_prompt, quick_soundtrack, visual_request)
 
 ONE_SENTENCE = 'Edit with one sentence'
 ONE_CLICK = 'One-click movie'
 ONE_CLICK_DEFAULT = 'Choose visually engaging moments and decide the best total duration based on the footage and pacing.'
-LOCAL_ONE_CLICK_DEFAULT = 'Choose spoken highlights from the dialogue or existing captions. Make a draft of up to 30 seconds.'
-MOVIE_ENGINES = (('quick', 'Quick assembly'), ('local', 'Local model'), ('api', 'API'))
+LOCAL_ONE_CLICK_DEFAULT = 'Assemble the selected videos in order. If one soundtrack is selected, cut to its beats.'
+MOVIE_ENGINES = (('quick', 'Quick assembly'), ('local', 'Local model'), ('api', 'API'), ('local_vision', 'Local vision'))
 API_ERRORS = {
     'tool_response': 'The API model did not return a valid CutCat tool call. Select a model or endpoint with function calling.',
     'auth': 'The API rejected authentication. Check the key in Settings.',
@@ -25,6 +33,7 @@ API_ERRORS = {
     'timeout': 'The API took too long to reply. No draft was created.',
     'bad_response': 'The provider did not return a usable response. Choose a text model with generation support.',
     'invalid_configuration': 'Choose and apply a model in Settings → Custom model API first.',
+    'provider_blocked': 'Claude / Anthropic APIs and models are blocked by CutCat Studio policy. Choose Local Qwen/Ollama, OpenAI-compatible, Gemini or DeepSeek instead.',
     'network': 'The API request failed. Check the generation endpoint and selected model.',
 }
 
@@ -38,6 +47,22 @@ _INTENT_ERRORS = {
     'conflicting_captions': 'Specify whether to add or omit subtitles, not both.',
     'unrecognized': 'I did not recognize that request. Try a length, portrait or landscape, or ask for subtitles.',
 }
+
+
+def _explicit_speech(request):
+    return bool(re.search(r'台词|台詞|口播|语音|語音|采访|採訪|访谈|訪談|答话|对白|對白|说话|讲话|'
+                          r'\b(?:spoken|speech|interview|dialogue|dialog|transcript|talking)\b', request, re.I))
+
+
+def _movie_request_hint(request):
+    """Keep a mistaken speech classification away from ASR and transcripts."""
+    from .movie_plan_local import local_intent_hint
+    text = unicodedata.normalize('NFKC', request).casefold()
+    if visual_request(text) or re.search(
+            r'情绪|情緒|氛围|氛圍|心碎|踩点|踩點|节拍|節拍|鼓点|鼓點|bgm|'
+            r'\b(?:mood|moody|emotional|cinematic|atmospheric|heartbreak|heartbroken|rhythm)\b', text):
+        return 'visual'
+    return local_intent_hint(text)
 
 
 def add_draft_captions(draft, cancel, progress):
@@ -75,7 +100,7 @@ class QuickMovieMixin:
     def open_sentence_movie(self):
         self._open_sentence_movie('')
 
-    def _open_sentence_movie(self, initial_request, *, one_click=False):
+    def _open_sentence_movie(self, initial_request, *, one_click=False, local_agent=False, replace_timeline=False):
         if self.closing or not self._preview_tab_is_current():
             return
         from .movie_intent import MovieIntentError, parse_movie_intent
@@ -86,15 +111,20 @@ class QuickMovieMixin:
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
+        opened = self._dialog_state(), vision_context(self)
+        rhythm_at_open = selected_rhythm(self)
+        notes = []
         for idx, label in enumerate(('Type an editing request',
                       'Draft uses the selected videos, or all imported videos if no video is selected.',
-                      'Visual montage: type a visual request such as “Make a 30-second emotional montage”. Use an API model with image input.',
+                      'Select one audio track to cut to its beats and mute the video source audio.',
+                      'For visual montage, choose Local vision or an API model with image input.',
                       'Draft opens in a separate tab. The original project stays unchanged.')):
             note = QLabel(tr(label)); note.setWordWrap(True)
             if idx == 0:
                 note.setStyleSheet('font-size: 13pt; font-weight: 600; color: #f2efff;')
             else:
                 note.setProperty('secondaryText', True)
+            notes.append(note)
             layout.addWidget(note)
         editor = QPlainTextEdit()
         editor.setObjectName('sentenceMovieRequest')
@@ -108,12 +138,15 @@ class QuickMovieMixin:
             def update_default():
                 nonlocal initial_request
                 if editor.toPlainText() == initial_request:
-                    initial_request = tr(LOCAL_ONE_CLICK_DEFAULT if mode_choice.currentData() == 'local'
-                                         else ONE_CLICK_DEFAULT)
+                    mode = mode_choice.currentData()
+                    initial_request = tr({'quick': 'Quick assembly', 'local': LOCAL_ONE_CLICK_DEFAULT,
+                                          'api': ONE_CLICK_DEFAULT, 'local_vision': VISION_DEFAULT}[mode])
                     editor.setPlainText(initial_request)
                     editor.selectAll()
             mode_choice.currentIndexChanged.connect(update_default)
+        mode_choice.setEnabled(not local_agent)
         layout.addWidget(mode_choice)
+        url, model, overwrite = add_fields(self, mode_choice, layout, notes, agent=local_agent, replace=replace_timeline)
         layout.addWidget(editor)
         status = QLabel('')
         status.setObjectName('sentenceMovieStatus')
@@ -125,16 +158,18 @@ class QuickMovieMixin:
         open_agent_btn = QPushButton(tr('Chat in Built-in Agent'))
         open_agent_btn.setObjectName('openAgentChatFromMovie')
         def _open_in_agent():
-            req_text = editor.toPlainText().strip()
+            req_text = editor.toPlainText()
             dialog.accept()
             if hasattr(self, 'ai_panel'):
                 self.open_asset_panel(self.ai_panel)
-            if req_text and hasattr(self, 'agent_prompt_input'):
+            if hasattr(self, 'agent_prompt_input'):
                 self.agent_prompt_input.setText(req_text)
-                self.send_agent_chat_prompt(req_text)
-            elif hasattr(self, 'agent_prompt_input'):
                 self.agent_prompt_input.setFocus()
         open_agent_btn.clicked.connect(_open_in_agent)
+        def chat_visibility():
+            open_agent_btn.setVisible(not local_agent and mode_choice.currentData() != 'local_vision')
+        mode_choice.currentIndexChanged.connect(chat_visibility)
+        chat_visibility()
         actions.addWidget(open_agent_btn)
         actions.addStretch()
         cancel_btn = QPushButton(tr('Cancel'))
@@ -145,13 +180,37 @@ class QuickMovieMixin:
         actions.addWidget(go)
         layout.addLayout(actions)
 
+        pending = []
+        vision = []
+
         def submit():
-            from .movie_visual_plan import requires_visual_movie
             mode = mode_choice.currentData()
             request = editor.toPlainText()
-            if mode == 'quick' and one_click and request == initial_request:
+            if mode == 'quick' and (selected_rhythm(self) or rhythm_at_open):
                 try:
-                    draft = self._prepare_movie_draft(None, 'keep')
+                    if opened != (self._dialog_state(), vision_context(self)):
+                        raise ValueError(STALE)
+                    if MUSIC.search(request) and not self._selected_movie_soundtrack(self._movie_media_ids(), quick=True):
+                        raise ValueError(PICK_TRACK)
+                except (ValueError, OSError) as exc:
+                    status.setText(tr_error(exc))
+                    return
+            if mode == 'local_vision':
+                try:
+                    if opened != (self._dialog_state(), vision_context(self)):
+                        raise ValueError(STALE)
+                    flow = LocalVisionFlow(self, request, url.text(), model.text(), overwrite.isChecked())
+                except (ValueError, OSError) as exc:
+                    status.setText(tr_error(exc))
+                    return
+                flow.bind()
+                vision.append(flow)
+                dialog.accept()
+                return
+            if one_click and request == initial_request and (
+                    mode == 'quick' or (mode == 'local' and request == tr(LOCAL_ONE_CLICK_DEFAULT))):
+                try:
+                    draft = self._prepare_movie_draft(None, 'keep', quick=mode == 'quick')
                 except (ValueError, OSError) as exc:
                     status.setText(tr_error(exc))
                     return
@@ -159,12 +218,13 @@ class QuickMovieMixin:
                 dialog.accept()
                 self._publish_movie_draft_when_ready(draft, False)
                 return
-            if mode == 'quick' and requires_visual_movie(request):
-                status.setText(tr('Visual montage needs an API model with image input. Select API here; no speech draft will be substituted.'))
+            if mode == 'quick' and visual_request(request):
+                status.setText(tr('For visual montage, choose Local vision or an API model with image input.'))
                 return
             if mode != 'quick':
                 try:
                     config = self._model_movie_preflight(mode)
+                    check_music_policy(request, self._selected_movie_soundtrack(self._movie_media_ids()))
                     if not request.strip() or len(request) > 420:
                         raise ValueError(tr('Enter a short editing request (1–420 characters).'))
                 except (ValueError, OSError) as exc:
@@ -172,27 +232,24 @@ class QuickMovieMixin:
                     return
                 self.movie_engine_choice.setCurrentIndex(self.movie_engine_choice.findData(mode))
                 dialog.accept()
-                if mode == 'local' and one_click and request == tr(LOCAL_ONE_CLICK_DEFAULT):
-                    self._begin_model_movie(mode, config, request, automatic=True)
-                else:
-                    self._begin_movie_prompt_routing(mode, config, request)
+                # End the Cocoa modal session before starting the consent dialog.
+                pending.append((mode, config, request))
                 return
             try:
-                intent = parse_movie_intent(request)
-                draft = self._prepare_movie_draft(intent.seconds, intent.orientation)
+                soundtrack = self._selected_movie_soundtrack(self._movie_media_ids(), quick=True)
+                check_music_policy(request, soundtrack)
+                if soundtrack and MUSIC.search(request):
+                    from .movie_intent import movie_duration
+                    intent = parse_movie_intent('剪 ' + ordered_music_prompt(request))
+                    seconds = movie_duration(request)
+                else:
+                    intent = parse_movie_intent(request)
+                    seconds = intent.seconds
+                # The music track must never become the source of dialogue captions.
+                if intent.captions and soundtrack is not None:
+                    raise ValueError(tr('This draft request is unsupported. No changes were made.'))
+                draft = self._prepare_movie_draft(seconds, intent.orientation)
             except MovieIntentError as exc:
-                # Route creative multi-step editing requests seamlessly through the unified CutCat Built-in Agent!
-                if exc.code in ('unsupported', 'unrecognized') and hasattr(self, 'cutcat_agent'):
-                    if self.jobs:
-                        status.setText(tr('Cancel or finish the current job before running AI Cut.'))
-                        return
-                    from .cutcat_agent import plan_with_builtin_agent
-                    state = self.mcp_handler.call_tool('get_project_state', {})
-                    planned = plan_with_builtin_agent(request, state)
-                    if planned:
-                        dialog.accept()
-                        self.send_agent_chat_prompt(request)
-                        return
                 status.setText(tr(_INTENT_ERRORS.get(exc.code, _INTENT_ERRORS['unrecognized'])))
             except (ValueError, OSError) as exc:
                 status.setText(tr_error(exc))
@@ -205,6 +262,10 @@ class QuickMovieMixin:
             editor.selectAll()
         dialog.exec()
         dialog.deleteLater()
+        if vision and not self.closing:
+            vision[0].start()
+        elif pending and not self.closing:
+            self._begin_movie_prompt_routing(*pending[0])
 
     def make_one_click_movie(self):
         try:
@@ -212,7 +273,7 @@ class QuickMovieMixin:
             if mode != 'quick':
                 # Keep the draft request visible and editable. Use the same
                 # intent routing and provider review as One-Sentence Edit.
-                default = LOCAL_ONE_CLICK_DEFAULT if mode == 'local' else ONE_CLICK_DEFAULT
+                default = {'local': LOCAL_ONE_CLICK_DEFAULT, 'local_vision': VISION_DEFAULT}.get(mode, ONE_CLICK_DEFAULT)
                 self._open_sentence_movie(tr(default), one_click=True)
                 return
             draft = self._prepare_movie_draft(None, 'keep')
@@ -233,30 +294,53 @@ class QuickMovieMixin:
     def _movie_media_ids(self):
         picked = tuple(self.selected_media_ids())
         videos = {m.id for m in self.project.media if m.has_video is True and not getattr(m, 'compound_id', '')}
+        sounds = {m.id for m in self.project.media if m.has_audio and not m.has_video and not m.compound_id}
+        if not set(picked) <= videos | sounds:
+            return ()
         picked_videos = tuple(mid for mid in picked if mid in videos)
         # Audio-only selection must not mask videos that are already imported.
         return picked_videos or tuple(m.id for m in self.project.media if m.id in videos)
 
+    def _selected_movie_soundtrack(self, ids, *, quick=False):
+        picked = set(self.selected_media_ids())
+        sounds = [m.id for m in self.project.media if m.id in picked and m.has_audio and not m.has_video]
+        if len(sounds) > 1:
+            raise ValueError(tr('Several audio files are imported. Select one imported audio file as the soundtrack and try again.'))
+        # Selecting only audio still means all imported videos for ordinary assembly.
+        return sounds[0] if sounds and (quick or picked.intersection(ids)) else None
+
     def _model_movie_context(self):
         return (self.editor, self.revision, self._movie_media_ids(), self.project_path,
-                self.editor.revision, self._preview_tab_epoch)
+                self.editor.revision, self._preview_tab_epoch, tuple(self.selected_media_ids()),
+                self.agent_engine_choice.currentData() if hasattr(self, 'agent_engine_choice') else None,
+                rhythm_context(self), getattr(self, 'selection_generation', 0))
 
     def _model_movie_context_is_current(self, context):
         return (not self.closing and self._preview_tab_is_current()
                 and context == self._model_movie_context())
 
     def _start_model_movie_job(self, label, operation, success, kind, current):
+        delivered = False
+
+        def deliver(result):
+            nonlocal delivered
+            # Opening another tab or committing to the current one intentionally
+            # changes the context while handling this result.
+            delivered = True
+            success(result)
+
         def finished():
             # A stale result, including an error, must not pop up over another
             # project. Reset this tab's shared progress fields only if idle.
-            if not self.closing and not self.jobs and not current():
+            if not delivered and not self.closing and not self.jobs and not current():
                 self.progress_label.setText(tr('Ready · local files only'))
                 self.progress_bar.setRange(0, 100)
                 self.progress_bar.setValue(0)
+                self._set_progress_active(False)
                 self.statusBar().showMessage(
                     tr('The draft request is no longer current. Generate it again from this tab.'), 9000)
 
-        self.start_job(label, operation, success, kind, is_current=current,
+        self.start_job(label, operation, deliver, kind, is_current=lambda: delivered or current(),
                        before_start=lambda job: job.finished.connect(finished))
 
     def _configured_movie_local_model(self):
@@ -269,8 +353,13 @@ class QuickMovieMixin:
     def _model_movie_preflight(self, mode):
         if self.closing or self.jobs or not self._preview_tab_is_current():
             raise ValueError(tr('Finish or cancel the current task before generating a draft.'))
-        if not self._movie_media_ids():
+        ids = self._movie_media_ids()
+        if not ids:
             raise ValueError(tr('No video is available for movie creation. Import a video file into the media library.'))
+        sound_id = self._selected_movie_soundtrack(ids)
+        if mode == 'local' and sound_id is not None:
+            raise ValueError(tr('This model can pick spoken highlights, not visual moments, music or effects.') + ' ' +
+                             tr('For visual montage, choose Local vision or an API model with image input.'))
         if mode == 'api':
             from .api_settings import ApiSettingsValidationError, validated_session
             current = self.api_settings_session
@@ -285,16 +374,15 @@ class QuickMovieMixin:
             raise ValueError(tr('In Local AI, verify a llama.cpp runtime and a Qwen GGUF model first. The subtitle model alone cannot plan edits.'))
         return record
 
-    def _begin_movie_prompt_routing(self, mode, config, request):
-        import json
+    def _begin_movie_prompt_routing(self, mode, config, request, *, replace_timeline=False):
         from PySide6.QtCore import QTimer
         from .movie_model_plan import _object_no_duplicates
         from .movie_tools import MovieToolSpec
         from .movie_plan_api import MoviePlanApiError, generate_movie_plan
-        from .movie_plan_local import generate_local_movie_plan, local_intent_hint
+        from .movie_plan_local import generate_local_movie_plan
 
-        hint = local_intent_hint(request) if mode == 'local' else None
-        if hint == 'speech':
+        hint = _movie_request_hint(request)
+        if mode == 'local' and hint == 'speech':
             self._begin_model_movie(mode, config, request)
             return
 
@@ -310,6 +398,7 @@ class QuickMovieMixin:
         )
         context = self._model_movie_context()
         selection = tuple(self.selected_media_ids())
+        sound_id = self._selected_movie_soundtrack(context[2], quick=not _explicit_speech(request))
         def current():
             return self._model_movie_context_is_current(context) and (
                 self.api_settings_session is config if mode == 'api'
@@ -335,9 +424,24 @@ class QuickMovieMixin:
             except (ValueError,TypeError,RecursionError):
                 raise ValueError(tr('The model could not identify an editing approach. No speech draft was substituted.')) from None
             progress(1.0)
-            # Pictures and music are unavailable to the local text model.
-            # A false positive must never turn those requests into speech.
-            return hint if hint in ('visual', 'unsupported') else route
+            if mode == 'local' and hint in ('visual', 'unsupported'):
+                return hint
+            if route == 'speech' and (hint in ('visual', 'unsupported') or sound_id is not None or replace_timeline):
+                return 'unsupported'
+            if route in ('visual', 'music'):
+                if route == 'music' and not (sound_id or MUSIC.search(request)):
+                    return 'unsupported'
+                check_music_policy(request, sound_id or route == 'music')
+                check_visual_request(request)
+            if route == 'visual' and MUSIC.search(request) and not sound_id:
+                # A request for beats must never become an unsynchronised draft.
+                check_music_policy(request, True)
+                return 'music'
+            if route == 'speech' and (MUSIC.search(request) or not _explicit_speech(request)):
+                return 'unsupported'
+            if route == 'visual' and sound_id is not None:
+                return 'music'
+            return route
         def deliver(route):
             if not current():
                 self.statusBar().showMessage(tr('The source project changed. Generate the draft again from the current project.'),9000)
@@ -346,7 +450,8 @@ class QuickMovieMixin:
                 self.statusBar().showMessage(tr('The source project changed. Generate the draft again from the current project.'),9000)
                 return
             if route in ('visual','music') and mode == 'api':
-                self._begin_visual_movie(config,request,music_ids=selection if route=='music' else None)
+                options = {'replace_timeline': True} if replace_timeline else {}
+                self._begin_visual_movie(config, request, music_ids=selection if route == 'music' else None, **options)
             elif route in ('visual','music'):
                 QMessageBox.information(self,tr(ONE_SENTENCE),tr('This request needs visual analysis. Choose an image-capable API model. No speech draft was substituted.'))
             elif route == 'speech':
@@ -358,7 +463,6 @@ class QuickMovieMixin:
                                     'movie_intent_route', current)
 
     def _add_movie_tool_review(self, layout, original, tool, object_name, *, show_context):
-        import json
         from PySide6.QtWidgets import QToolButton
         layout.addWidget(QLabel(tr('Your original request')))
         exact = QPlainTextEdit()
@@ -384,18 +488,27 @@ class QuickMovieMixin:
         details.toggled.connect(schema.setVisible)
         layout.addWidget(schema)
 
-    def _approve_visual_movie(self, config, visual, request, tool):
+    def _approve_visual_movie(self, config, visual, request, tool, *, replace_timeline=False):
         from PySide6.QtGui import QPixmap
-        from PySide6.QtWidgets import QGridLayout, QScrollArea, QWidget
+        from PySide6.QtWidgets import QCheckBox, QGridLayout, QScrollArea, QWidget
         dialog = QDialog(self)
         dialog.setObjectName('visualMovieConsent')
         dialog.setWindowTitle(tr('Review sampled pictures before sending'))
         dialog.resize(790, 675)
         layout = QVBoxLayout(dialog)
+        local = isinstance(config, LocalVisionSession)
         for line in (tr('Send to {url} · model {model}', url=config.base_url, model=config.model),
+                     tr(TRUST_NOTE) + ' ' + tr(DISCLOSURE) if local else
                      tr('These sampled pictures, their time ranges, and your request will go to the model. No full video, audio, or filenames are attached. This is not a whole-video analysis. The provider may charge.')):
             label = QLabel(line); label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True); layout.addWidget(label)
+        if visual.music:
+            note = QLabel(tr('Beat editing mutes video audio and uses a continuous track from the beginning up to the draft length.')
+                          if local else tr('A separate soundtrack will replace the video source audio.'))
+            if local and 'rhythm_evidence' in json.loads(tool.context):
+                note.setText(str(note.text()) + ' ' + str(tr(REVIEW)))
+            note.setWordWrap(True)
+            layout.addWidget(note)
         canvas = QWidget()
         grid = QGridLayout(canvas)
         for i, raw in enumerate(visual.images):
@@ -418,16 +531,30 @@ class QuickMovieMixin:
         self._add_movie_tool_review(layout,request,tool,'visualMoviePayload',show_context=True)
         go = QPushButton(tr('Send these pictures and create draft'))
         go.setObjectName('confirmVisualMovieSend')
+        if local:
+            if replace_timeline:
+                alert = QLabel(tr('Replace all timeline clips, effects, transitions, captions and markers in one edit? The media library stays intact.'))
+                alert.setWordWrap(True)
+                layout.addWidget(alert)
+                go.setText(tr('Send pictures and replace this timeline'))
+            trust = QCheckBox(tr(CHECKED))
+            trust.setObjectName('localVisionTrust')
+            layout.addWidget(trust)
+            go.setEnabled(False)
+            go.setAutoDefault(False)
+            trust.toggled.connect(go.setEnabled)
         go.clicked.connect(dialog.accept); layout.addWidget(go)
         cancel = QPushButton(tr('Cancel'))
         cancel.clicked.connect(dialog.reject); layout.addWidget(cancel); cancel.setFocus()
-        approved = dialog.exec() == QDialog.DialogCode.Accepted
+        if local:
+            cancel.setDefault(True)
+        approved = dialog.exec() == QDialog.DialogCode.Accepted and (not local or trust.isChecked())
         dialog.deleteLater()
         return approved
 
-    def _begin_visual_movie(self, config, request, *, music_ids=None):
+    def _begin_visual_movie(self, config, request, *, music_ids=None, replace_timeline=False):
         from PySide6.QtCore import QTimer
-        from .movie_model_plan import MovieRequestUnsupported, check_movie_inputs
+        from .movie_model_plan import MovieRequestUnsupported, check_movie_inputs, _fingerprint
         from .movie_music import MusicFitError, SoundtrackTooShort
         from .movie_visual_plan import build_visual_movie_with_timing, prepare_visual_movie
         from .movie_tools import movie_tool_spec
@@ -467,6 +594,8 @@ class QuickMovieMixin:
                         except MusicFitError:
                             raise exc from None
                         short_target = exc.target_frames
+                    check_visual_result(request, draft, source=source, short_plan=None if replace_timeline else
+                                        (short_target or planned_frames))
                 except MovieRequestUnsupported:
                     raise ValueError(tr('The model did not find a suitable visual edit in these samples. Try a more specific mood or a shorter source. No speech draft was made.')) from None
                 except MoviePlanApiError as exc:
@@ -495,7 +624,26 @@ class QuickMovieMixin:
                         if not current():
                             stale()
                             return
-                    win = self._open_movie_draft(draft, label="Visual draft")
+                    if not current():
+                        stale()
+                        return
+                    try:
+                        check_movie_inputs(visual.plan)
+                        if any(_fingerprint([p.media])[0] != p.fingerprint for p in visual.music):
+                            raise ValueError(STALE)
+                    except (ValueError, OSError):
+                        stale()
+                        return
+                    if replace_timeline:
+                        try:
+                            apply_reviewed_draft(self.editor, draft, self, self.changed)
+                        except Exception as exc:
+                            self._agent_note(tr_error(exc))
+                            return
+                        self._agent_note(tr('Timeline replaced. Undo once to restore the complete previous edit.'))
+                        win = self
+                    else:
+                        win = self._open_movie_draft(draft, label="Visual draft")
                     if music_ids is None:
                         note = tr('Visual montage from sampled pictures. Review the full shots and pacing before export.')
                     else:
@@ -506,6 +654,8 @@ class QuickMovieMixin:
                                       bpm=bpm, actual=actual, target=target)
                         else:
                             note = tr('Music synced at ~{bpm} BPM. The music is on a separate track.', bpm=bpm)
+                    if music_ids is not None:
+                        note = str(note) + ' ' + tr('Video source audio is muted.')
                     win.statusBar().showMessage(note,18000)
                 else:
                     stale()
@@ -664,32 +814,68 @@ class QuickMovieMixin:
             self._start_model_movie_job(tr('Transcribing the selected videos locally…'), prepare, prepared,
                                         'movie_model_transcript', current)
 
-    def _prepare_movie_draft(self, seconds, orientation):
+    def _prepare_movie_draft(self, seconds, orientation, *, quick=True):
         from .quick_movie import build_movie_draft
-        if self.closing or self.jobs:
+        if self.closing or self.jobs or not self._preview_tab_is_current():
             raise ValueError(tr('Finish or cancel the current task before generating a draft.'))
         ids = self._movie_media_ids()
         if not ids:
             raise ValueError(tr('No video is available for movie creation. Import a video file into the media library.'))
+        sound_id = self._selected_movie_soundtrack(ids, quick=True)
+        if sound_id is not None:
+            from functools import partial
+            source = deepcopy(self.project)
+            root = selected_rhythm(self) if quick else None
+            if root is None:
+                return partial(quick_soundtrack, source, ids, sound_id, seconds, orientation)
+            from .movie_rhythm import snapshot, CHANGED
+            try:
+                files = snapshot(m for m in source.media if m.id in ids or m.id == sound_id)
+            except (ValueError, OSError):
+                raise ValueError(tr(CHANGED)) from None
+            operation = partial(quick_soundtrack, source, ids, sound_id, seconds, orientation, rhythm=root)
+            checked = partial(checked_operation, operation, files)
+            checked.reviewed_context = self._model_movie_context()
+            checked.reviewed_files = files
+            return checked
         return build_movie_draft(self.project, ids, seconds=seconds, orientation=orientation)
 
     def _publish_movie_draft_when_ready(self, draft, captions):
         if self.closing:
             return
+        if callable(draft):
+            epoch = getattr(self, '_vision_epoch', 0)
+            reviewed = getattr(draft, 'reviewed_context', None)
+            context = reviewed or self._model_movie_context()
+            if reviewed and not self._model_movie_context_is_current(reviewed):
+                self.statusBar().showMessage(tr(STALE), 9000)
+                return
+            def show(result):
+                if reviewed and not draft_ready(self, result, draft.reviewed_files):
+                    return
+                window = self._open_movie_draft(result)
+                window.statusBar().showMessage(tr(
+                    'Separate soundtrack with measured cuts. Video source audio is muted. Duration: {seconds}s.',
+                    seconds=round(float(result.duration_frames / result.fps), 3)), 15000)
+            return self._start_model_movie_job(
+                tr('Checking the selected soundtrack…'), draft, show, 'quick_soundtrack',
+                lambda: self._model_movie_context_is_current(context)
+                and (not reviewed or self._vision_epoch == epoch))
         if not captions:
             self._open_movie_draft(draft)
             return
-        context = self.editor, self.revision
+        context = self._model_movie_context()
+        def current():
+            return self._model_movie_context_is_current(context)
         def operation(cancel, progress):
             return add_draft_captions(draft, cancel, progress)
         def complete(result):
-            if context != (self.editor, self.revision):
-                self.statusBar().showMessage(tr('The source project changed. Generate the draft again from the current project.'), 9000)
-                return
             window = self._open_movie_draft(result)
             if not result.captions:
                 window.statusBar().showMessage(tr('No speech found in the draft. You can still edit and export it.'), 9000)
-        self.start_job(tr('Preparing captions for the draft…'), operation, complete, 'movie_draft_asr')
+        if current():
+            self._start_model_movie_job(tr('Preparing captions for the draft…'), operation, complete,
+                                        'movie_draft_asr', current)
 
     def _open_movie_draft(self, draft, *, label='Movie draft'):
         draft.name = tr(label)

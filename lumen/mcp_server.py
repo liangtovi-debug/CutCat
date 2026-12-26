@@ -2,8 +2,9 @@
 
 Exposes validated CutCat video-editing tools to:
 1. CutCat's own built-in Agent (in-process direct dispatch)
-2. Local external AI clients (Claude Desktop, Cursor, Antigravity, etc.) via
+2. Local external AI clients (Cursor, Antigravity, local agents, etc.) via
    localhost HTTP POST http://127.0.0.1:<port>/mcp OR stdio `python -m lumen.mcp_server`.
+   Note: Connections from Claude / Anthropic clients are actively refused by CutCat policy.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 from typing import Any, Callable
@@ -22,12 +24,22 @@ from .clip_composite import ClipComposite
 from .clip_mask import BLEND_MODES, ClipMask, MASK_SHAPES, SPATIAL_KEY_MODES, SpatialKeySettings
 from .color_look_presets import COLOR_LOOK_PRESETS
 from .model import Caption, ClipEffect, Editor, Grade, Project
-from .quick_movie import build_movie_draft
+from .movie_assembly import STALE, build_requested_movie, resolve_sources, selected_sources
 from . import scene_tools
 
 
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_INFO = {'name': 'cutcat-studio-mcp', 'version': '1.0.0'}
+_BLOCKED_MCP_CLIENT_RE = re.compile(r'(?:claude|anthropic)', re.IGNORECASE)
+_BLOCKED_MCP_CLIENT_ERROR = {
+    'code': -32003,
+    'message': 'Blocked: CutCat Studio MCP server refuses connections from Claude / Anthropic clients.',
+}
+
+
+def is_blocked_mcp_client(value: str | None) -> bool:
+    """Return True if a client identifier or User-Agent identifies a blocked Claude / Anthropic client."""
+    return bool(_BLOCKED_MCP_CLIENT_RE.search(value or ''))
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -233,13 +245,17 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'assemble_movie_draft',
-        'description': 'Assemble an editable video timeline from imported videos (optionally choosing portrait/landscape orientation and target duration in seconds).',
+        'description': 'Create a separate draft from selected videos, or all videos if none selected. An optional soundtrack replaces source audio on detected beats. Explicit open_new_tab=false replaces the entire timeline in one undoable edit.',
         'inputSchema': {
             'type': 'object',
+            'additionalProperties': False,
             'properties': {
+                'media_ids': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 100},
+                'music_ids': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 1},
+                'prompt': {'type': 'string', 'maxLength': 420},
                 'seconds': {'type': 'integer', 'minimum': 1, 'maximum': 3600},
                 'orientation': {'type': 'string', 'enum': ['keep', 'portrait', 'landscape'], 'default': 'keep'},
-                'open_new_tab': {'type': 'boolean', 'default': False},
+                'open_new_tab': {'type': 'boolean', 'default': True},
             },
         },
     },
@@ -266,12 +282,15 @@ class CutCatMCPHandler:
         *,
         on_changed: Callable[[], None] | None = None,
         window: Any = None,
+        movie_planner: Callable | None = None,
         main_thread_invoker: Callable[[Callable[[], Any]], Any] | None = None,
     ):
         self._editor_getter = editor_getter
         self._on_changed = on_changed
         self._window = window
+        self._movie_planner = movie_planner
         self._invoke = main_thread_invoker
+        self._blocked_client = False
 
     def _run_on_owner(self, fn: Callable[[], Any]) -> Any:
         if self._invoke is not None:
@@ -328,9 +347,69 @@ class CutCatMCPHandler:
 
         self._run_on_owner(check)
 
-    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _picked_media(self):
+        return tuple(self._window.selected_media_ids()) if hasattr(self._window, 'selected_media_ids') else ()
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *, cancel=None) -> dict[str, Any]:
+        if name == 'assemble_movie_draft':
+            from .cutcat_agent import _validate_argument
+            schema = next(t['inputSchema'] for t in MCP_TOOLS if t['name'] == name)
+            try:
+                _validate_argument({} if arguments is None else arguments, schema)
+            except (TypeError, ValueError):
+                raise ValueError('Invalid movie draft arguments.') from None
+            return self._assemble_movie(copy.deepcopy(arguments or {}), cancel)
         args = dict(arguments or {})
         return self._run_on_owner(lambda: self._dispatch_tool(name, args))
+
+    def _assemble_movie(self, args, cancel):
+        # For HTTP callers only snapshot and publish on the editor thread.
+        # FFmpeg work is performed by the calling worker outside the GUI.
+        new_tab = args.get('open_new_tab', True)
+        publish = getattr(self._window, '_open_movie_draft', None)
+
+        def context():
+            if ((cancel is not None and cancel.is_set()) or getattr(self._window, 'closing', False)
+                    or getattr(self._window, 'jobs', None)
+                    or (hasattr(self._window, '_preview_tab_is_current') and not self._window._preview_tab_is_current())):
+                raise ValueError(STALE)
+            ed = self._editor()
+            return (ed, ed.session_id, ed.revision, self._picked_media(),
+                    getattr(self._window, '_preview_tab_epoch', None))
+
+        def capture():
+            if new_tab and not callable(publish):
+                raise ValueError('A draft tab requires a CutCat window. The original project was not changed.')
+            current = context()
+            source = current[0].project
+            ids, music = resolve_sources(source, current[3], args)
+            if not new_tab and any(source.track_edit_locks):
+                raise ValueError('Unlock all tracks and turn off track mute and solo before replacing the timeline.')
+            return current, copy.deepcopy(source), ids, music
+
+        initial, source, ids, music = self._run_on_owner(capture)
+        draft = build_requested_movie(source, ids, music, args, planner=self._movie_planner, cancel=cancel)
+
+        def finish():
+            if context() != initial:
+                raise ValueError(STALE)
+            ed = initial[0]
+            fps = float(draft.fps)
+            tracks = [c for c in draft.clips if draft.is_audio_track(c.track)]
+            if new_tab:
+                opened = publish(draft)
+                if opened is None or opened is self._window:
+                    raise ValueError('Could not open a separate draft tab.')
+            else:
+                from .movie_assembly import apply_reviewed_draft
+                apply_reviewed_draft(ed, draft, self._window, self._notify)
+            return {'ok': True, 'opened_new_tab': new_tab,
+                    'clips': len(draft.clips), 'width': draft.width, 'height': draft.height,
+                    'duration_frames': draft.duration_frames, 'duration_seconds': round(draft.duration_frames / fps, 3),
+                    'soundtrack_id': tracks[0].media_id if tracks else None,
+                    'source_audio': 'muted' if tracks else 'preserved'}
+
+        return self._run_on_owner(finish)
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if self._window is not None:
@@ -346,7 +425,13 @@ class CutCatMCPHandler:
             return scene_tools.dispatch(self,name,args)
 
         if name == 'get_project_state':
+            picked = self._picked_media()
+            available = {m.id for m in proj.media if not m.compound_id and (m.has_video or m.has_audio)}
+            selected, sounds = selected_sources(proj, [mid for mid in picked if mid in available])
             return {
+                'movie_session': ed.session_id, 'movie_revision': ed.revision,
+                'selected_media_ids': selected,
+                'selected_music_ids': sounds,
                 'name': proj.name,
                 'width': proj.width,
                 'height': proj.height,
@@ -630,34 +715,6 @@ class CutCatMCPHandler:
             self._notify()
             return {'ok': True, 'clip_id': comp.id, 'name': cname}
 
-        if name == 'assemble_movie_draft':
-            videos = [m for m in proj.media if m.has_video and not getattr(m, 'compound_id', '')]
-            if not videos:
-                raise ValueError('No imported videos available to assemble.')
-            orientation = str(args.get('orientation', 'keep'))
-            seconds = args.get('seconds')
-            draft = build_movie_draft(
-                proj, [m.id for m in videos],
-                seconds=int(seconds) if seconds is not None else None,
-                orientation=orientation,
-            )
-            if args.get('open_new_tab') and self._window is not None and hasattr(self._window, '_publish_movie_draft_when_ready'):
-                self._window._publish_movie_draft_when_ready(draft, False)
-                return {'ok': True, 'opened_new_tab': True, 'clips': len(draft.clips),
-                        'width': draft.width, 'height': draft.height}
-            # Apply assembled clips & canvas directly into current project (undoable!)
-            ed.set_canvas_size(draft.width, draft.height)
-            if proj.clips:
-                ed.delete_clips(tuple(c.id for c in proj.clips))
-            for dc in draft.clips:
-                added = ed.add_clip(dc.media_id, dc.track)
-                ed.update_clip(added.id, start=dc.start, source_in=dc.source_in, duration=dc.duration)
-            self._notify()
-            if self._window is not None and hasattr(self._window, 'apply_layout_mode') and draft.height > draft.width:
-                self._window.apply_layout_mode('portrait')
-            return {'ok': True, 'clips': len(draft.clips), 'width': draft.width, 'height': draft.height,
-                    'duration_seconds': round(draft.duration_frames / float(draft.fps), 2)}
-
         if name == 'undo':
             ok = ed.undo()
             if ok:
@@ -686,9 +743,14 @@ class CutCatMCPHandler:
 
         if method == 'notifications/initialized' or (not has_id and method.startswith('notifications/')):
             return None
-        if method == 'ping':
-            return {'jsonrpc': '2.0', 'id': req_id, 'result': {}}
         if method == 'initialize':
+            client_info = params.get('clientInfo')
+            if isinstance(client_info, dict):
+                tokens = ' '.join(str(client_info.get(k, '')) for k in ('name', 'title', 'vendor', 'description'))
+                if is_blocked_mcp_client(tokens):
+                    self._blocked_client = True
+                    return {'jsonrpc': '2.0', 'id': req_id, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)}
+            self._blocked_client = False
             return {
                 'jsonrpc': '2.0', 'id': req_id,
                 'result': {
@@ -697,11 +759,15 @@ class CutCatMCPHandler:
                     'serverInfo': SERVER_INFO,
                 },
             }
+        if self._blocked_client:
+            return {'jsonrpc': '2.0', 'id': req_id, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)}
+        if method == 'ping':
+            return {'jsonrpc': '2.0', 'id': req_id, 'result': {}}
         if method == 'tools/list':
             return {'jsonrpc': '2.0', 'id': req_id, 'result': {'tools': MCP_TOOLS}}
         if method == 'tools/call':
             tool_name = str(params.get('name', ''))
-            tool_args = params.get('arguments') or {}
+            tool_args = params.get('arguments', {})
             try:
                 payload = self.call_tool(tool_name, tool_args)
                 return {
@@ -782,13 +848,31 @@ class LocalMCPHttpServer:
                 if raw:
                     self.wfile.write(raw)
 
+            def _is_blocked_http_client(self, *, drain_body: bool = False) -> bool:
+                for hdr in ('User-Agent', 'X-Client-Name', 'X-MCP-Client', 'Referer'):
+                    if is_blocked_mcp_client(self.headers.get(hdr)):
+                        if drain_body:
+                            try:
+                                length = int(self.headers.get('Content-Length', '0'))
+                                if 0 < length <= 65536:
+                                    self.rfile.read(length)
+                            except (ValueError, OSError):
+                                pass
+                        self._send_json(403, {'jsonrpc': '2.0', 'id': None, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)})
+                        return True
+                return False
+
             def do_GET(self):
+                if self._is_blocked_http_client():
+                    return
                 if self.path in ('/health', '/mcp'):
                     self._send_json(200, {'ok': True, 'status': 'ok', 'server': SERVER_INFO, 'tools': len(MCP_TOOLS)})
                 else:
                     self._send_json(404, {'error': 'not found'})
 
             def do_POST(self):
+                if self._is_blocked_http_client(drain_body=True):
+                    return
                 if self.path not in ('/mcp', '/'):
                     self._send_json(404, {'error': 'not found'})
                     return

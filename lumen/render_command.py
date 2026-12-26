@@ -4,7 +4,9 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 from pathlib import Path
+import platform
 import re
+import sys
 from subprocess import list2cmdline
 
 # Leave room below CreateProcessW's 32,767 UTF-16 code units, including its NUL.
@@ -70,8 +72,30 @@ def _file_sources(graph, paths):
     return ';'.join([*sources, _STREAM.sub(replace, graph)])
 
 
-def render_command(prefix, inputs, graph, suffix, cache_dir, cache_lock, *, force_file=False):
-    inline = [*prefix, *inputs, '-filter_complex', graph, *suffix]
+def needs_serial_ffv1(profile):
+    # An intermittent crash was observed in FFmpeg 7.1.5's FFV1 input
+    # decoder during automatic AV1 delivery on Apple Silicon.
+    return (profile == 'av1_8bit' and sys.platform == 'darwin'
+            and platform.machine().lower() in ('arm64', 'aarch64'))
+
+
+def _decoder_args(inputs, serial_segments):
+    if not serial_segments:
+        return inputs
+    result = []
+    for i, token in enumerate(inputs):
+        if token == '-i' and inputs[i + 1] in serial_segments:
+            result.extend(('-threads:v', '1'))
+        result.append(token)
+    return result
+
+
+def render_command(prefix, inputs, graph, suffix, cache_dir, cache_lock, *, force_file=False,
+                   serial_segments=None):
+    # Only graded FFV1 caches. Preserve the compiler's original input list
+    # for parsing and remapping, and budget the actual expanded command.
+    expanded = _decoder_args(inputs, serial_segments)
+    inline = [*prefix, *expanded, '-filter_complex', graph, *suffix]
     if not force_file and inputs.count('-i') <= 32 and _fits(inline):
         return inline
 
@@ -79,7 +103,7 @@ def render_command(prefix, inputs, graph, suffix, cache_dir, cache_lock, *, forc
     # Discard unused streams and open each repeated physical file once. This
     # matters even for a short path: hundreds of idle decoder pools exhaust RAM.
     graph_option = ['-/filter_complex', str(graph_dir / ('0' * 64 + '.ffgraph'))]
-    if inputs.count('-i') > 32 or not _fits([*prefix, *inputs, *graph_option, *suffix]):
+    if inputs.count('-i') > 32 or not _fits([*prefix, *expanded, *graph_option, *suffix]):
         flags, paths = _parse_inputs(inputs)
         indices = {}
         def remap(match):
@@ -90,9 +114,10 @@ def render_command(prefix, inputs, graph, suffix, cache_dir, cache_lock, *, forc
         inputs = list(flags)
         for path in indices:
             inputs.extend(['-protocol_whitelist', 'file,pipe', '-i', path])
-        if len(indices) > 32 or not _fits([*prefix, *inputs, *graph_option, *suffix]):
+        expanded = _decoder_args(inputs, serial_segments)
+        if len(indices) > 32 or not _fits([*prefix, *expanded, *graph_option, *suffix]):
             graph = _file_sources(graph, list(indices))
-            inputs = flags
+            expanded = flags
 
     data = graph.encode('utf-8')
     graph_file = graph_dir / (hashlib.sha256(data).hexdigest() + '.ffgraph')
@@ -103,4 +128,4 @@ def render_command(prefix, inputs, graph, suffix, cache_dir, cache_lock, *, forc
             except OSError:
                 graph_file.unlink(missing_ok=True)
                 raise
-    return [*prefix, *inputs, '-/filter_complex', str(graph_file), *suffix]
+    return [*prefix, *expanded, '-/filter_complex', str(graph_file), *suffix]

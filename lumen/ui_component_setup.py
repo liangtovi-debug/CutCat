@@ -63,10 +63,13 @@ def apply_operational_settings(window, settings):
 
 def restore_component_preferences(window, path=None):
     """Call after both caption and Local AI panels have been constructed."""
-    from .component_setup import load_preferences
+    from .component_setup import preference_document, _preferences
     path = Path(path) if path is not None else preferences_path()
     if path.is_file():
-        apply_operational_settings(window, load_preferences(path))
+        document = preference_document(path)
+        if document:
+            apply_operational_settings(window, _preferences(document['settings']))
+            window._subtitle_selection = (window.asr_model.text(), document.get('subtitle_pack_sha256'))
 
 
 class _ResultBridge(QObject):
@@ -305,6 +308,9 @@ class ComponentSetupDialog(QDialog):
         except Exception as exc:
             self.status.setText(tr('Could not save local paths: {error}', error=tr_error(exc))); return
         apply_operational_settings(self.owner, values)
+        pin = getattr(self.owner, '_subtitle_selection', None)
+        if pin and pin[0] != self.owner.asr_model.text():
+            self.owner._subtitle_selection = None
         self._owner_snapshot = operational_settings(self.owner)
         self.status.setText(tr('Local paths saved and applied. No project changes; model inference still requires its normal verification.'))
 

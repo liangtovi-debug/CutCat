@@ -1,7 +1,8 @@
 """Tests for R88 DaVinci-style Project Manager & Top-Bar Home Icon Button."""
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 import pytest
@@ -10,6 +11,8 @@ from lumen.i18n import set_locale
 from lumen.model import Media
 from lumen.project_manager import ProjectLibraryStore
 from lumen.ui import MainWindow
+from lumen.ui_project_manager import ProjectManagerDialog
+from lumen.ui_project_tabs import project_tab_host
 
 
 @pytest.fixture
@@ -33,10 +36,14 @@ def test_home_icon_positioned_right_of_workspace_switch_and_fits_1000px(qapp, tm
     for locale in ('zh-CN', 'en'):
         set_locale(locale)
         ws = QSettings(str(tmp_path / f'ws-{locale}.ini'), QSettings.Format.IniFormat)
-        win = MainWindow(workspace_settings=ws)
+        # Use the real launch route. A standalone macOS QMenuBar moves
+        # into the system menu, taking both corner widgets out of view.
+        win = MainWindow(workspace_settings=ws, shortcut_settings=ws, ui_language=locale,
+                         recovery_root=tmp_path / 'recovery')
+        host = project_tab_host(win)
         try:
-            win.resize(1480, 900)
-            win.show()
+            host.resize(1480, 900)
+            host.show()
             for _ in range(6):
                 QApplication.processEvents()
 
@@ -56,13 +63,34 @@ def test_home_icon_positioned_right_of_workspace_switch_and_fits_1000px(qapp, tm
             assert win.home_project_button.x() + win.home_project_button.width() <= win.sentence_movie_button.x() + 2
 
             # At 1000px narrow width, Home button & Export button remain completely inside window bounds.
-            win.resize(1000, 720)
+            host.resize(1000, 720)
             for _ in range(6):
                 QApplication.processEvents()
             assert win.rect().contains(win.home_project_button.mapTo(win, win.home_project_button.rect().center()))
             assert win.rect().contains(win.export_button.mapTo(win, win.export_button.rect().center()))
+            assert host.width() == 1000 and host.tabs.currentWidget() is win
+            for button in (win.home_project_button, win.export_button):
+                assert button.isVisible() and button.visibleRegion().boundingRect() == button.rect()
+                assert host.rect().contains(button.rect().translated(button.mapTo(host, button.rect().topLeft())))
+
+            opened = []
+            def close_manager():
+                dlg = qapp.activeModalWidget()
+                opened.append(isinstance(dlg, ProjectManagerDialog) and dlg.isVisible())
+                if isinstance(dlg, ProjectManagerDialog):
+                    dlg.reject()
+
+            timer = QTimer(win)
+            timer.setSingleShot(True)
+            timer.timeout.connect(close_manager)
+            timer.start(200)
+            QTest.mouseClick(win.home_project_button, Qt.MouseButton.LeftButton)
+            timer.stop()
+            assert opened == [True]
         finally:
             _close_win(win)
+            host.close()
+            host.deleteLater()
 
 
 def test_project_library_crud_thumbnails_favorites_and_startup_pref(tmp_path):

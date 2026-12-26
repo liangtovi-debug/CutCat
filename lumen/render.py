@@ -1,6 +1,7 @@
 """One FFmpeg timeline compiler for playback, still previews, and delivery."""
 from __future__ import annotations
 from .audio_components import clip_emits_source_audio
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from fractions import Fraction
@@ -11,6 +12,7 @@ import json
 import logging
 import math
 import os
+import platform
 from pathlib import Path
 from . import media_process as subprocess
 import sys
@@ -18,6 +20,8 @@ import tempfile
 import threading
 import time
 import numpy as np
+from . import log_stabilization as log_stab, render_work
+from .work_cache import WorkCacheError
 from .media import ffmpeg_available, ffmpeg_binary, ffprobe_binary, probe
 from .render_command import render_command
 
@@ -142,6 +146,26 @@ def _n(value):
     return format(value, '.12g')
 
 
+def _aac_output_clock(project, frame_window, duration, *, delivery_rate=None):
+    # MP4/MOV edit lists use movie ticks. Milliseconds can discard valid
+    # AAC tail samples even at integer rates (e.g. 16 frames at 24 fps).
+    # 48 kHz alone rounds the video edit list at 29.97/59.94 fps.
+    # Use the smallest clock covering each frame and PCM sample. Limit
+    # the change to standard clocks, keeping legacy custom rates bounded.
+    rate = project.fps if delivery_rate is None else delivery_rate
+    timescale = (math.lcm(48000, rate.numerator)
+                 if rate in (Fraction(30000, 1001), Fraction(60000, 1001)) else 48000)
+    clock = ['-movie_timescale', str(timescale)]
+    if duration is None:
+        return clock
+    # The graph trims PCM at absolute project sample boundaries. The global
+    # stop must cover both streams: rounding just the local video duration
+    # can cut one more sample, e.g. [4, 6) at 30000/1001 spans 3204, not 3203.
+    from .export_timing import audio_bounds
+    first, end = audio_bounds(project, frame_window)
+    return ['-t', _n(max(duration, (end - first) / 48000)), *clock]
+
+
 def _composite_filter_threads(project):
     """Bound only the verified animated graph; complex/legacy paths stay scalar.
 
@@ -158,30 +182,139 @@ def _composite_filter_threads(project):
     return 4 if available >= 4 else 2 if available >= 2 else 1
 
 
+def _active_grade_lut(grade):
+    return bool(grade.enabled and grade.lut_path and grade.lut_strength > 0)
+
+
+def active_lut_paths(project, *, frame_window=None) -> tuple[str, ...]:
+    """List active look dependencies without touching the filesystem.
+
+    A referenced compound is materialized in full even for a bounded parent
+    render. Ignore library-only compounds and disabled or zero-strength looks.
+    """
+    from .effect_track import MAX_COMPOUND_DEPTH
+    from .lut_contract import active_layer_lut
+    from .model import Project
+
+    paths = {}
+
+    def visit(timeline, window, depth):
+        def participates(item):
+            return window is None or (item.start < window[1] and item.end > window[0])
+
+        nested = {m.id: m.compound_id for m in timeline.media if m.compound_id}
+        visited = set()
+        for clip in timeline.clips:
+            if not participates(clip):
+                continue
+            if timeline.is_video_track(clip.track) and _active_grade_lut(clip.grade):
+                paths[clip.grade.lut_path] = None
+            cid = nested.get(clip.media_id)
+            if cid and cid not in visited:
+                if depth >= MAX_COMPOUND_DEPTH:
+                    raise RenderError('Compound clip nesting depth limit reached.')
+                spec = timeline.compound_by_id(cid)
+                if spec is None:
+                    raise RenderError('Compound clip definition is missing.')
+                visited.add(cid)
+                visit(Project.from_dict(spec.sub_project), None, depth + 1)
+        for layer in timeline.effect_clips:
+            if participates(layer) and active_layer_lut(layer):
+                paths[layer.grade.lut_path] = None
+
+    visit(project, frame_window, 0)
+    return tuple(paths)
+
+
 def _lut_fingerprint(path):
-    """Bounded content identity: same-size edits can share Windows timestamps."""
-    path = Path(path).expanduser().resolve(strict=True)
-    stat = path.stat()
-    limit = 64 * 1024 * 1024
-    if stat.st_size > limit:
-        raise RenderError('LUT exceeds 64 MiB')
-    digest = hashlib.sha256()
-    count = 0
-    with path.open('rb') as stream:
-        while block := stream.read(min(1024 * 1024, limit + 1 - count)):
-            count += len(block)
-            if count > limit:
-                raise RenderError('LUT exceeds 64 MiB')
-            digest.update(block)
-    return (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, digest.hexdigest())
+    """Validate exactly the bytes being hashed, including on a warm cache hit."""
+    from .color import _load_cube, cube_snapshot, require_look
+    try:
+        path, stat, payload = cube_snapshot(path)
+        require_look(_load_cube(payload))
+    except (OSError, RuntimeError) as exc:
+        raise RenderError('Cannot read creative LUT file.') from exc
+    except ValueError as exc:
+        raise RenderError(str(exc)) from exc
+    return (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, hashlib.sha256(payload).hexdigest())
+
 
 class RenderEngine:
-    def __init__(self, timeout=3600):
+    def __init__(self, timeout=3600, *, workspace=None):
         self.timeout = timeout
-        self._cache_dir = tempfile.TemporaryDirectory(prefix='lumen-preview-')
+        self.workspace = render_work.current() if workspace is None else workspace
+        self._cache_dir = render_work.temporary('lumen-preview-', render_work.engine_entry,
+                                                root=self.workspace)
+        self._preview_files = {}
+        self._closed = False
+        self._segments = {}
         self._cache_lock = threading.RLock()
 
+    def _check_cache(self, *, contents=False):
+        if self.workspace is not None:
+            render_work.check(self._cache_dir, contents=contents)
+
+    def _cached_segment(self, target):
+        if self.workspace is None:
+            return target.exists()
+        self._cache_dir.check()
+        if not os.path.lexists(target) and target not in self._segments:
+            return False
+        try:
+            if render_work.identity(target.lstat()) != self._segments[target]:
+                raise WorkCacheError('changed')
+        except (KeyError, OSError) as error:
+            self._cache_dir.abandon()
+            raise WorkCacheError('changed') from error
+        return True
+
+    @contextmanager
+    def _segment(self, target, temporary, role):
+        # In the private session a segment becomes reusable only after a
+        # successful writer exit. Avoid a replace() race on removable media.
+        if self.workspace is not None:
+            with render_work.PrivateVideo(self._cache_dir, target) as private:
+                yield target, private.fd
+                stamp = private.finish()
+            self._segments[target] = stamp
+        else:
+            try:
+                yield temporary, None
+                temporary.replace(target)
+            finally:
+                _remove_render_temporary(temporary, role)
+
+    def _check_preview(self, path):
+        try:
+            if render_work.identity(path.lstat()) != self._preview_files[path]:
+                raise WorkCacheError('changed')
+        except (KeyError, OSError) as error:
+            self._cache_dir.abandon()
+            raise WorkCacheError('changed') from error
+
     def close(self):
+        if self.workspace is not None:
+            if self._closed:
+                return
+            self._closed = True
+            if self._cache_dir.closed:
+                return
+            try:
+                self._cache_dir.check(contents=True)
+                for path in Path(self._cache_dir.name).iterdir():
+                    if path.name.startswith('._'):
+                        continue
+                    if path.suffix == '.mp4':
+                        self._check_preview(path)
+                    elif path.suffix in ('.mkv', '.cube'):
+                        self._cached_segment(path)
+                for path in self._preview_files:
+                    if path.parent == Path(self._cache_dir.name):
+                        self._check_preview(path)
+            except OSError:
+                self._cache_dir.abandon()
+                raise
+            self._preview_files.clear()
         for attempt in range(25):
             try:
                 self._cache_dir.cleanup()
@@ -199,7 +332,7 @@ class RenderEngine:
         return {}
 
     def _graded_segment(self, media, clip, project, cancel, prepared_stabilization=None, *, exact_video_frames=False,
-                        frame_window=None):
+                        frame_window=None, sequence_rgb=False):
         from .color_media import fitted_picture_filters, grade_segment, source_rgb_filters, read_source_color
         from .color_source import validate_input_assignment
         from .restoration import RESTORATION_ALGORITHM
@@ -213,26 +346,39 @@ class RenderEngine:
         source = Path(media.path).expanduser().resolve(strict=True)
         stat = source.stat()
         stabilization = prepared_stabilization
-        if (clip.grade.input_encoding == 'apple_log_bt2020' and
-                clip.stabilization.enabled and clip.stabilization.strength > 0):
-            raise RenderError('Experimental Apple Log input does not support active stabilization.')
+        log_active = log_stab.active_log(clip)
         if clip.stabilization.enabled and clip.stabilization.strength > 0:
             if stabilization is None:
                 from .stabilization_render import prepare_stabilization
-                stabilization = prepare_stabilization(self, source, clip, project, cancel)
+                stabilization = prepare_stabilization(self, source, clip, project, cancel,
+                    window_frames=frame_window[1] - frame_window[0] if frame_window is not None else None)
+            if log_active and not stabilization.report['algorithm'].endswith('+' + log_stab.ALGORITHM):
+                raise RenderError(log_stab.LIMIT)
             source = stabilization.source
         probe_options = self._probe_options(cancel, frame_window)
         if clip.grade.input_encoding == 'apple_log_bt2020':
             probe_options['input_encoding'] = clip.grade.input_encoding
         color_info = read_source_color(source, self.timeout, RenderError, **probe_options)
+        if log_active:
+            geometry = stabilization.geometry
+            try:
+                active = log_stab.active_size(media, project)
+            except ValueError as exc:
+                raise RenderError(str(exc)) from exc
+            if (color_info.log_turn != geometry.rotation
+                    or (geometry.displayed_width, geometry.displayed_height) != (media.width, media.height)
+                    or (geometry.active_width, geometry.active_height) != active):
+                raise RenderError(log_stab.LIMIT)
         try:
             validate_input_assignment(color_info, clip.grade.input_encoding)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
         fingerprint = [str(source), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
                        clip.timing.to_dict(), clip.duration, project.fps_num, project.fps_den, project.width, project.height,
-                       asdict(clip.grade), asdict(color_info), 'sdr-input-retime-window-output-v2',
+                       asdict(clip.grade), asdict(color_info), 'sdr-input-retime-window-planar-fit-v3',
                        RESTORATION_ALGORITHM, asdict(clip.restoration)]
+        if sequence_rgb:
+            fingerprint.append('native-rgb-sequence-v1')
         if exact_video_frames:
             from .color_media import decoder_identity
             fingerprint.append(('strict-transition-decoded-frame-index-v1',
@@ -241,9 +387,9 @@ class RenderEngine:
         if frame_window is not None:
             if (type(first) is not int or type(end) is not int
                     or not 0 <= first < end <= clip.duration
-                    or exact_video_frames or stabilization is not None):
+                    or exact_video_frames or (stabilization is not None and not log_active)):
                 raise RenderError('Unsupported bounded grade frame window.')
-            fingerprint.append(('bounded-original-local-clock-v1', first, end))
+            fingerprint.append(('bounded-original-local-clock-v3', first, end))
         restoration_decoder = None
         if restoration_active:
             from .color_media import decoder_identity
@@ -251,14 +397,19 @@ class RenderEngine:
             fingerprint.append(restoration_decoder)
         if stabilization is not None:
             fingerprint.append(stabilization.fingerprint)
-        if clip.grade.enabled and clip.grade.lut_path and clip.grade.lut_strength > 0:
+        if _active_grade_lut(clip.grade):
             fingerprint += list(_lut_fingerprint(clip.grade.lut_path))
         from .beauty import BEAUTY_ALGORITHM, apply_beauty_rgb, has_active_beauty
         beauty_active = has_active_beauty(clip)
+        from .cinema_optics import apply_cinema_optics_rgb, CinemaOpticsSettings
+        optics_spec = getattr(clip, 'optics', None)
+        optics_spatial = isinstance(optics_spec, CinemaOpticsSettings) and optics_spec.has_spatial_effect()
         from .foreground_matting import cutout_spans
         cutouts = cutout_spans(project, clip)
         if beauty_active:
             fingerprint.append((BEAUTY_ALGORITHM, clip.beauty.to_dict()))
+        if optics_spatial:
+            fingerprint.append(('cinema-optics-v1', optics_spec.to_dict()))
         if cutouts:
             from .foreground_matting import model_path
             model = model_path()
@@ -267,7 +418,7 @@ class RenderEngine:
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mkv')
         with self._cache_lock:
-            if not target.exists():
+            if not self._cached_segment(target):
                 # Keep an interrupted encoder output outside the playable
                 # ``*.mkv`` namespace. Windows may hold the path briefly after
                 # FFmpeg exits, so the cleanup retry remains best effort.
@@ -295,14 +446,18 @@ class RenderEngine:
                 elif legacy:
                     start_sec = clip.source_in / fps
                     if start_sec >= 5.0:
-                        seek_sec = start_sec + (first / fps if frame_window is not None else 0.0)
-                        dur_sec = (end - first) / fps if frame_window is not None else clip.duration / fps
-                        bridge_options['input_seek_seconds'] = seek_sec
-                        bridge_options['input_duration_seconds'] = dur_sec + 1.0
-                        temporal = ['setpts=PTS-STARTPTS', f'trim=duration={_n(dur_sec)}',
+                        # Seek to the full movie's origin even for range previews.
+                        # Seeking directly to the window restarts fps conversion
+                        # on a different source tick (e.g. 60 -> 24 or VFR).
+                        # Trim *after* resampling. Only the requested pictures
+                        # enter the RGB grade/cache; preview history is bounded
+                        # separately by validate_range and its deadline.
+                        bridge_options['input_seek_seconds'] = start_sec
+                        bridge_options['input_duration_seconds'] = clip.duration / fps + 1.0
+                        temporal = ['setpts=PTS-STARTPTS', f'trim=duration={_n(clip.duration / fps)}',
                                     'setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0']
                         if frame_window is not None:
-                            temporal += [f'trim=end_frame={end - first}', 'setpts=PTS-STARTPTS']
+                            temporal += [f'trim=start_frame={first}:end_frame={end}', 'setpts=PTS-STARTPTS']
                     else:
                         temporal = ['setpts=PTS-STARTPTS',
                                     f'trim=start={_n(start_sec)}:duration={_n(clip.duration / fps)}',
@@ -318,19 +473,45 @@ class RenderEngine:
                                       for k in range(first, end))
                     temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                                 f'trim=end_frame={last + 1}']
-                spatial = [*source_rgb_filters(source, self.timeout, RenderError, color_info),
+                rgb = source_rgb_filters(source, self.timeout, RenderError, color_info)
+                if sequence_rgb:
+                    from .png_sequence import precise_rgb_filters
+                    rgb = precise_rgb_filters(color_info, rgb)
+                    bridge_options['preserve_decoded_frames'] = True
+                    bridge_options['expected_frames'] = end - first
+                spatial = [*rgb,
                            *fitted_picture_filters(project.width, project.height, color_info)]
                 filters = [*temporal, *spatial,
                            f'pad={project.width}:{project.height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
                 if frame_window is not None:
+                    # The fps filter already sampled the project clock. After
+                    # the window trim, rawvideo can default to 25 fps and
+                    # duplicate/drop pictures before the RGB16 grade bridge.
                     bridge_options['bounded_preview'] = True
+                    bridge_options['preserve_decoded_frames'] = True
                 if first:
                     bridge_options['output_frame_offset'] = first
-                if stabilization is not None:
+                grade = clip.grade
+                if log_active:
+                    # A quarter-turn is a permutation on decoded RGB16.
+                    # Fit, warp and padding only operate on linear light.
+                    filters = [*temporal, *rgb, 'setsar=1']
+                    bridge_options.update(
+                        decode_size=(media.width, media.height),
+                        preserve_decoded_frames=True,
+                        pre_grade_transform=log_stab.linear_picture_transform(
+                            stabilization, project, clip, cancel))
+                    if active != (project.width, project.height):
+                        bridge_options['post_grade_transform'] = partial(
+                            log_stab.preserve_fit_bars, active=active)
+                    # The linear picture transform already rendered SDR. Only
+                    # the local creative evaluator takes this Rec.709 copy.
+                    grade = replace(grade, input_encoding='rec709')
+                elif stabilization is not None:
                     from .stabilization_render import float_picture_transform
                     geometry = stabilization.geometry
                     filters = [*temporal,
-                               *source_rgb_filters(source, self.timeout, RenderError, color_info),
+                               *rgb,
                                f'scale={geometry.active_width}:{geometry.active_height}',
                                'format=rgb48le', 'setsar=1']
                     bridge_options = {
@@ -368,20 +549,26 @@ class RenderEngine:
                     beauty_tracker = FaceTrackSmoother(alpha=0.60, hold_frames=3)
                     bridge_options['post_grade_transform'] = partial(
                         apply_beauty_rgb, settings=beauty_spec, tracker=beauty_tracker)
+                if optics_spatial:
+                    prev_post = bridge_options.get('post_grade_transform')
+                    opt_copy = deepcopy(optics_spec)
+                    def _with_optics(frame_rgb, _prev=prev_post, _opt=opt_copy):
+                        res = _prev(frame_rgb) if _prev is not None else frame_rgb
+                        return apply_cinema_optics_rgb(res, _opt)
+                    bridge_options['post_grade_transform'] = _with_optics
                 if cutouts:
                     from .foreground_matting import portrait_alpha_transform
                     bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)
-                try:
-                    grade_segment(source, temporary, clip.grade, project.width, project.height,
+                with self._segment(target, temporary, 'graded segment') as (temporary, descriptor):
+                    if descriptor is not None:
+                        bridge_options['output_fd'] = descriptor
+                    grade_segment(source, temporary, grade, project.width, project.height,
                                   filters, rate, self.timeout, cancel, RenderError, RenderCancelled,
                                   sample_indices=sample_indices, **bridge_options)
                     if exact_video_frames:
                         from .video_transition_sources import decoded_frame_count
                         if decoded_frame_count(temporary, project.fps, timeout=self.timeout, cancel=cancel) != clip.duration:
                             raise RenderError('Video transition output has an unexpected frame count.')
-                    temporary.replace(target)
-                finally:
-                    _remove_render_temporary(temporary, 'graded segment')
         return target
 
     def _verify_overlay_sources(self, project, cancel=None):
@@ -410,10 +597,10 @@ class RenderEngine:
                 raise RenderError(f'Cannot verify sticker asset: {exc}') from exc
         return assets
 
-    def _overlay_segment(self, project, assets, cancel=None, progress=None, *, frame_window=None):
+    def _overlay_segment(self, project, assets, cancel=None, progress=None, *, frame_window=None, high_bit=False):
         from .overlay_render import render_overlay_segment, OverlayRenderError, OverlayRenderCancelled
         fingerprint = {
-            'compositor_version': 1,
+            'compositor_version': 2 if high_bit else 1,
             'width': project.width, 'height': project.height,
             'fps_num': project.fps_num, 'fps_den': project.fps_den,
             'duration_frames': project.duration_frames,
@@ -424,24 +611,25 @@ class RenderEngine:
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
         target = Path(self._cache_dir.name) / ('stickers-' + digest + '.mkv')
         with self._cache_lock:
-            if not target.exists():
-                fd, name = tempfile.mkstemp(prefix='stickers-', suffix='.partial.mkv', dir=self._cache_dir.name)
-                os.close(fd)
-                temporary = Path(name)
+            if not self._cached_segment(target):
+                temporary = None
+                if self.workspace is None:
+                    fd, name = tempfile.mkstemp(prefix='stickers-', suffix='.partial.mkv', dir=self._cache_dir.name)
+                    os.close(fd)
+                    temporary = Path(name)
                 try:
                     options = {'frame_window': frame_window} if frame_window is not None else {}
-                    render_overlay_segment(project, assets, temporary, self.timeout, cancel, progress, **options)
-                    # Detect edits between verification and image decoding before
-                    # publishing a reusable cache entry. The FFmpeg input after
-                    # this point is the immutable owned intermediate.
-                    self._verify_overlay_sources(project, cancel)
-                    temporary.replace(target)
+                    if high_bit:
+                        options['high_bit'] = True
+                    with self._segment(target, temporary, 'stickers') as (path, descriptor):
+                        if descriptor is not None:
+                            options['output_fd'] = descriptor
+                        render_overlay_segment(project, assets, path, self.timeout, cancel, progress, **options)
+                        self._verify_overlay_sources(project, cancel)
                 except OverlayRenderCancelled as exc:
                     raise RenderCancelled(str(exc)) from exc
                 except OverlayRenderError as exc:
                     raise RenderError(str(exc)) from exc
-                finally:
-                    temporary.unlink(missing_ok=True)
         return target
 
     _verify_generated_sources = staticmethod(verify_generated_sources)
@@ -456,6 +644,8 @@ class RenderEngine:
         if spec is None:
             return []
         sub = Project.from_dict(spec.sub_project)
+        if any(log_stab.active_log(c) for c in sub.clips):
+            raise RenderError(log_stab.LIMIT)
         out = []
         for sm in sub.media:
             if getattr(sm, 'compound_id', ''):
@@ -477,15 +667,16 @@ class RenderEngine:
         spec = project.compound_by_id(compound_id)
         if spec is None:
             raise RenderError('Compound clip definition is missing.')
+        sub = Project.from_dict(spec.sub_project)
         inner_stats = self._compound_media_fingerprint(project, compound_id)
+        inner_stats.extend(_lut_fingerprint(path) for path in active_lut_paths(sub))
         payload = json.dumps({'sub': spec.sub_project, 'stats': inner_stats},
                              sort_keys=True, separators=(',', ':'), default=str).encode('utf-8')
         digest = hashlib.sha256(payload).hexdigest()[:20]
         target = Path(self._cache_dir.name) / f'compound-{digest}.mkv'
         with self._cache_lock:
-            if target.is_file() and target.stat().st_size > 0:
+            if self._cached_segment(target) and target.is_file() and target.stat().st_size > 0:
                 return target
-        sub = Project.from_dict(spec.sub_project)
         inputs, graph, duration = self._compile(sub, cancel=cancel, export_profile='h264_8bit',
                                                 _compound_depth=_depth + 1)
         tmp_out = Path(self._cache_dir.name) / f'compound-{digest}-{os.getpid()}-{id(sub)}.tmp.mkv'
@@ -503,55 +694,93 @@ class RenderEngine:
             str(tmp_out),
         ]
         try:
-            proc = subprocess.run_cancellable(cmd, check_cancel=check_cancel, capture_output=True,
-                                              timeout=max(60, self.timeout))
-            if proc.returncode != 0:
-                msg = proc.stderr.decode(errors='replace').strip()
-                raise RenderError(f'Compound clip render failed: {msg[:300]}')
-            with self._cache_lock:
-                tmp_out.replace(target)
+            with self._cache_lock, self._segment(target, tmp_out, 'compound') as (_, descriptor):
+                options = {}
+                if descriptor is not None:
+                    cmd[-1:] = ['-f', 'matroska', f'/dev/fd/{descriptor}']
+                    options['pass_fds'] = (descriptor,)
+                proc = subprocess.run_cancellable(cmd, check_cancel=check_cancel, capture_output=True,
+                                                  timeout=max(60, self.timeout), **options)
+                if proc.returncode != 0:
+                    msg = proc.stderr.decode(errors='replace').strip()
+                    raise RenderError(f'Compound clip render failed: {msg[:300]}')
         except subprocess.TimeoutExpired as exc:
             raise RenderError('Compound clip render timed out.') from exc
-        finally:
-            _remove_render_temporary(tmp_out, 'compound')
         return target
 
     def _bake_adjustment_grade_cube(self, grade, *, size: int = 33) -> Path:
         """Bake an Adjustment Layer's Grade (including wheels, curves & 3D LUT) into a cached .cube LUT."""
-        import numpy as np
-        from dataclasses import asdict as _asdict
         from .color import apply_grade
-        payload = json.dumps(_asdict(grade), sort_keys=True, default=str).encode('utf-8')
+        identity = {'grade': asdict(grade), 'size': size}
+        if _active_grade_lut(grade):
+            identity['lut'] = _lut_fingerprint(grade.lut_path)
+        payload = json.dumps(identity, sort_keys=True, default=str).encode('utf-8')
         digest = hashlib.sha256(payload).hexdigest()[:20]
         target = Path(self._cache_dir.name) / f'adj-grade-{digest}.cube'
         with self._cache_lock:
-            if target.is_file():
+            if self._cached_segment(target) and target.is_file():
                 return target
             axis = np.linspace(0.0, 1.0, size, dtype=np.float32)
             # Standard .cube layout: R varies fastest, then G, then B.
             b_grid, g_grid, r_grid = np.meshgrid(axis, axis, axis, indexing='ij')
             cube_in = np.stack([r_grid, g_grid, b_grid], axis=-1).reshape(size, size * size, 3)
-            graded = apply_grade(cube_in, grade, bypass=False)
+            try:
+                graded = apply_grade(cube_in, grade, bypass=False)
+            except ValueError as exc:
+                raise RenderError(str(exc)) from exc
+            except OSError as exc:
+                raise RenderError('Cannot read creative LUT file.') from exc
             flat = np.clip(graded, 0.0, 1.0).reshape(-1, 3)
             lines = [f'TITLE "CutCat Adjustment Layer {digest}"', f'LUT_3D_SIZE {size}']
             lines.extend(f'{r:.6f} {g:.6f} {b:.6f}' for r, g, b in flat.tolist())
-            target.write_text('\n'.join(lines) + '\n', encoding='ascii')
+            if self.workspace is None:
+                target.write_text('\n'.join(lines) + '\n', encoding='ascii')
+            else:
+                try:
+                    self._cache_dir.check(render_work.RESERVE)
+                    with target.open('x', encoding='ascii') as output:
+                        output.write('\n'.join(lines) + '\n')
+                        output.flush()
+                        self._segments[target] = render_work.identity(os.fstat(output.fileno()))
+                    self._cached_segment(target)
+                except OSError:
+                    self._cache_dir.abandon()
+                    raise
         return target
 
     def _compile(self, project, cancel=None, progress=None, export_profile='h264_8bit', *,
                  filter_complex_threads=1, frame_window=None, delivery_filters="", overlay_flow_timing=None,
-                 _compound_depth: int = 0, _monitor_still=False):
+                 delivery_window=None, _compound_depth: int = 0, _monitor_still=False,
+                 serial_segments=None):
         check_cancel = _cancel_check(cancel)
         check_cancel()
+        self._check_cache(contents=not _compound_depth)
         if type(filter_complex_threads) is not int or filter_complex_threads not in (1, 2, 4):
             raise ValueError('Composite filter threads must be 1, 2, or 4')
         project.validate()
-        from .color_output import validate_export_profile
+        from .color_output import MAIN10_PROFILES, PRORES_10BIT, validate_export_profile
         try:
             profile = validate_export_profile(project, export_profile)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
-        pix_fmt = profile.pixel_format
+        # Composite all high-depth deliveries in 4:2:2. HEVC subsamples only at the sink.
+        pix_fmt = 'yuv422p10le' if profile.high_bit else profile.pixel_format
+        family = 'HEVC Main 10' if profile in MAIN10_PROFILES else 'ProRes 10-bit'
+        if profile in MAIN10_PROFILES and delivery_filters:
+            delivery_filters += 'format=yuv422p10le,'
+        # frame_window is the bounded preview compiler. Delivery needs the
+        # whole edit graph (including both sides of transitions and audio
+        # history), then an exact cut of its output before rate conversion.
+        cut = ''
+        if delivery_window is not None:
+            from .color_output import PRORES_RANGE_ERROR
+            from .export_timing import frame_bounds
+            if profile is PRORES_10BIT:
+                raise RenderError(PRORES_RANGE_ERROR)
+            if frame_window is not None:
+                raise RenderError('Choose a nonempty existing integer frame range.')
+            first, stop = frame_bounds(project, delivery_window)
+            cut = f'trim=start_frame={first}:end_frame={stop},setpts=PTS-STARTPTS,'
         # Range rendering keeps the original project/clip records and clocks.
         # This view selects dependencies only; it is never saved or validated
         # as an edited/cropped timeline (linked records may be outside it).
@@ -573,6 +802,11 @@ class RenderEngine:
             from .audio_mix import AudioMixBuilder
             audio_mix = AudioMixBuilder(project)
         self._verify_generated_sources(participating, cancel)
+        sound_only = set()
+        if frame_window is not None:
+            sound_only = {c.id for c in audio_mix.clips if c.end <= range_start or c.start >= range_end}
+            participating = replace(participating, clips=[c for c in participating.clips if c.id not in sound_only])
+        log_stab.preflight(project, frame_window, cache_dir=self._cache_dir.name if self.workspace else None)
         assets = self._verify_overlay_sources(participating, cancel)
         if project.width % 2 or project.height % 2:
             raise RenderError('SDR export requires even width and height.' if profile.high_bit else 'H.264 4:2:0 export requires even width and height.')
@@ -621,7 +855,7 @@ class RenderEngine:
                         project, self._cache_dir.name, self.timeout, cancel, RenderError, RenderCancelled)
             except CaptionRenderError as exc:
                 raise RenderError(str(exc)) from exc
-        from .audio_timing import ensure_retime_audio_capability
+        from .audio_timing import ensure_retime_audio_capability, project_audio_offset
         fps = project.fps_num / project.fps_den
         rate = f'{project.fps_num}/{project.fps_den}'
         duration = ((range_end - range_start) if frame_window is not None else project.duration_frames) / fps
@@ -657,12 +891,15 @@ class RenderEngine:
         stabilized_source_snapshots = {}
         for clip in clips:
             check_cancel()
-            if (project.is_video_track(clip.track) and clip.grade.input_encoding == 'apple_log_bt2020' and
-                    clip.stabilization.enabled and clip.stabilization.strength > 0):
-                raise RenderError('Experimental Apple Log input does not support active stabilization.')
+            if clip.id in sound_only:
+                continue
             if project.is_video_track(clip.track) and clip.stabilization.enabled and clip.stabilization.strength > 0:
                 from .stabilization_render import prepare_stabilization
-                prepared = prepare_stabilization(self, source_snapshots.get(clip.media_id, Path(media[clip.media_id].path)), clip, project, cancel)
+                count = (None if frame_window is None else
+                         min(clip.end, range_end) - max(clip.start, range_start))
+                prepared = prepare_stabilization(
+                    self, source_snapshots.get(clip.media_id, Path(media[clip.media_id].path)),
+                    clip, project, cancel, window_frames=count)
                 previous = stabilized_source_snapshots.get(clip.media_id)
                 if previous is not None and previous != prepared.source:
                     raise RenderError('Source changed while preparing stabilization.')
@@ -677,7 +914,12 @@ class RenderEngine:
                 probe_options = self._probe_options(cancel, frame_window)
                 if m.input_encoding == 'apple_log_bt2020':
                     probe_options['input_encoding'] = m.input_encoding
-                checked[m.id] = probe(source_path, **probe_options)
+                fresh = probe(source_path, **probe_options)
+                if not m.has_video and m.has_audio and (fresh.has_video or not fresh.has_audio):
+                    raise RenderError('An audio source no longer matches its recorded stream types.')
+                offset = project_audio_offset(m, has_video=fresh.has_video, has_audio=fresh.has_audio,
+                                              measured=fresh.audio_offset)
+                checked[m.id] = fresh if offset == fresh.audio_offset else replace(fresh, audio_offset=offset)
                 check_cancel()
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(source_path)]
         refreshed = replace(project, media=[
@@ -696,6 +938,13 @@ class RenderEngine:
             # Reject known audio history bounds before expensive video grading.
             for index, clip in enumerate(clips):
                 audio_mix.clip_fragment(index, checked[clip.media_id])
+        if project.audio_crossfades:
+            from .audio_crossfade import verify_overlap_sources
+            try:
+                verify_overlap_sources(project, checked, clips=clips,
+                                       check_cancel=getattr(self, '_range_check', check_cancel))
+            except ValueError as exc:
+                raise RenderError(str(exc)) from exc
         if any(c.speed != 1 and clip_emits_source_audio(c, checked[c.media_id]) for c in clips):
             try:
                 if frame_window is not None and hasattr(self, '_range_audio_capability'):
@@ -710,21 +959,40 @@ class RenderEngine:
         for index, clip in enumerate(clips):
             check_cancel()
             m = checked[clip.media_id]
-            if project.is_video_track(clip.track) and m.has_video:
+            if getattr(clip, 'enabled', True) and clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
                 graded_inputs[index] = len(clips) + len(graded_inputs)
                 prepared = stabilized_clips.get(clip.id)
                 segment = (self._graded_segment(m, clip, project, cancel,
-                               frame_window=(max(0, range_start - clip.start), min(clip.duration, range_end - clip.start)))
+                               frame_window=(max(0, range_start - clip.start), min(clip.duration, range_end - clip.start)),
+                               **({'prepared_stabilization': prepared} if prepared is not None else {}))
                            if frame_window is not None else
                            self._graded_segment(m, clip, project, cancel, prepared_stabilization=prepared)
                            if prepared is not None else self._graded_segment(m, clip, project, cancel))
                 inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(segment)]
+                if serial_segments is not None:
+                    serial_segments.add(str(segment))
             if progress:
                 progress((.4 if assets else .6) * (index + 1) / len(clips))
         transition_inputs = {}
         for prepared in prepared_transitions:
             transition_inputs[prepared.plan.transition.id] = len(clips) + len(graded_inputs) + len(transition_inputs)
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(prepared.path)]
+        bezier_mask_inputs = {}
+        if not profile.high_bit:
+            for index, clip in enumerate(clips):
+                m = checked[clip.media_id]
+                if (getattr(clip, 'enabled', True) and clip.id not in sound_only
+                        and project.is_video_track(clip.track) and m.has_video
+                        and clip.mask.is_active() and clip.mask.shape == 'bezier'):
+                    check_cancel()
+                    local_start = max(0, range_start - clip.start) if frame_window is not None else 0
+                    local_end = min(clip.duration, range_end - clip.start) if frame_window is not None else clip.duration
+                    mask_args = self._prepare_bezier_mask_input(
+                        clip.mask, project.width, project.height, local_start, max(local_start + 1, local_end), rate, cancel)
+                    bezier_mask_inputs[index] = (
+                        len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs)
+                    )
+                    inputs += mask_args
         video = 'base'
         audio = []
         split_source_sizes = {}
@@ -732,7 +1000,7 @@ class RenderEngine:
             check_cancel()
             m = checked[clip.media_id]
             start, source, length = clip.start / fps, clip.source_in / fps, clip.duration / fps
-            if project.is_video_track(clip.track) and m.has_video:
+            if getattr(clip, 'enabled', True) and clip.id not in sound_only and project.is_video_track(clip.track) and m.has_video:
                 gate = f'gte(n,{clip.start - range_start})*lt(n,{clip.start + clip.duration - range_start})'
                 local_start = max(0, range_start - clip.start)
                 placement = max(clip.start, range_start) - range_start
@@ -770,9 +1038,9 @@ class RenderEngine:
                 # Portrait beauty runs directly in float32 inside _graded_segment RGB16,
                 # so ProRes 10-bit SDR export supports portrait beauty natively!
                 if profile.high_bit and (cutout or mask_active or skey_active or blend_mode != 'normal'):
-                    raise RenderError('ProRes 10-bit SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.')
+                    raise RenderError(f'{family} SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.')
                 if profile.high_bit and interp_mode != 'none':
-                    raise RenderError('ProRes 10-bit SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.')
+                    raise RenderError(f'{family} SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.')
                 if profile.high_bit or (composite_active and not alpha_rgb8 and not any(
                         e.enabled and e.amount > 0 for e in getattr(clip, 'effects', []))):
                     # _graded_segment already fits/pads the project canvas in RGB16.
@@ -794,6 +1062,13 @@ class RenderEngine:
                     vf.append(f'minterpolate=fps={rate}:mi_mode=blend')
                 elif interp_mode == 'optical_flow':
                     vf.append(f'minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1')
+                shutter_angle = float(getattr(clip, 'motion_blur_shutter', 0.0) or 0.0)
+                if shutter_angle >= 5.0 and not profile.high_bit:
+                    from .motion_blur import motion_blur_filters
+                    vf += motion_blur_filters(shutter_angle)
+                if not profile.high_bit and getattr(clip, 'optics', None) is not None:
+                    from .cinema_optics import deflicker_filters
+                    vf += deflicker_filters(clip.optics)
                 render_effects = [e for e in getattr(clip, 'effects', []) if e.kind != 'portrait_cutout']
                 # Keep the straight matte independent of RGB-only filters.
                 # Spatial and chroma keys may replace alpha, so multiply their
@@ -834,7 +1109,27 @@ class RenderEngine:
                     else:
                         vf.append(f'format=gbrp[rgb{index}];[rgb{index}][matte{index}]alphamerge')
                 if mask_active and not profile.high_bit:
-                    vf += mask_alpha_filters(clip.mask, project.width, project.height, frame_offset=local_start)
+                    if clip.mask.shape == 'bezier' and index in bezier_mask_inputs:
+                        bidx = bezier_mask_inputs[index]
+                        bcount = max(1, (min(clip.duration, range_end - clip.start) - local_start)
+                                     if frame_window is not None else clip.duration)
+                        has_prev_alpha = cutout or skey_active or has_active_alpha_effect(render_effects)
+                        if has_prev_alpha:
+                            vf.append(
+                                f'format=gbrap,split[bm_fg{index}][bm_a{index}];'
+                                f'[bm_a{index}]alphaextract[bm_cov{index}];'
+                                f'[{bidx}:v:0]trim=end_frame={bcount},setpts=PTS-STARTPTS,format=gray[bm_m{index}];'
+                                f'[bm_cov{index}][bm_m{index}]blend=all_mode=multiply:shortest=1[bm_out{index}];'
+                                f'[bm_fg{index}][bm_out{index}]alphamerge'
+                            )
+                        else:
+                            vf.append(
+                                f'format=gbrp[bm_rgb{index}];'
+                                f'[{bidx}:v:0]trim=end_frame={bcount},setpts=PTS-STARTPTS,format=gray[bm_m{index}];'
+                                f'[bm_rgb{index}][bm_m{index}]alphamerge'
+                            )
+                    else:
+                        vf += mask_alpha_filters(clip.mask, project.width, project.height, frame_offset=local_start)
                 next_video = f'over{index}'
                 if blend_mode != 'normal' and not profile.high_bit:
                     from .clip_transform import transform_filters
@@ -983,15 +1278,19 @@ class RenderEngine:
         if overlay_flow_timing is not None:
             # Interpolate the picture only. Screen-space layers are applied
             # on delivery ticks, at the same canvas size and stack order.
-            graph += [f'[{video}]format={pix_fmt}[beforeflow]']
+            graph += [f'[{video}]{cut}format={pix_fmt}[beforeflow]']
             graph += [overlay_flow_timing.filter_fragment(
-                project, input_label='beforeflow', output_label='afterflow')]
+                project, input_label='beforeflow', output_label='afterflow',
+                frame_window=delivery_window)]
             video = 'afterflow'
         if assets:
-            sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions)
+            sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs)
             sticker_progress = (lambda value: progress(.4 + .2 * value)) if progress else None
-            sticker_video = self._overlay_segment(participating, assets, cancel, sticker_progress,
-                **({'frame_window': frame_window} if frame_window is not None else {}))
+            sticker_window = delivery_window if overlay_flow_timing is not None else frame_window
+            sticker_options = {'frame_window': sticker_window} if sticker_window is not None else {}
+            if profile.high_bit:
+                sticker_options['high_bit'] = True
+            sticker_video = self._overlay_segment(participating, assets, cancel, sticker_progress, **sticker_options)
             if progress:
                 progress(.6)
             inputs += ['-protocol_whitelist', 'file,pipe', '-i', str(sticker_video)]
@@ -1009,11 +1308,12 @@ class RenderEngine:
                     # The lossless sticker stream has exactly one frame per
                     # project tick. Rebase its container timestamps before
                     # holding each frame to the next exact delivery boundary.
+                    delivery_count = overlay_flow_timing.frame_count(project, frame_window=delivery_window)
                     sticker_clock = (
                         f'settb=expr={project.fps_den}/{project.fps_num},setpts=N,'
                         f'tpad=stop=2:stop_mode=clone,'
                         f'fps=fps={delivery_rate}:start_time=0:round=up,'
-                        f'trim=end_frame={overlay_flow_timing.frame_count(project)},setpts=N,')
+                        f'trim=end_frame={delivery_count},setpts=N,')
                 graph += [f'[{sticker_index}:V:0]{sticker_clock}'
                           'format=rgba,scale=in_color_matrix=bt709:out_color_matrix=bt709:in_range=full:out_range=tv,'
                           'format=yuva420p[stickers]',
@@ -1023,6 +1323,8 @@ class RenderEngine:
             from .caption_render import caption_filters, CaptionRenderError
             caption_rate = ({'output_rate': overlay_flow_timing.rate(project)}
                             if overlay_flow_timing is not None else {})
+            if overlay_flow_timing is not None and delivery_window is not None:
+                caption_rate['frame_offset'] = delivery_window[0]
             try:
                 with self._cache_lock:
                     filters = (highbit_captions if highbit_captions is not None else
@@ -1037,28 +1339,105 @@ class RenderEngine:
                 raise RenderError(str(exc)) from exc
             graph += [f'[{video}]' + ','.join(filters) + '[captioned]']
             video = 'captioned'
-        source_bound = (f'trim=duration={_n(duration)},setpts=PTS-STARTPTS,'
-                        if overlay_flow_timing is None else '')
+        source_bound = ''
+        if overlay_flow_timing is None:
+            source_bound = cut or f'trim=duration={_n(duration)},setpts=PTS-STARTPTS,'
         graph += [f'[{video}]{source_bound}format={pix_fmt},'
                   f'{delivery_filters}setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]',
                   audio_mix.final_fragment(audio)]
+        if delivery_window is not None:
+            from .export_timing import audio_bounds
+            start_sample, stop_sample = audio_bounds(project, delivery_window)
+            graph.append(f'[aout]atrim=start_sample={start_sample}:end_sample={stop_sample},'
+                         'asetpts=PTS-STARTPTS[arange]')
+            duration = (delivery_window[1] - delivery_window[0]) / fps
         return inputs, ';'.join(graph), duration
+
+    def _prepare_bezier_mask_input(self, mask, width: int, height: int,
+                                   local_start: int, local_end: int, rate: str, cancel) -> list[str]:
+        """Materialize a static PNG or animated lossless gray video for Bezier Pen Masks."""
+        import cv2
+        from .bezier_mask import rasterize_bezier_mask
+        animated = bool(getattr(mask, 'bezier_keys', ()))
+        payload = json.dumps({
+            'mask': mask.to_dict(), 'w': int(width), 'h': int(height),
+            'start': int(local_start) if animated else 0,
+            'end': int(local_end) if animated else 1,
+            'rate': rate if animated else 'static',
+        }, sort_keys=True).encode('utf-8')
+        digest = hashlib.sha256(payload).hexdigest()[:20]
+        ext = '.mkv' if animated else '.png'
+        with self._cache_lock:
+            target = Path(self._cache_dir.name) / f'bmask_{digest}{ext}'
+            if not target.exists():
+                tmp = Path(self._cache_dir.name) / f'bmask_{digest}_{os.getpid()}.tmp{ext}'
+                if not animated:
+                    alpha = rasterize_bezier_mask(mask, width, height, local_frame=0)
+                    gray = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+                    ok, encoded = cv2.imencode('.png', gray)
+                    if not ok:
+                        raise RenderError('Failed to encode Bezier mask image.')
+                    encoded.tofile(str(tmp))
+                    os.replace(tmp, target)
+                else:
+                    cmd = [
+                        ffmpeg_binary(), '-y', '-hide_banner', '-loglevel', 'error',
+                        '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{width}x{height}',
+                        '-r', rate, '-i', 'pipe:0',
+                        '-c:v', 'ffv1', '-level', '1', str(tmp),
+                    ]
+                    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        assert proc.stdin is not None
+                        for frame_idx in range(local_start, local_end):
+                            if cancel is not None and cancel():
+                                proc.kill()
+                                raise RenderCancelled('Render cancelled.')
+                            alpha = rasterize_bezier_mask(mask, width, height, local_frame=frame_idx)
+                            gray = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+                            proc.stdin.write(gray.tobytes())
+                        proc.stdin.close()
+                        _, err = proc.communicate(timeout=max(30, self.timeout))
+                        if proc.returncode != 0:
+                            raise RenderError(f'Failed to encode animated Bezier mask: {err.decode("utf-8", "replace")[:200]}')
+                        os.replace(tmp, target)
+                    finally:
+                        if tmp.exists():
+                            tmp.unlink(missing_ok=True)
+        if animated:
+            return ['-protocol_whitelist', 'file,pipe', '-i', str(target)]
+        return ['-loop', '1', '-framerate', rate, '-protocol_whitelist', 'file,pipe', '-i', str(target)]
 
     def render(self, project, output_path, progress=None, cancel=None, preview=False,
                export_profile='h264_8bit', *, output_size=None, output_rate=None,
-               optical_flow=False, video_bitrate_kbps=None, frame_window=None) -> Path:
-        from .color_output import (UHD8_LANDSCAPE, delivery_fit_filters, validate_8k_timing,
-                                   validate_export_profile, validate_video_bitrate)
-        from .export_timing import ExportTiming, check_optical_flow
+               optical_flow=False, video_bitrate_kbps=None, frame_window=None, preview_session=None) -> Path:
+        if preview_session is not None:
+            if not preview or self.workspace is None or preview_session.root != self.workspace:
+                raise WorkCacheError('unsafe')
+            preview_session.check(render_work.RESERVE, contents=True)
+        from .color_output import (PRORES_RANGE_ERROR, PRORES_10BIT, UHD8_LANDSCAPE, delivery_fit_filters,
+                                   MAIN10_PROFILES, MAIN10_UNAVAILABLE, MAIN10_CPU_UNAVAILABLE,
+                                   HEVC_MAIN10_SW, detect_main10_encoder, validate_main10_rate,
+                                   validate_8k_timing, validate_export_profile, validate_video_bitrate)
+        from .export_timing import ExportTiming, check_optical_flow, frame_bounds
         try:
             timing = ExportTiming(output_rate, optical_flow)
             if preview and optical_flow:
                 raise ValueError('Optical flow is only available for export.')
             delivery = delivery_fit_filters(project, output_size, preview=preview)
             profile = validate_export_profile(project, export_profile, output_size=output_size)
+            main10 = profile in MAIN10_PROFILES
+            if main10:
+                validate_main10_rate(timing.rate(project))
+                if preview:
+                    raise ValueError('HEVC Main 10 is for export only. Preview uses H.264 8-bit.')
             validate_8k_timing(project, output_size, timing, video_bitrate_kbps)
             timing.validate_optical_flow(project, profile.key, output_size)
             validate_video_bitrate(profile.key, video_bitrate_kbps, preview=preview)
+            if frame_window is not None:
+                frame_bounds(project, frame_window)
+                if profile is PRORES_10BIT:
+                    raise ValueError(PRORES_RANGE_ERROR)
         except ValueError as exc:
             raise RenderError(str(exc)) from exc
         if preview and output_rate is not None:
@@ -1071,11 +1450,15 @@ class RenderEngine:
         if preview and software_mp4 is not None:
             raise RenderError(f'{software_mp4.label} is for export only; timeline preview stays H.264.')
         if output.suffix.lower() not in profile.suffixes:
+            if main10:
+                raise RenderError('HEVC Main 10 export filename must end in .mp4.')
             if software_mp4 is not None:
                 raise RenderError(f'{software_mp4.label} export filename must end in .mp4.')
             raise RenderError('ProRes 10-bit SDR export filename must end in .mov.' if profile.high_bit
                               else 'Export filename must end in .mp4 or .mov.')
         if output.exists() or output.is_symlink():
+            if preview_session is not None and output not in self._preview_files:
+                preview_session.abandon()
             raise RenderError('Output already exists. Choose a new filename; overwriting is disabled.')
         if any(not getattr(m, 'compound_id', '') and output.resolve() == Path(m.path).expanduser().resolve() for m in project.media):
             raise RenderError('An input media file cannot be replaced.')
@@ -1088,11 +1471,12 @@ class RenderEngine:
             raise RenderError('Output folder does not exist.')
         if cancel is not None and cancel.is_set():
             raise RenderCancelled('Render cancelled.')
+        self._check_cache(contents=True)
         if not preview and sys.platform == 'darwin':
             _preflight_mac_export(output.parent)
             _cancel_check(cancel)()
         if not ffmpeg_available():
-            raise RenderError('Install FFmpeg and ffprobe and add them to PATH.')
+            raise RenderError('Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.')
         is_8k = output_size == UHD8_LANDSCAPE
         filter_complex_threads = 1 if is_8k else _composite_filter_threads(project)
         if timing.optical_flow:
@@ -1102,9 +1486,21 @@ class RenderEngine:
                 raise RenderError(str(exc)) from exc
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
+        from .audio_crossfade import publication_guard
+        check_log = log_stab.publication_guard(project, frame_window=frame_window if preview else None)
+        try:
+            verify_publication = publication_guard(project, frame_window=frame_window if preview else None)
+        except ValueError as exc:
+            raise RenderError(str(exc)) from exc
+        from .render_command import needs_serial_ffv1
         delivery_args = {'delivery_filters': delivery} if delivery else {}
+        serial_segments = None
+        if needs_serial_ffv1(profile.key) and video_bitrate_kbps is None and not preview:
+            serial_segments = set()
+            delivery_args['serial_segments'] = serial_segments
+        delivery_window = None if preview else frame_window
         if frame_window is not None:
-            delivery_args['frame_window'] = frame_window
+            delivery_args['frame_window' if preview else 'delivery_window'] = frame_window
         flow_before_overlays = timing.optical_flow and (
             bool(getattr(project, 'captions', [])) or any(o.enabled for o in getattr(project, 'overlays', [])))
         if flow_before_overlays:
@@ -1114,7 +1510,16 @@ class RenderEngine:
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
         if profile.high_bit:
-            self._ensure_highbit_encoder()
+            if main10:
+                from .main10 import codec_args, output_filters, verified
+                software = profile is HEVC_MAIN10_SW
+                size = output_size or (project.width, project.height)
+                encoder = detect_main10_encoder(ffmpeg_binary(), software=software, check_cancel=_cancel_check(cancel))
+                if encoder != ('libx265' if software else 'hevc_videotoolbox'):
+                    _cancel_check(cancel)()
+                    raise RenderError(MAIN10_CPU_UNAVAILABLE if software else MAIN10_UNAVAILABLE)
+            else:
+                self._ensure_highbit_encoder()
             if cancel is not None and cancel.is_set():
                 raise RenderCancelled('Render cancelled.')
             inputs, graph, duration = self._compile(project, cancel=cancel, progress=progress,
@@ -1139,31 +1544,41 @@ class RenderEngine:
         rate = timing.rate(project)
         change_rate = rate != project.fps
         video_map = '[vout]'
-        stop = ['-t', _n(duration)]
-        if change_rate:
-            if not flow_before_overlays:
-                graph += timing.filter_graph(project)
-                video_map = '[vrate]'
-            # Audio is already sample-trimmed at the timeline rate. A global
-            # time/frames stop can cut its tail or suppress the final CFR bin.
-            stop = ['-movie_timescale', '48000']
-        elif is_8k:
-            stop = ['-movie_timescale', '48000']
-        elif rate.denominator != 1:
-            # A millisecond movie timebase can floor a fractional-rate
-            # timeline's audio edit list and discard valid tail samples.
-            stop += ['-movie_timescale', '48000']
+        if change_rate and not flow_before_overlays:
+            graph += timing.filter_graph(project, frame_window=delivery_window)
+            video_map = '[vrate]'
+        # A global stop can clip tails or suppress the last CFR bin on
+        # rate conversions and deliveries already bounded by the graph.
+        limit = None if change_rate or main10 or is_8k or delivery_window is not None else duration
+        stop = _aac_output_clock(project, frame_window, limit, delivery_rate=rate)
+        if main10:
+            graph += f';{video_map}{output_filters(software)}[vmain10]'
+            video_map = '[vmain10]'
         file_graph = ((timing.optical_flow and len(graph) > 12_000)
                       or bool(getattr(project, 'captions', []))
                       or any(c.motion_keyframes or c.audio_gain_keyframes for c in project.clips))
-        fd, temporary = tempfile.mkstemp(prefix='.lumen-render-', suffix=output.suffix, dir=output.parent)
-        os.close(fd)
+        self._check_cache(contents=True)
+        stage = None
+        if preview_session is not None:
+            if output.parent != Path(preview_session.name):
+                raise WorkCacheError('unsafe')
+            import re
+            if not re.fullmatch(r'[0-9a-f]{32}(?:[0-9a-f]{32})?\.mp4', output.name):
+                raise WorkCacheError('unsafe')
+            stage = render_work.PrivateVideo(preview_session, output)
+            stage.__enter__()
+            temporary = str(output)
+        else:
+            fd, temporary = tempfile.mkstemp(prefix='.lumen-render-', suffix=output.suffix, dir=output.parent)
+            os.close(fd)
         try:
             with tempfile.NamedTemporaryFile(mode='w+b', delete=False) as pf:
                 progress_path = pf.name
             try:
                 with tempfile.TemporaryFile(mode='w+b') as log, subprocess.EncoderJob() as job:
-                    if profile.high_bit:
+                    if main10:
+                        video_codec = codec_args(software, size, rate)
+                    elif profile is PRORES_10BIT:
                         video_codec = ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0',
                                        '-pix_fmt', 'yuv422p10le']
                     elif profile.hardware:
@@ -1191,21 +1606,37 @@ class RenderEngine:
                     else:
                         video_codec = ['-c:v', 'libx264', '-preset', 'ultrafast' if preview else 'medium',
                                        *(target or ('-crf', '20' if preview else '18')), '-pix_fmt', 'yuv420p']
-                        if sys.platform == 'win32' and not preview:
+                        if (not preview and target is None and sys.platform == 'darwin'
+                                and platform.machine().lower() in ('arm64', 'aarch64')):
+                            # One finer chroma QP step limits colour bleed in composited
+                            # edges without changing CRF, 4:2:0 sampling or preset.
+                            video_codec.extend(['-chromaoffset', '-1'])
+                        elif sys.platform == 'win32' and not preview:
                             # Keep x264's reproducible path: its accelerated defaults
                             # can encode identical composite pixels differently.
                             video_codec.extend(['-x264-params', 'cpu-independent=1'])
-                    prefix = [ffmpeg_binary(), '-hide_banner', '-nostdin', '-y', '-filter_complex_threads', str(filter_complex_threads)]
-                    suffix = ['-map', video_map, '-map', '[aout]',
+                    prefix = [ffmpeg_binary(), '-hide_banner', '-nostdin', '-y',
+                              '-filter_complex_threads', str(filter_complex_threads)]
+                    audio_map = '[arange]' if delivery_window is not None else '[aout]'
+                    suffix = ['-map', video_map, '-map', audio_map,
                                '-r', f'{rate.numerator}/{rate.denominator}', '-fps_mode', 'cfr', *video_codec, '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
-                               '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', *stop, '-movflags', '+faststart',
-                               '-progress', progress_path, '-nostats', temporary]
+                               '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', *stop,
+                               '-progress', progress_path, '-nostats',
+                               '-movflags', '+faststart+write_colr' if main10 else '+faststart', temporary]
                     command = render_command(prefix, inputs, graph, suffix, self._cache_dir.name,
-                                             self._cache_lock, force_file=file_graph)
+                                             self._cache_lock, force_file=file_graph,
+                                             serial_segments=serial_segments)
                     _cancel_check(cancel)()
-                    process = job.watch(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log))
+                    options = {}
+                    if stage is not None:
+                        command = stage.command(command)
+                        options['pass_fds'] = (stage.fd,)
+                    process = job.watch(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log, **options))
                     began = time.monotonic()
                     while process.poll() is None:
+                        self._check_cache()
+                        if stage is not None:
+                            preview_session.check(render_work.RESERVE)
                         if cancel is not None and cancel.is_set():
                             raise RenderCancelled('Render cancelled.')
                         if time.monotonic() - began > self.timeout:
@@ -1221,22 +1652,44 @@ class RenderEngine:
                         raise RenderError(log.read().decode(errors='replace')[-6000:])
                 if cancel is not None and cancel.is_set():
                     raise RenderCancelled('Render cancelled.')
-                if profile.high_bit:
+                if main10:
+                    count = timing.frame_count(project, frame_window=delivery_window)
+                    try:
+                        if not verified(temporary, size, count, audio=True, check_cancel=_cancel_check(cancel),
+                                        timeout=min(12, self.timeout)):
+                            raise ValueError
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        raise RenderError('HEVC Main 10 output verification failed. No export was published.') from exc
+                elif profile is PRORES_10BIT:
                     self._verify_highbit_output(temporary)
                 elif software_mp4 is not None:
                     size = (project.width, project.height) if output_size is None else output_size
-                    self._verify_software_mp4(temporary, size, timing.frame_count(project), profile)
+                    self._verify_software_mp4(temporary, size, timing.frame_count(
+                        project, frame_window=delivery_window), profile)
+                check_delivery = _cancel_check(cancel) if main10 else None
                 if output_size is not None:
-                    self._verify_delivery_size(temporary, output_size)
-                if change_rate or is_8k:
-                    self._verify_delivery_timing(temporary, project, timing)
-                if isinstance(cancel, ExportCancellation):
+                    self._verify_delivery_size(temporary, output_size, check_cancel=check_delivery)
+                if main10 or change_rate or is_8k or delivery_window is not None:
+                    self._verify_delivery_timing(temporary, project, timing, frame_window=delivery_window,
+                                                 exact=main10, check_cancel=check_delivery)
+                check_log()
+                if verify_publication:
+                    try:
+                        verify_publication()
+                    except ValueError as exc:
+                        raise RenderError(str(exc)) from exc
+                self._check_cache(contents=True)
+                if stage is not None:
+                    stamp = stage.finish()
+                if stage is None and isinstance(cancel, ExportCancellation):
                     cancel.begin_publication()
                 else:
                     _cancel_check(cancel)()
-                # Atomic creation without a race that could overwrite a new user file.
+                # Public output always requires atomic no-clobber semantics.
                 try:
-                    if os.name == 'nt':
+                    if stage is not None:
+                        self._preview_files[output] = stamp
+                    elif os.name == 'nt':
                         # Same-directory rename on Windows never replaces a
                         # destination and does not require hard-link support.
                         os.rename(temporary, output)
@@ -1251,39 +1704,53 @@ class RenderEngine:
                 # The encoder job has reaped FFmpeg and its launcher before unlink.
                 _remove_render_temporary(progress_path, 'progress')
         finally:
-            _remove_render_temporary(temporary, 'staged')
+            if stage is not None:
+                stage.__exit__(*sys.exc_info())
+            else:
+                _remove_render_temporary(temporary, 'staged')
 
-    def _verify_delivery_size(self, path, size):
+    def _delivery_probe(self, args, check_cancel):
+        options = dict(capture_output=True, check=True, timeout=min(self.timeout, 10))
+        if check_cancel is None:
+            return subprocess.run(args, **options)
+        result = subprocess.run_cancellable(args, check_cancel=check_cancel, **options)
+        if result.stderr:
+            raise ValueError
+        return result
+
+    def _verify_delivery_size(self, path, size, *, check_cancel=None):
         try:
-            result = subprocess.run([
+            result = self._delivery_probe([
                 ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file,pipe',
                 '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio',
-                '-of', 'json', str(path)], capture_output=True, check=True,
-                timeout=min(self.timeout, 10))
+                '-of', 'json', str(path)], check_cancel)
             video, = json.loads(result.stdout)['streams']
             if (video['width'], video['height']) != size or video.get('sample_aspect_ratio') != '1:1':
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as exc:
             raise RenderError('Could not verify the selected export size and square pixels.') from exc
 
-    def _verify_delivery_timing(self, path, project, timing):
-        from .timing import sample_boundary
+    def _verify_delivery_timing(self, path, project, timing, *, frame_window=None, exact=False, check_cancel=None):
+        from .export_timing import audio_bounds
         try:
-            result = subprocess.run([
+            result = self._delivery_probe([
                 ffprobe_binary(), '-v', 'error', '-protocol_whitelist', 'file,pipe',
                 '-show_entries', 'stream=codec_type,nb_frames,avg_frame_rate,start_pts,duration_ts,time_base,sample_rate',
-                '-of', 'json', str(path)], capture_output=True, check=True,
-                timeout=min(self.timeout, 10))
+                '-of', 'json', str(path)], check_cancel)
             video, audio = json.loads(result.stdout)['streams']
-            count, rate = timing.frame_count(project), timing.rate(project)
+            count, rate = timing.frame_count(project, frame_window=frame_window), timing.rate(project)
             video_tick, audio_tick = Fraction(video['time_base']), Fraction(audio['time_base'])
-            expected_audio = Fraction(sample_boundary(project.duration_frames, project.fps), 48000)
+            first, stop = audio_bounds(project, frame_window)
+            expected_audio = Fraction(stop - first, 48000)
+            # Delivery windows use a 48 kHz movie timebase even at integer
+            # frame rates. A one-sample discrepancy must fail before publication.
+            audio_error = abs(int(audio['duration_ts']) * audio_tick - expected_audio)
             if (video['codec_type'] != 'video' or audio['codec_type'] != 'audio'
                     or int(video['nb_frames']) != count or Fraction(video['avg_frame_rate']) != rate
                     or int(video['start_pts']) != 0 or int(audio['start_pts']) != 0
-                    or abs(int(video['duration_ts']) * video_tick - count / rate) > video_tick
+                    or abs(int(video['duration_ts']) * video_tick - count / rate) > (0 if exact else video_tick)
                     or int(audio['sample_rate']) != 48000
-                    or abs(int(audio['duration_ts']) * audio_tick - expected_audio) > audio_tick):
+                    or audio_error > (0 if exact or frame_window is not None else audio_tick)):
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError, ZeroDivisionError, subprocess.SubprocessError) as exc:
             raise RenderError('Could not verify the selected frame rate and audio duration.') from exc
@@ -1366,15 +1833,19 @@ class RenderEngine:
         project.validate()
         if cancel is not None and cancel.is_set():
             raise RenderCancelled('Render cancelled.')
+        self._check_cache(contents=True)
+        log_stab.preflight(project, cache_dir=self._cache_dir.name if self.workspace else None)
+        check_log = log_stab.publication_guard(project)
         # Stat metadata is insufficient for imported assets: always re-hash the
         # manifest and its PNG dependencies before returning even a cache hit.
         self._verify_overlay_sources(project, cancel)
-        from .audio_timing import AUDIO_TIMING_ALGORITHM
+        from .audio_timing import AUDIO_TIMING_ALGORITHM, PROJECT_OFFSET_POLICY
         from .audio_gain import AUDIO_GAIN_ALGORITHM_ID
         from .restoration import RESTORATION_ALGORITHM
         from .clip_composite import COMPOSITE_ALGORITHM
         fingerprint = {'project': project.to_dict(), 'retime_sampler': 'project-grid-floor-v1',
                        'audio_retime': AUDIO_TIMING_ALGORITHM,
+                       'audio_origin': PROJECT_OFFSET_POLICY,
                        'audio_gain': AUDIO_GAIN_ALGORITHM_ID,
                        'restoration': RESTORATION_ALGORITHM, 'sources': []}
         if getattr(project, 'video_transitions', []):
@@ -1418,9 +1889,6 @@ class RenderEngine:
                     else read_source_color(p, self.timeout, RenderError))
         fingerprint['source_color'] = {key: asdict(value) for key, value in color_sources.items()}
         for c in project.clips:
-            if (project.is_video_track(c.track) and c.grade.input_encoding == 'apple_log_bt2020' and
-                    c.stabilization.enabled and c.stabilization.strength > 0):
-                raise RenderError('Experimental Apple Log input does not support active stabilization.')
             if project.is_video_track(c.track) and c.stabilization.enabled and c.stabilization.strength > 0:
                 from .stabilization_render import prepare_stabilization
                 media = next(m for m in project.media if m.id == c.media_id)
@@ -1431,8 +1899,7 @@ class RenderEngine:
                     validate_input_assignment(color_sources[c.media_id], c.grade.input_encoding)
                 except ValueError as exc:
                     raise RenderError(str(exc)) from exc
-            if c.grade.enabled and c.grade.lut_path and c.grade.lut_strength > 0:
-                fingerprint['sources'].append(_lut_fingerprint(c.grade.lut_path))
+        fingerprint['sources'].extend(_lut_fingerprint(path) for path in active_lut_paths(project))
         if getattr(project, 'captions', []):
             from .caption_render import font_identity, CaptionRenderError
             try:
@@ -1442,10 +1909,22 @@ class RenderEngine:
         digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True, default=str).encode()).hexdigest()
         target = Path(self._cache_dir.name) / (digest + '.mp4')
         with self._cache_lock:
+            if self.workspace is not None and (target in self._preview_files or os.path.lexists(target)):
+                self._check_preview(target)
             if not target.exists():
-                self.render(project, target, progress=progress, cancel=cancel, preview=True)
+                options = {'preview_session': self._cache_dir} if self.workspace is not None else {}
+                self.render(project, target, progress=progress, cancel=cancel, preview=True, **options)
+                try:
+                    check_log()
+                except RenderError:
+                    if self.workspace is not None:
+                        self._check_preview(target)
+                        self._preview_files.pop(target)
+                    _remove_render_temporary(target, 'stale preview')
+                    raise
             else:
                 self._verify_generated_sources(project, cancel)
+                check_log()
         return target
 
     def frame(self, project, frame_index, width=640) -> bytes:

@@ -23,6 +23,7 @@ from .render import RenderError
 
 
 _INVALID = 'HDR subtitles require visible text within the video, a supported layout and a canvas up to 4096 × 2160 pixels.'
+_DECOR = 'For HDR karaoke, turn off the caption box and shadow or export in SDR.'
 _FONT = 'Could not render every HDR subtitle. Check the selected font, glyph coverage and safe margins.'
 _ENCODE = 'HDR subtitle processing failed. Check the source, available space and 10-bit HEVC encoder.'
 _OCIO = 'HDR subtitles need the verified OpenColorIO 2.6.0 runtime and Rec.2100 display transforms.'
@@ -30,11 +31,21 @@ _ENCODINGS = {'arib-std-b67': 'Rec.2100-HLG - Display', 'smpte2084': 'Rec.2100-P
 _KR, _KG, _KB = .2627, .678, .0593
 
 
+def _coverage_style(style):
+    # Three independent coverage channels. A fourth color could be mistaken
+    # for a mixture of the others. Reject unsupported decorations up front.
+    if style.animation == 'karaoke' and (style.box_enabled or style.shadow_enabled):
+        raise RenderError(_DECOR)
+    return replace(style, color='#FF0000', outline_color='#00FF00',
+                   karaoke_highlight_color='#0000FF')
+
+
 def check_captions(project, end):
     if (not supports(project) or max(project.width, project.height) > 4096
             or min(project.width, project.height) > 2160
             or any(not cue.text.strip() or cue.end > end for cue in project.captions)):
         raise RenderError(_INVALID)
+    _coverage_style(project.caption_style)
 
 
 class _Coverage(CaptionStage):
@@ -52,20 +63,19 @@ class HDRCompositor:
         self.width, self.height = project.width, project.height
         self.cancel = cancel
         style = project.caption_style
+        mask_style = _coverage_style(style)
         config = ColorConfig()
         encoding = _ENCODINGS[transfer]
         linear = 'Linear Rec.2020'
         self.decode = config.processor(Transform(encoding, linear))
         self.encode = config.processor(Transform(linear, encoding))
         text = config.processor(Transform('sRGB - Display', linear))
-        colors = [list(bytes.fromhex(c[1:])) for c in (style.color, style.outline_color)]
+        colors = [list(bytes.fromhex(c[1:])) for c in (style.color, style.outline_color,
+                                                       style.karaoke_highlight_color)]
         # The pinned OCIO Studio display encodings use 1.0 linear = 100 nits.
         # HLG is interpreted on a nominal 1000-nit display.
-        self.fill, self.stroke = transform_rgb(text, np.float32(colors)/255) * np.float32(white/100)
-        # R/G hold fill/outline coefficients, never encoded display colors.
-        # Source-over composition in these two basis channels gives the net
-        # weights even where an upper stroke covers a lower glyph.
-        mask_style = replace(style, color='#FF0000', outline_color='#00FF00')
+        self.fill, self.stroke, self.highlight = (
+            transform_rgb(text, np.float32(colors)/255) * np.float32(white/100))
         self.starts = sorted(c.start for c in project.captions)
         self.stops = sorted(c.end for c in project.captions)
         self.dynamic = style.animation != 'none' or any(c.tracking_keyframes for c in project.captions)
@@ -108,10 +118,11 @@ class HDRCompositor:
             g = (luma - _KR*r - _KB*b) / _KG
             linear = transform_rgb(self.decode, np.clip(np.stack((r, g, b), axis=1), 0, 1))
             alpha = coverage[:, 3:4] / 255
-            total = coverage[:, 0:1] + coverage[:, 1:2]
+            total = coverage[:, 0:1] + coverage[:, 1:2] + coverage[:, 2:3]
             if np.any(total == 0):
                 raise RenderError(_FONT)
-            ink = (coverage[:, 0:1]*self.fill + coverage[:, 1:2]*self.stroke) / total
+            ink = (coverage[:, 0:1]*self.fill + coverage[:, 1:2]*self.stroke
+                   + coverage[:, 2:3]*self.highlight) / total
             composed = linear * (1-alpha) + ink * alpha
             encoded = np.clip(transform_rgb(self.encode, composed), 0, 1)
             y2 = encoded[:, 0]*_KR + encoded[:, 1]*_KG + encoded[:, 2]*_KB

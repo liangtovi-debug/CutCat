@@ -3,7 +3,8 @@ import json
 import pytest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from lumen.model import Caption, Project, SPLIT_SCREEN_VERSION, SOUNDTRACK_BEAT_VERSION
+from project_schema_fixture import FUTURE_PROJECT_VERSION
+from lumen.model import Caption, Project, SOUNDTRACK_BEAT_VERSION
 from test_studio_playback_integration import app, make_editor
 
 
@@ -67,7 +68,7 @@ def test_project_replaced_while_save_as_dialog_is_open_is_not_written_to_old_tar
 @pytest.mark.parametrize(
     "version,reason",
     [
-        (SPLIT_SCREEN_VERSION + 1, "Unsupported project format or version"),
+        (FUTURE_PROJECT_VERSION, "Unsupported project format or version"),
         (SOUNDTRACK_BEAT_VERSION, "Version 44 projects require owned soundtrack beats"),
     ],
     ids=["unknown-future-format", "known-format-missing-beats"],

@@ -79,7 +79,7 @@ BT709_LUMA.setflags(write=False)
 
 def _render_sdr_linear(rgb):
     """Fixed exposure 1, luminance shoulder, neutral-axis gamut compression."""
-    luminance = rgb @ BT709_LUMA
+    luminance = np.einsum('...j,j->...', rgb, BT709_LUMA, optimize=False)
     positive = luminance > 0.0
     mapped = np.array(np.maximum(luminance, 0.0))
     shoulder = luminance > 0.18
@@ -118,5 +118,13 @@ def apple_log_to_rec709(rgb):
     values = _finite_array(rgb)
     if values.ndim == 0 or values.shape[-1] != 3:
         raise ValueError('Apple Log RGB must have shape (..., 3)')
-    linear_709 = apple_log_to_linear(values) @ BT2020_TO_BT709.T
+    return linear_bt2020_to_rec709(apple_log_to_linear(values))
+
+
+def linear_bt2020_to_rec709(linear):
+    """Finish the same SDR conversion after an optional scene-linear warp."""
+    # Avoid batched BLAS matmul's spurious floating point exceptions on
+    # Apple Silicon. Evaluate both three-term contractions in float64.
+    linear_709 = np.einsum('...j,ij->...i', _finite_array(linear),
+                           BT2020_TO_BT709, optimize=False)
     return _rec709_oetf(_render_sdr_linear(linear_709)).astype(np.float32)

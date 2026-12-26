@@ -148,6 +148,64 @@ def test_macos_checks_transitive_bottles_before_install(monkeypatch):
     assert all("install" not in command and "fetch" not in command for command in commands)
 
 
+@pytest.mark.parametrize("revision,package", [(0, "7.1.6"), (1, "7.1.6_1")])
+@pytest.mark.parametrize("fault", [None, "source", "wrong_revision", "stale_prefix", "archive", "drift"])
+def test_macos_binds_verified_bottle_to_active_tools(tmp_path, monkeypatch, revision, package, fault):
+    """A matching keg elsewhere on disk must not authorize a stale opt prefix."""
+    monkeypatch.setattr(setup.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(setup.platform, "mac_ver", lambda: ("15.0", (), ""))
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/opt/homebrew/bin/brew")
+    monkeypatch.setattr(setup, "BREW_VERSION", "7.1.6")
+    monkeypatch.setattr(setup, "BREW_REVISION", revision)
+    archive = tmp_path / "ffmpeg.tar.gz"
+    archive.write_bytes(b"fixture bottle")
+    monkeypatch.setattr(setup, "BREW_BOTTLES", {"arm64_sequoia": setup.sha256(archive)})
+    if fault == "archive":
+        archive.write_bytes(b"unexpected content")
+    rack = tmp_path / "Cellar" / "ffmpeg@7"
+    for version in (package, "7.1.5_3"):
+        folder = rack / version / "bin"
+        folder.mkdir(parents=True)
+        for tool in ("ffmpeg", "ffprobe"):
+            (folder / tool).write_bytes(b"fixture tool")
+    commands = []
+
+    def fake_run(command, **kwargs):
+        op = command[1]
+        commands.append(op)
+        if op == "info":
+            result = formula()
+            if "install" in commands:
+                result["installed"] = [{"version": "7.1.5_3", "poured_from_bottle": True}]
+                if fault != "wrong_revision":
+                    result["installed"].append({"version": package, "poured_from_bottle": fault != "source"})
+                if fault == "drift":
+                    result["revision"] += 1
+            return json.dumps({"formulae": [result]})
+        if op == "--cache":
+            return str(archive)
+        if op == "--prefix":
+            return str(rack / ("7.1.5_3" if fault == "stale_prefix" else package))
+        if op == "--cellar":
+            return str(rack)
+        assert op in {"deps", "update", "fetch", "install"}
+        return ""
+
+    monkeypatch.setattr(setup, "run", fake_run)
+    if fault:
+        with pytest.raises(setup.ProvisionError):
+            setup.install_macos()
+        if fault == "archive":
+            assert "install" not in commands
+        return
+    ffmpeg, ffprobe, report = setup.install_macos()
+    assert ffmpeg == (rack / package / "bin/ffmpeg").resolve()
+    assert ffprobe == (rack / package / "bin/ffprobe").resolve()
+    assert report["package_version"] == package
+    assert report["version"] == "7.1.6"  # The tools report the upstream version.
+    assert report["bottle_sha256"] == setup.sha256(archive)
+
+
 def listings():
     filters = "\n".join(f" TSC {name} V->V test" for name in setup.REQUIRED_FILTERS)
     encoders = "\n".join(f" V....D {name} test" for name in setup.REQUIRED_ENCODERS)
@@ -296,3 +354,20 @@ def test_real_audio_gate_rejects_wrong_duration_pitch_or_silence(tmp_path, monke
 
 def test_motion_analysis_filters_required_for_native_distribution():
     assert {"vidstabdetect", "vidstabtransform"} <= setup.REQUIRED_FILTERS
+
+
+def test_export_only_pinned_identity_for_the_two_provisioned_paths(tmp_path, monkeypatch):
+    env, path = tmp_path / "verified.env", tmp_path / "verified.path"
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("GITHUB_PATH", str(path))
+    ff, fp = str(tmp_path / "ffmpeg"), str(tmp_path / "ffprobe")
+    verified = dict(ffmpeg=ff, ffprobe=fp, ffmpeg_sha256="a"*64, ffprobe_sha256="b"*64)
+    for wrong in (dict(ffmpeg=fp), dict(ffprobe_sha256="b"*64 + "\nINJECT=1")):
+        with pytest.raises(setup.ProvisionError):
+            setup.export_github_paths(ff, fp, verification={**verified, **wrong})
+        assert not env.exists() and not path.exists()
+    setup.export_github_paths(ff, fp, verification=verified)
+    assert env.read_text().splitlines() == ["LUMEN_FFMPEG="+ff, "LUMEN_FFPROBE="+fp,
+                                            "LUMEN_FFMPEG_SHA256="+"a"*64,
+                                            "LUMEN_FFPROBE_SHA256="+"b"*64]
+    assert path.read_text().splitlines() == [str(tmp_path)]

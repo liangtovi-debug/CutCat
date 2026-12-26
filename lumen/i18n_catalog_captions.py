@@ -1,6 +1,8 @@
 """Simplified Chinese presentation text for subtitle and local voice controls."""
 
 ZH_CN = {
+    'Trust this speech runtime for one transcription?': '本次语音识别是否信任此程序？',
+    'CutCat has not verified this program or its libraries. It will run with your permissions and access the extracted audio. Continue only if you trust the source.': '剪辑猫未验证此程序及其依赖库。程序将以你的权限运行并读取提取的音频。仅在信任其来源时继续。',
     'Caption {number} at {time} contains a blank line. Remove the blank line before exporting SRT.': '第 {number} 条字幕（{time}）含有空行。请删掉空行后再导出 SRT。',
     'Locate this caption?': '要定位到这条字幕吗？',
     'Apply the current caption changes before locating another caption.': '请先应用当前字幕的修改，再定位到另一条字幕。',

@@ -26,6 +26,11 @@ def _shortcut_runtime_checks(window, folder, screenshots):
     app = QApplication.instance()
     controller = window.shortcuts
     original_editor = window.editor
+    original_panel = window.active_asset_panel()
+    folders = window.media_organize_drawer.header_button
+    original_folders = folders.isChecked()
+    original_scroll = window.media_scroll.verticalScrollBar().value()
+    delete_checks = []
     original_clip_ids = window.selected_clip_ids
     original_profiles, original_profile = deepcopy(controller.profiles), controller.profile
     original_setting = controller.settings.value(SETTINGS_KEY, None)
@@ -120,10 +125,41 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         # A visible stale caption row cannot authorize deleting a timeline clip
         # or caption. The same Delete key must work once that list owns selection.
         window.select_clip(window.project.clips[0].id)
-        focus(window.bin)
+        window.open_asset_panel('media')
+        app.processEvents()
+        if not folders.isChecked():
+            folders.click()
+        focus(window.timeline)
+        window.timeline.clearFocus()
+        app.processEvents()
+        require(app.activeWindow() is window and app.focusWidget() is None,
+                'could not establish an active editor without a focus owner')
         before = snapshot()
-        press(window.bin, 'Delete')
-        require(snapshot() == before, 'media-bin Delete used a stale timeline selection')
+        for binding in ('Delete', 'Backspace'):
+            press(window.timeline, binding)
+            require(app.focusWidget() is None and snapshot() == before,
+                    'key delivered without a focus owner changed the project')
+        for name, owner in (('tree', window.media_tree), ('bin', window.bin),
+                            ('search', window.media_search)):
+            window.media_scroll.ensureWidgetVisible(owner)
+            app.processEvents()
+            targets = (owner,) if owner is window.media_search else (owner, owner.viewport())
+            for receiver in targets:
+                receiver.setFocus(Qt.FocusReason.OtherFocusReason)
+                app.processEvents()
+                require(receiver.isVisible() and not receiver.visibleRegion().isEmpty()
+                        and (receiver is owner or receiver.focusProxy() is owner)
+                        and app.activeWindow() is window and app.focusWidget() is owner and owner.hasFocus(),
+                        'media focus or viewport proxy missing: ' + name)
+                for binding in ('Delete', 'Backspace'):
+                    press(receiver, binding)
+                    require(app.focusWidget() is owner and snapshot() == before,
+                            'media navigation changed timeline content')
+                    delete_checks.append(dict(key=binding, owner=name, viewport=receiver is not owner))
+                window.delete_active_selection()
+                require(snapshot() == before, 'direct delete reached the timeline from media')
+        if folders.isChecked() != original_folders:
+            folders.click()
         window.open_asset_panel(window.captions_panel)
         window.caption_list.blockSignals(True)
         window.caption_list.setCurrentRow(0)
@@ -185,6 +221,7 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         return {
             'event_delivery': 'QApplication.sendEvent with QKeyEvent / QInputMethodEvent',
             'host_profile': original_profile, 'host_split_binding': split_binding,
+            'media_delete_checks': delete_checks, 'no_focus_delete_blocked': True,
             'split_and_undo_once': True, 'text_and_numeric_focus_guards': True,
             'qt_ime_preedit_guard': True, 'stale_list_delete_ownership': True,
             'dialog_locales': ['zh-CN', 'en'], 'dialog_record_apply_reload': True,
@@ -209,6 +246,10 @@ def _shortcut_runtime_checks(window, folder, screenshots):
         window.set_selected_clip_ids(original_clip_ids, anchor=window.selection, keep_anchor=True)
         window.refresh()
         window.side_tabs.setCurrentIndex(side_index)
+        if folders.isChecked() != original_folders:
+            folders.click()
+        window.open_asset_panel(original_panel)
+        window.media_scroll.verticalScrollBar().setValue(original_scroll)
         window.set_ui_language(original_language, persist=False)
         app.processEvents()
 
@@ -265,13 +306,50 @@ def _self_test_window(folder):
     from .ui import MainWindow
     # Qt's default application-data directory is not a smoke-test sandbox.
     # Keep synthetic recovery state alongside the isolated preferences.
+    settings = QSettings(str(folder / 'ui-settings.ini'), QSettings.Format.IniFormat)
+    settings.setValue('updates/check_on_start', False)
     return MainWindow(
-        workspace_settings=QSettings(str(folder / 'ui-settings.ini'), QSettings.Format.IniFormat),
+        workspace_settings=settings,
         recovery_root=folder / 'recovery',
     )
 
 
+def _finder_tool_receipt():
+    """Check the Mac package with the shell and saved paths deliberately absent."""
+    if sys.platform != 'darwin' or not getattr(sys, 'frozen', False):
+        raise RuntimeError('Finder smoke requires a frozen Mac application')
+    import pwd
+    from .ffmpeg_setup import FFMPEG_CONFIG_PATH, PRIVATE_DIGESTS
+    from .media import ffmpeg_binary, ffprobe_binary
+
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    private = account / 'Library/Application Support/CutCat/Tools/ffmpeg-7/bin'
+    home = Path.home()
+    if (home.resolve() == account.resolve() or home != Path(os.environ.get('CFFIXED_USER_HOME', ''))
+            or FFMPEG_CONFIG_PATH != home / '.cutcat' / 'ffmpeg_paths.json'
+            or os.path.lexists(FFMPEG_CONFIG_PATH) or os.environ.get('PATH') != '/usr/bin:/bin:/usr/sbin:/sbin'
+            or 'LUMEN_FFMPEG' in os.environ or 'LUMEN_FFPROBE' in os.environ):
+        raise RuntimeError('Finder smoke requires an isolated home without media overrides')
+    tools = {}
+    for name, locate, expected in zip(('ffmpeg', 'ffprobe'), (ffmpeg_binary, ffprobe_binary),
+                                      PRIVATE_DIGESTS, strict=True):
+        path = Path(locate())
+        if path != private / name or path.resolve(strict=True) != path:
+            raise RuntimeError('Finder smoke did not resolve the private tool pair')
+        with path.open('rb') as binary:
+            digest = hashlib.file_digest(binary, 'sha256').hexdigest()
+        if digest != expected or Path(locate()) != path:
+            raise RuntimeError('Finder smoke tool identity changed')
+        version = subprocess.run([str(path), '-version'], check=True, capture_output=True,
+                                 stdin=subprocess.DEVNULL, timeout=8).stdout.splitlines()[0].split()
+        if version[:2] != [name.encode('ascii'), b'version']:
+            raise RuntimeError('Finder smoke tool role mismatch')
+        tools[name] = dict(version=version[2].decode('ascii'), sha256=digest)
+    return dict(path=os.environ['PATH'], overrides=False, saved=False, private=True, tools=tools)
+
+
 def _run(folder):
+    tools = _finder_tool_receipt() if os.environ.get('CUTCAT_REQUIRE_TOOL_SMOKE') == '1' else None
     from .caption_runtime import require_capability
     caption_runtime = require_capability()
     (folder / "caption-runtime.json").write_text(json.dumps(caption_runtime, indent=2), encoding="utf-8")
@@ -381,6 +459,8 @@ def _run(folder):
     engine = RenderEngine(timeout=60)
     try:
         output = engine.render(project, folder / 'output.mp4')
+        if tools is not None:
+            hd = engine.render(project, folder / 'finder-hd.mp4', output_size=(1920, 1080))
         # A real frozen retime render, separate from the screenshot baseline.
         from fractions import Fraction
         retimed = Project.from_dict(project.to_dict())
@@ -425,6 +505,8 @@ def _run(folder):
         from .model import Editor
         window = _self_test_window(folder)
         screenshots = []
+        galleries = {} if os.environ.get('CUTCAT_REQUIRE_KARAOKE_SMOKE') == '1' else None
+        hub_smoke = None
         try:
             window.editor = Editor(project); window.refresh(); window.select_clip('clip')
             window.resize(1920, 1080); window.show()
@@ -445,6 +527,9 @@ def _run(folder):
             for locale in ('zh-CN', 'en'):
                 window.set_ui_language(locale, persist=False)
                 for _ in range(5): app.processEvents()
+                if galleries is not None:
+                    from .karaoke_smoke import gallery_snapshot
+                    galleries[locale] = gallery_snapshot(window, locale)
                 if locale == 'zh-CN' and not qt_translation_loaded():
                     raise RuntimeError('Frozen standard-dialog Chinese translation was not loaded')
                 if not window.windowTitle().endswith(display_name(locale)):
@@ -540,6 +625,9 @@ def _run(folder):
                 window, stabilized_project, stabilized_preview, folder, screenshots))
             restoration_report.update(capture_restoration_ui(
                 window, restored_project, restored_preview, folder, screenshots))
+            if os.environ.get('CUTCAT_REQUIRE_MODEL_SMOKE') == '1':
+                from .model_hub_smoke import run_model_checks
+                hub_smoke = run_model_checks(window, folder)
         finally:
             window.dirty = False; window.close(); app.processEvents()
         from .audio_timing import ensure_retime_audio_capability
@@ -563,12 +651,36 @@ def _run(folder):
                   'restoration_runtime_checks': restoration_report,
                   'color_pipeline_runtime_checks': color_report,
                   'physical_audio_output_tested': False, 'model_inference_tested': False}
+        if hub_smoke is not None:
+            result['model_hub_smoke'] = hub_smoke
+        if galleries is not None:
+            from .karaoke_smoke import karaoke_checks
+            result['caption_galleries'] = galleries
+            result['karaoke'] = karaoke_checks(folder, project.caption_style)
+        if os.environ.get('CUTCAT_REQUIRE_SCOPE_SMOKE') == '1':
+            from .scope_smoke import scope_checks
+            result['scope_deck'] = scope_checks(folder)
+        if os.environ.get('CUTCAT_REQUIRE_TRACK_SMOKE') == '1':
+            from .object_tracking_smoke import object_tracking_checks
+            result['object_tracking'] = object_tracking_checks(folder)
+        if os.environ.get('CUTCAT_REQUIRE_PNG_SMOKE') == '1':
+            from .png_smoke import png_checks
+            result['png_sequence'] = png_checks(folder)
         from .beta5_smoke import verify_beta5
         result['beta5'] = verify_beta5(folder, scene)
         result['model_inference_tested'] = result['beta5']['modnet_inference']
         if (Path(__file__).resolve().parent / 'assets/licenses/opencolorio/LICENSE').is_file():
             from .ocio_lut import runtime_smoke
             result['ocio'] = runtime_smoke()
+        if tools is not None:
+            from .stabilization_smoke import run_log_axis_smoke, run_log_stabilization_smoke
+            result['apple_log_stabilization'] = run_log_stabilization_smoke(engine, folder)
+            result['apple_log_axis'] = run_log_axis_smoke(engine, folder)
+            if _finder_tool_receipt() != tools:
+                raise RuntimeError('Finder smoke environment changed during export')
+            with hd.open('rb') as movie:
+                result['external_pair'] = dict(tools, filename=hd.name,
+                                                sha256=hashlib.file_digest(movie, 'sha256').hexdigest())
         (folder / 'result.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
         return 0
     finally:

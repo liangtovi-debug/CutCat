@@ -1,5 +1,9 @@
 """Video mask translation keys and tracking diagnostics."""
 ERROR_ZH_CN = {
+    'Track an unrotated mask on a clip without transforms, motion keys or split screen.':
+        '仅可跟踪未旋转的蒙版。请先停用片段变换、运动关键帧和分屏。',
+    'This mask has position keys. Clear the path explicitly before tracking.':
+        '蒙版已有位置关键帧。若需重新跟踪，请先手动清空路径。',
     'Invalid mask center keyframes.': '蒙版中心关键帧无效。最多可存 128 个关键帧。',
     'Place a larger mask inside the visible source picture.': '请把蒙版放在原片可见区域内，适当扩大选区。',
     'Choose a textured target with a distinct edge.': '请框选纹理明显、边缘清晰的物体。',
@@ -16,8 +20,8 @@ ZH_CN = {
     'Clear path': '清空路径',
     'Tracking mask position…': '正在跟踪蒙版位置…',
     'Position keys · {count}': '位置关键帧 · {count}',
-    'Place the mask over a distinctive target. Track translation from the playhead to the clip end. This replaces position keys in that interval.': '用蒙版框选特征明显的物体，从播放头跟踪平移至片尾。将替换该区间内的蒙版位置关键帧。',
+    'Track the position of a static mask. Size stays fixed. Review every frame. This does not guarantee redaction.': '跟踪静态蒙版的位置，大小保持不变。请逐帧检查，无法保证完整遮挡。',
     'Previous mask key': '前一个蒙版关键帧',
     'Next mask key': '后一个蒙版关键帧',
-    'Tracked mask with {count} editable position keys.': '跟踪完成，共 {count} 个可编辑的蒙版位置关键帧。',
+    'Tracked {count} mask position keys. Size stays fixed. Review every frame.': '已生成 {count} 个蒙版位置关键帧。大小固定，请逐帧检查。',
 }

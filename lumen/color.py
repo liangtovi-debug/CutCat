@@ -4,10 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+import hashlib
+import os
 import shlex
 import io
 import numpy as np
 
+from .lut_contract import CubeHeader, LOOK_REQUIRED, LUTDomainError
 from .model import Grade, _number
 from .white_balance import validate_white_balance
 from .selective_color import apply_selective_color
@@ -102,21 +105,58 @@ class CubeLUT:
     table: np.ndarray
     domain_min: np.ndarray
     domain_max: np.ndarray
+    look_domain: str = 'unknown'
+
+
+def require_look(cube: CubeLUT) -> CubeLUT:
+    if cube.look_domain == 'incompatible':
+        raise LUTDomainError(LOOK_REQUIRED)
+    return cube
+
+
+def load_look_cube(path: str | Path) -> CubeLUT:
+    return require_look(load_cube(path))
 
 
 def load_cube(path: str | Path) -> CubeLUT:
     """Read a bounded 3D .cube snapshot; cache by bytes, not timestamp granularity."""
-    p = Path(path).expanduser().resolve(strict=True)
-    stat = p.stat()
-    if p.suffix.lower() != '.cube':
+    return _load_cube(cube_snapshot(path)[2])
+
+
+def cube_snapshot(path):
+    """Return one checked local file identity and its exact, bounded bytes."""
+    from .file_identity import is_plain_file, same_file_state
+
+    def open_local(name, flags):
+        # A file replaced by a pipe must not hang an inspector or worker.
+        return os.open(name, flags | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+
+    limit = 64 * 1024 * 1024
+    selected = Path(path).expanduser()
+    resolved = selected.resolve(strict=True)
+    if resolved.suffix.lower() != '.cube':
         raise ValueError('Only .cube 3D LUT files are supported')
-    if stat.st_size > 64 * 1024 * 1024:
+    before = resolved.stat()
+    if before.st_size > limit:
         raise ValueError('LUT exceeds 64 MiB')
-    with p.open("rb") as stream:
-        payload = stream.read(64 * 1024 * 1024 + 1)
-    if len(payload) > 64 * 1024 * 1024:
-        raise ValueError("LUT exceeds 64 MiB")
-    return _load_cube(payload)
+    with open(resolved, 'rb', opener=open_local) as stream:
+        opened = os.fstat(stream.fileno())
+        if not is_plain_file(opened):
+            raise ValueError('A creative LUT must be a regular file.')
+        if opened.st_size > limit:
+            raise ValueError('LUT exceeds 64 MiB')
+        payload = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+    if len(payload) > limit:
+        raise ValueError('LUT exceeds 64 MiB')
+    # Compare ctime only within each API. Filesystems may report distinct
+    # path/handle change times. The table and hash both use the bytes read.
+    if (len(payload) != opened.st_size or not same_file_state(opened, after)
+            or not same_file_state(before, resolved.stat()) or selected.resolve(strict=True) != resolved
+            or not os.path.samestat(before, opened) or before.st_size != opened.st_size
+            or before.st_mtime_ns != opened.st_mtime_ns):
+        raise ValueError('The creative LUT changed while it was being read.')
+    return resolved, before, payload
 
 
 @lru_cache(maxsize=4)
@@ -124,9 +164,13 @@ def _load_cube(payload: bytes):
     size = None
     low, high = np.zeros(3, np.float32), np.ones(3, np.float32)
     rows, seen = [], set()
+    header = CubeHeader()
     with io.StringIO(payload.decode('utf-8-sig')) as stream:
         for number, line in enumerate(stream, 1):
             try:
+                if not rows and line.lstrip().startswith('#'):
+                    header.add(line.lstrip()[1:])
+                    continue
                 tokens = shlex.split(line, comments=True)
                 if not tokens:
                     continue
@@ -138,6 +182,7 @@ def _load_cube(payload: bytes):
                     if key == 'TITLE':
                         if len(tokens) != 2:
                             raise ValueError('Invalid TITLE')
+                        header.add(tokens[1], title=True)
                     elif key == 'LUT_3D_SIZE':
                         if len(tokens) != 2:
                             raise ValueError('Invalid LUT size')
@@ -165,7 +210,12 @@ def _load_cube(payload: bytes):
     table = _finite(rows).reshape(size, size, size, 3)
     for array in (table, low, high):
         array.setflags(write=False)
-    return CubeLUT(table, low, high)
+    # The direct-download catalog pins the actual cube. ZIP hashes
+    # identify packages, never individual members.
+    from .camera_luts import CATALOG
+    digest = hashlib.sha256(payload).hexdigest()
+    camera = any(not item.member and item.sha256 == digest for item in CATALOG)
+    return CubeLUT(table, low, high, 'incompatible' if camera else header.result())
 
 
 def apply_lut(rgb, lut: CubeLUT):
@@ -218,7 +268,7 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
     if bypass or not grade.enabled:
         return x
     if grade.lut_before_grade and grade.lut_path and grade.lut_strength > 0:
-        mapped = apply_lut(x, load_cube(grade.lut_path))
+        mapped = apply_lut(x, load_look_cube(grade.lut_path))
         strength = np.float32(grade.lut_strength)
         x = mapped if strength == 1 else x*(1-strength)+mapped*strength
     if grade.qualifier.enabled and grade.qualifier.window_keyframes:
@@ -295,11 +345,15 @@ def apply_grade(rgb: np.ndarray, grade: Grade, bypass: bool = False, *,
         x = (apply_qualifier(x, grade.qualifier, cancel=cancel)
              if cancel is not None else apply_qualifier(x, grade.qualifier))
     if not grade.lut_before_grade and grade.lut_path and grade.lut_strength > 0:
-        mapped = apply_lut(x, load_cube(grade.lut_path))
+        mapped = apply_lut(x, load_look_cube(grade.lut_path))
         # Blend at the same post-selective-curve, encoded Rec.709 stage as the full LUT.
         # Zero strength never samples/clamps; full strength preserves prior math.
         strength = np.float32(grade.lut_strength)
         x = mapped if grade.lut_strength == 1 else x * (np.float32(1) - strength) + mapped * strength
+    node_graph = getattr(grade, 'node_graph', None)
+    if node_graph:
+        from .color_node_graph import evaluate_color_node_graph
+        x = evaluate_color_node_graph(x, node_graph)
     if not np.all(np.isfinite(x)):
         raise ValueError('Grade produced non-finite values')
     return x.astype(np.float32, copy=False)

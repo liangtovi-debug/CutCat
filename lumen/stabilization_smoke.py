@@ -186,3 +186,98 @@ def capture_stabilization_ui(window, project, preview, folder, screenshots):
         screenshots.append(filename)
     return {'ui_apply_and_undo_verified': True, 'ui_preview_decoded': True,
             'ui_locales': ['zh-CN', 'en'], 'ui_locale_state_preserved': True}
+
+def run_log_stabilization_smoke(engine, folder):
+    """Frozen Finder check with native tagged ProRes and a known neutral patch."""
+    from .media import APPLE_CUSTOM_GAMMA_TAG, APPLE_LOG1_GAMMA, ffmpeg_binary, probe
+    from .model import Clip, Grade, Project
+    from .stabilization_settings import StabilizationSettings
+
+    source = folder / 'log-camera.mov'
+    frames, shifts = synthetic_shake_frames()
+    # Neutral chroma. Add a translated 48x48 Log code 0.5 reference.
+    raw = bytearray()
+    chroma = np.full((HEIGHT, WIDTH // 2), 512, '<u2').tobytes()
+    for image, (x, y) in zip(frames, shifts):
+        luma = image[:, :, 0].astype('<u2') * 3 + 112
+        luma[96+y:144+y, 136+x:184+x] = 502
+        raw.extend(luma.tobytes())
+        raw.extend(chroma)
+        raw.extend(chroma)
+    subprocess.run([
+        ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1',
+        '-f', 'rawvideo', '-pix_fmt', 'yuv422p10le', '-s', f'{WIDTH}x{HEIGHT}',
+        '-r', str(FPS), '-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-an',
+        '-vf', 'setsar=1,setparams=range=limited:color_primaries=bt2020:colorspace=bt2020nc',
+        '-c:v', 'prores_ks', '-profile:v', 'standard', '-pix_fmt', 'yuv422p10le',
+        '-colorspace', 'bt2020nc', '-color_range', 'tv', '-color_primaries', 'bt2020',
+        '-threads', '1', '-metadata', f'{APPLE_CUSTOM_GAMMA_TAG}={APPLE_LOG1_GAMMA}',
+        '-movflags', '+write_colr+use_metadata_tags', str(source),
+    ], input=bytes(raw), check=True, timeout=30, capture_output=True)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    media = probe(source, input_encoding='apple_log_bt2020')
+    clip = Clip('log-camera', media.id, 0, 0, 0, FRAMES, grade=Grade(input_encoding=media.input_encoding),
+                stabilization=StabilizationSettings(True, 1., 5, 1.2, 'crop'))
+    project = Project(width=WIDTH, height=HEIGHT, fps_num=FPS, clips=[clip], media=[media])
+    project.save(folder / 'log-camera.lumen')
+    reopened = Project.load(folder / 'log-camera.lumen')
+    output = engine.render(reopened, folder / 'log-camera-sdr.mp4')
+    stable = _decoded_frames(output)
+    preview = _decoded_frames(engine.preview(reopened))
+    _require(np.abs(stable.astype(float) - preview).mean() < 8., 'Log preview differs from output')
+    before, after = _translation_jitter(frames), _translation_jitter(stable)
+    _require(before > 2. and after < .65 * before, 'Log picture motion not corrected')
+    centers = stable[:, 116:124, 156:164].mean(axis=(1, 2, 3)) / 255.
+    _require(np.max(np.abs(centers - .432)) < .02, 'Log grey level is inconsistent with one SDR conversion')
+    _require(hashlib.sha256(source.read_bytes()).hexdigest() == digest, 'Log source changed')
+    return dict(source_sha256=digest, output_sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
+                count=len(stable), before_px=before, after_px=after, center_sdr=float(centers.mean()))
+
+
+def run_log_axis_smoke(engine, folder):
+    """Exercise both metadata directions and Fit inside the unpacked executable."""
+    from .media import ffmpeg_binary, probe
+    from .model import Project
+
+    tagged = folder / 'log-camera.mov'
+    project = Project.load(folder / 'log-camera.lumen')
+    reference = _decoded_frames(folder / 'log-camera-sdr.mp4')
+    reports = {}
+    for angle in (90, 270):
+        source = folder / f'axis-{angle}.mov'
+        subprocess.run([
+            ffmpeg_binary(), '-nostdin', '-v', 'error', '-n', '-protocol_whitelist', 'file',
+            '-display_rotation', str(angle), '-i', str(tagged), '-map', '0:v:0', '-c:v', 'copy',
+            '-movflags', '+write_colr+use_metadata_tags', str(source),
+        ], capture_output=True, check=True, timeout=30)
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        media = probe(source, input_encoding='apple_log_bt2020')
+        _require((media.width, media.height) == (240, 320), 'Unexpected portrait import size')
+        project.media = [media]
+        project.clips[0].media_id = media.id
+        project.width = project.height = 240
+        saved = folder / f'axis-{angle}.lumen'
+        project.save(saved)
+        output = engine.render(Project.load(saved), folder / f'axis-{angle}.mp4')
+        raw = subprocess.run([
+            ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'file,pipe',
+            '-noautorotate', '-i', str(output), '-an', '-frames:v', str(FRAMES + 1),
+            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '1', 'pipe:1',
+        ], capture_output=True, check=True, timeout=30).stdout
+        rgb = np.frombuffer(raw, 'u1').reshape(FRAMES, 240, 240, 3)
+        _require(max(rgb[:, :, :16].max(), rgb[:, :, -16:].max()) <= 3, 'Incorrect Fit bars')
+        center = rgb[:, 116:124, 116:124].mean(axis=(1, 2, 3)) / 255
+        _require(np.max(np.abs(center - .432)) < .02, 'Incorrect portrait neutral patch')
+        # Recover the coded axes. Compare low-frequency structure in every
+        # frame to the previously qualified same-scene camera export.
+        unturned = np.rot90(rgb[:, :, 30:210], -(angle // 90), axes=(1, 2))
+        small = unturned.reshape(FRAMES, 15, 12, 20, 12, 3).mean(axis=(2, 4, 5))
+        large = reference.reshape(FRAMES, 15, 16, 20, 16, 3).mean(axis=(2, 4, 5))
+        delta = np.abs(small - large).mean(axis=(1, 2))
+        wrong = np.abs(small[:, ::-1, ::-1] - large).mean(axis=(1, 2))
+        _require(np.all(delta < 12) and np.all(delta * 2 < wrong), 'Wrong portrait orientation')
+        _require(hashlib.sha256(source.read_bytes()).hexdigest() == digest, 'Portrait source changed')
+        reports[str(angle)] = dict(source_sha256=digest, output_sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
+                                   count=len(rgb), center_sdr=float(center.mean()),
+                                   max_grid_error=float(delta.max()), min_wrong_error=float(wrong.min()))
+    return reports

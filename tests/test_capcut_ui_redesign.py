@@ -16,6 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from lumen.media import ffmpeg_binary, probe
+from lumen.model import CAPTION_ANIMATIONS
 from lumen.ui_asset_gallery import ITEM_ENABLED
 from lumen.ui_video_transition import VideoTransitionDialog
 from test_ui import app, window, populate
@@ -153,7 +154,11 @@ def test_captions_quick_tools_style_and_animation_galleries(window, app):
     assert w.caption_animation.isHidden()
     assert w.caption_quick_tools.count() == 4
     assert w.caption_style_gallery.count() == 16
-    assert w.caption_anim_gallery.count() == 10
+    gallery = w.caption_anim_gallery
+    ids = tuple(gallery.item(i).data(Qt.ItemDataRole.UserRole) for i in range(gallery.count()))
+    assert ids == CAPTION_ANIMATIONS
+    assert len(set(ids)) == len(ids) and 'karaoke' in ids
+    assert ids == tuple(w.caption_animation.itemData(i) for i in range(w.caption_animation.count()))
 
     # Clicking New text creates a caption immediately at playhead
     assert len(w.project.captions) == 0

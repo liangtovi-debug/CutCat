@@ -121,3 +121,48 @@ def test_tracking_refuses_ambiguous_and_cancelled_input(project):
 def test_invalid_keys_rejected(keys):
     with pytest.raises(ValueError, match='mask center'):
         ClipMask(center_keys=keys)
+
+
+@pytest.mark.parametrize('change', ['file', 'playhead', 'cancel', 'refresh'])
+def test_position_button_ignores_stale_files_and_rolls_back(window, app, project, monkeypatch, change):
+    from pathlib import Path
+    window.editor = Editor(project)
+    window.refresh()
+    window.select_clip('c')
+    window.mask_track_button.click()
+    job = window.mask_tracking_job
+    assert job in window.jobs and job.wait(15000)
+    if change == 'file':
+        path = Path(project.media[0].path)
+        copy = path.with_suffix('.new')
+        copy.write_bytes(path.read_bytes())
+        copy.replace(path)
+    elif change == 'playhead':
+        window.timeline.playhead = 1
+    elif change == 'cancel':
+        job.cancel.set()
+    else:
+        def fail():
+            window.dirty = True
+            window.revision += 1
+            raise ValueError('tracking-refresh-failed')
+        monkeypatch.setattr(window, 'changed', fail)
+
+    def state():
+        editor = window.editor
+        return deepcopy((editor.project, editor.revision, editor._undo, editor._redo,
+                         window.dirty, window.revision, window.timeline.playhead))
+    before = state()
+    pump_until(app, lambda: not window.jobs, timeout=25)
+    assert not window.test_warnings
+    assert state() == before
+    assert not window.editor.can_undo and not window.selected_clip().mask.center_keys
+    if change == 'refresh':
+        assert 'tracking-refresh-failed' in window.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize('shape', ['linear', 'mirror', 'heart', 'star'])
+def test_position_tracking_requires_bounded_box_geometry(project, shape):
+    project.clips[0].mask.shape = shape
+    with pytest.raises(ValueError, match='rectangle or ellipse'):
+        track_mask(project, 'c', 0, Event(), lambda _: None)

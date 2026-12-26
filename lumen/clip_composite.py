@@ -103,6 +103,43 @@ def clip_composite_filters(settings: ClipComposite, transform: ClipTransform,
         validate_motion_keyframes(motion_keys)
     if settings.is_legacy() and not motion_keys and not preserve_source_alpha:
         return ()
+    expressions, alpha = rgb_geometry_expressions(
+        settings, transform, width, height, motion_keys=motion_keys, motion_frame_offset=motion_frame_offset,
+        preserve_source_alpha=preserve_source_alpha, active_size=active_size)
+    expressions.append(f"a='{alpha}'")
+    picture_format, full_format, alpha_format, overlay_format = (
+        ('yuv422p10le', 'yuv444p10le', 'yuva444p10le', 'yuv444p10') if high_bit else
+        ('yuv420p', 'yuv444p', 'yuva444p', 'yuv444'))
+    main = (f'format={picture_format},' + _CONTEXT +
+            ',scale=flags=neighbor:in_color_matrix=bt709:out_color_matrix=bt709:'
+            f'in_range=tv:out_range=tv,format={full_format},' + _CONTEXT)
+    if preserve_source_alpha:
+        pad_prefix = f'format=rgba,pad={width + 1}:{height + 1}:0:0:color=black@0,format=gbrap16le,'
+    else:
+        # Pad RGB before adding alpha: FFmpeg 9 can corrupt RGB when padding
+        # the planar 16-bit RGBA conversion. Keep the guard for geq edge sampling.
+        # Its RGB16-to-RGBA scale conversion also needs one thread for exact pixels;
+        # geq and the rest of the graph retain the requested filter thread budget.
+        pad_prefix = (f'format=gbrp16le,pad={width + 1}:{height + 1}:0:0:color=black,'
+                      'scale=flags=neighbor:in_range=full:out_range=full:threads=1,format=gbrap16le,')
+    foreground = (pad_prefix +
+                  'geq=' + ':'.join(expressions) + ':interpolation=bilinear,'
+                  f'crop={width}:{height}:0:0,'
+                  'zscale=matrixin=gbr:rangein=full:matrix=709:range=limited:dither=none,'
+                  f'format={alpha_format},' + _CONTEXT)
+    # Height guard is also pair-aligned for 4:2:0. It is not needed for 4:2:2.
+    pad_height, crop_height = ('ih', 'ih') if high_bit else ('ih+2', 'ih-2')
+    composite = (f'overlay=format={overlay_format}:eof_action=pass:repeatlast=0:'
+                 f'shortest=0:alpha=straight,pad=iw+2:{pad_height}:0:0:color=black,'
+                 'scale=flags=area:in_color_matrix=bt709:out_color_matrix=bt709:'
+                 f'in_range=tv:out_range=tv,format={picture_format},'
+                 f'crop=iw-2:{crop_height}:0:0,' + _CONTEXT)
+    return main, foreground, composite
+
+
+def rgb_geometry_expressions(settings, transform, width, height, *, motion_keys=None,
+                             motion_frame_offset=0, preserve_source_alpha=False, active_size=None):
+    """Shared inverse mapping for validated movie and native RGB picture layers."""
     angle = math.radians(transform.rotation)
     cosine, sine = math.cos(angle), math.sin(angle)
     cosine = 0.0 if abs(cosine) < 1e-12 else cosine
@@ -176,35 +213,7 @@ def clip_composite_filters(settings: ClipComposite, transform: ClipTransform,
             alpha = f'{coordinates}{alpha}*{inside}'
         elif motion_keys:
             alpha = setup + alpha
-    expressions.append(f"a='{alpha}'")
-    picture_format, full_format, alpha_format, overlay_format = (
-        ('yuv422p10le', 'yuv444p10le', 'yuva444p10le', 'yuv444p10') if high_bit else
-        ('yuv420p', 'yuv444p', 'yuva444p', 'yuv444'))
-    main = (f'format={picture_format},' + _CONTEXT +
-            ',scale=flags=neighbor:in_color_matrix=bt709:out_color_matrix=bt709:'
-            f'in_range=tv:out_range=tv,format={full_format},' + _CONTEXT)
-    if preserve_source_alpha:
-        pad_prefix = f'format=rgba,pad={width + 1}:{height + 1}:0:0:color=black@0,format=gbrap16le,'
-    else:
-        # Pad RGB before adding alpha: FFmpeg 9 can corrupt RGB when padding
-        # the planar 16-bit RGBA conversion. Keep the guard for geq edge sampling.
-        # Its RGB16-to-RGBA scale conversion also needs one thread for exact pixels;
-        # geq and the rest of the graph retain the requested filter thread budget.
-        pad_prefix = (f'format=gbrp16le,pad={width + 1}:{height + 1}:0:0:color=black,'
-                      'scale=flags=neighbor:in_range=full:out_range=full:threads=1,format=gbrap16le,')
-    foreground = (pad_prefix +
-                  'geq=' + ':'.join(expressions) + ':interpolation=bilinear,'
-                  f'crop={width}:{height}:0:0,'
-                  'zscale=matrixin=gbr:rangein=full:matrix=709:range=limited:dither=none,'
-                  f'format={alpha_format},' + _CONTEXT)
-    # Height guard is also pair-aligned for 4:2:0. It is not needed for 4:2:2.
-    pad_height, crop_height = ('ih', 'ih') if high_bit else ('ih+2', 'ih-2')
-    composite = (f'overlay=format={overlay_format}:eof_action=pass:repeatlast=0:'
-                 f'shortest=0:alpha=straight,pad=iw+2:{pad_height}:0:0:color=black,'
-                 'scale=flags=area:in_color_matrix=bt709:out_color_matrix=bt709:'
-                 f'in_range=tv:out_range=tv,format={picture_format},'
-                 f'crop=iw-2:{crop_height}:0:0,' + _CONTEXT)
-    return main, foreground, composite
+    return expressions, alpha
 
 
 CLIP_COMPOSITE_ERROR = (

@@ -207,7 +207,9 @@ def _picture_sources(project, media, deps, gpu, root, guard):
 
 def _audio_command(project, media, start):
     mix = compile_audio_mix(project, media)
-    graph = mix.graph + f';[aout]atrim=start_sample={sample_boundary(start, project.fps)},asetpts=N/SR/TB[pcm]'
+    # Convert before the seek trim, on the original full-mix packet grid.
+    graph = (mix.graph + ';[aout]aformat=sample_fmts=s16,'
+             f'atrim=start_sample={sample_boundary(start, project.fps)},asetpts=N/SR/TB[pcm]')
     return [ffmpeg_binary(), '-v', 'error', '-nostdin', '-xerror', '-filter_complex_threads', '1',
             *mix.inputs, '-filter_complex', graph, '-map', '[pcm]', '-vn', '-ac', '2', '-ar', str(RATE),
             '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1']
@@ -244,6 +246,11 @@ def _pipe(command, cancel):
 def _windowed(project):
     # Stateful bus inserts, very long clips and retimed sources keep the
     # original full-timeline mixer and all of its filter history.
+    # Window dependencies omit audio handles beyond picture boundaries.
+    if project.audio_crossfades:
+        from .audio_crossfade import has_overlap
+        if has_overlap(project):
+            return False
     if (project.audio_strips or project.video_transitions or
             len({c.media_id for c in project.clips}) < 5):
         return False
@@ -307,8 +314,9 @@ class _Windows:
         media,filters = _checked_sources(project,stream.gpu,deps,guard,self.spatial,original=stream.native_decode)
         pictures,bound = _picture_sources(project,media,deps,stream.gpu,stream.proxy_root,guard)
         mix = compile_range_audio_mix(project,media,left,stop)
+        graph = proxy._pcm_window_graph(project, mix, left, stop)
         args = [ffmpeg_binary(),'-v','error','-nostdin','-xerror','-filter_complex_threads','1',
-                *mix.inputs,'-filter_complex',mix.graph,'-map','[aout]','-vn','-ac','2',
+                *mix.inputs,'-filter_complex',graph,'-map','[pcm]','-vn','-ac','2',
                 '-ar',str(RATE),'-c:a','pcm_s16le','-f','s16le','pipe:1']
         result = media_process.run_cancellable(args,check_cancel=guard.check,
                                                 capture_output=True,check=True,timeout=30)
@@ -364,6 +372,9 @@ def _soundtrack(stream, deps, spatial, guard):
     else:
         from types import SimpleNamespace
         media,filters = _checked_sources(project,stream.gpu,deps,guard,spatial,original=stream.native_decode)
+        if project.audio_crossfades:
+            from .audio_crossfade import verify_overlap_sources
+            verify_overlap_sources(project, media, check_cancel=guard.check)
         pictures,bound = _picture_sources(project,media,deps,stream.gpu,stream.proxy_root,guard)
         stream.proxy_count = len(bound)
         stream.proxy_proofs = tuple(bound.items())

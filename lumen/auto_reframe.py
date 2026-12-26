@@ -1,20 +1,18 @@
-"""Smart Auto-Reframe (16:9 ↔ 9:16 / 1:1 / 4:5) subject-tracking dynamic crop engine.
-
-Analyzes sampled video frames using bundled YuNet face detection with Sobel
-edge-energy + temporal motion saliency fallback, applies bidirectional smoothing
-and velocity clamping, and produces editable ClipMotionKeyframe trajectories
-that keep the primary subject centered with zero black bars.
-"""
+"""Local subject tracking and pixel-centred Auto-Reframe geometry."""
 from __future__ import annotations
 
 from fractions import Fraction
 import math
 from pathlib import Path
+import time
 from typing import Callable
 
 import numpy as np
 
-from .clip_motion import ClipMotionKeyframe, MAX_MOTION_KEYFRAMES
+from .clip_motion import ClipMotionKeyframe, MAX_MOTION_KEYFRAMES, MOTION_FIELD_BOUNDS
+from .clip_transform import ClipTransform, validate_transform
+from .timing import parse_speed, validate_source_position
+from .tracking_motion import compress
 
 
 AUTO_REFRAME_TARGETS: tuple[tuple[str, str, int, int], ...] = (
@@ -22,193 +20,274 @@ AUTO_REFRAME_TARGETS: tuple[tuple[str, str, int, int], ...] = (
     ('1:1', '1:1 Square (1080 × 1080)', 1080, 1080),
     ('4:5', '4:5 Portrait Feed (1080 × 1350)', 1080, 1350),
     ('16:9', '16:9 Widescreen (1920 × 1080)', 1920, 1080),
+    ('2.39:1', '2.39:1 Cinema (1912 × 800)', 1912, 800),
 )
+
+_LIMIT = 'Filling this canvas requires more than 4× zoom. Choose a different aspect ratio or rotation.'
+_DECODE = 'Auto-Reframe could not decode the requested frames. Check the source or shorten the clip.'
+_STALE = 'Source changed during Auto-Reframe. Analyze the clip again.'
+_GEOMETRY = 'Auto-reframe requires positive source and target dimensions.'
+
+
+def _fit(sw, sh, width, height):
+    """Square-pixel estimate for callers without media. Analysis measures FFmpeg's fit."""
+    if any(type(v) is not int or v <= 0 for v in (sw, sh, width, height)):
+        raise ValueError(_GEOMETRY)
+    return min(width, math.floor(height * sw / sh + .5)), min(height, math.floor(width * sh / sw + .5))
+
+
+def _geometry(width, height, active, transform):
+    """Inverse-project the four output pixel centres into the unrotated picture."""
+    aw, ah = active
+    if not (1 < aw <= width and 1 < ah <= height):
+        raise ValueError(_GEOMETRY)
+    validate_transform(transform)
+    angle = math.radians(transform.rotation)
+    co, si = math.cos(angle), math.sin(angle)
+    co = 0. if abs(co) < 1e-12 else co
+    si = 0. if abs(si) < 1e-12 else si
+    span_x = abs(co) * (width-1) + abs(si) * (height-1)
+    span_y = abs(si) * (width-1) + abs(co) * (height-1)
+    scale = max(1., span_x / (aw-1), span_y / (ah-1))
+    if scale > MOTION_FIELD_BOUNDS['scale'][1]:
+        raise ValueError(_LIMIT)
+    # Avoid a round-off excursion into the padded row at the bilinear boundary.
+    if scale > 1:
+        scale = min(MOTION_FIELD_BOUNDS['scale'][1], scale + 1e-7)
+    margin_x = max(0., (scale * (aw-1) - span_x) / 2 - 1e-6)
+    margin_y = max(0., (scale * (ah-1) - span_y) / 2 - 1e-6)
+    return scale, margin_x, margin_y, co, si
 
 
 def compute_fill_scale(src_w: int, src_h: int, target_w: int, target_h: int) -> tuple[float, float, float]:
-    """Return ``(fill_scale, max_pan_x_px, max_pan_y_px)`` so source covers target with zero bars."""
-    if min(src_w, src_h, target_w, target_h) <= 0:
-        raise ValueError('Auto-reframe requires positive source and target dimensions.')
-    # Base fit inside target canvas preserves aspect ratio (letterbox/pillarbox):
-    fit = min(target_w / src_w, target_h / src_h)
-    fitted_w = src_w * fit
-    fitted_h = src_h * fit
-    # Scale multiplier needed to fill the entire target canvas cleanly:
-    scale_x = target_w / max(1e-6, fitted_w)
-    scale_y = target_h / max(1e-6, fitted_h)
-    fill_scale = max(scale_x, scale_y)
-    # Extra half-margin available to pan in target canvas pixels:
-    scaled_w = fitted_w * fill_scale
-    scaled_h = fitted_h * fill_scale
-    max_pan_x = max(0.0, (scaled_w - target_w) * 0.5)
-    max_pan_y = max(0.0, (scaled_h - target_h) * 0.5)
-    return float(fill_scale), float(max_pan_x), float(max_pan_y)
+    """Minimum zoom and pan radii about the fitted picture centre."""
+    active = _fit(src_w, src_h, target_w, target_h)
+    return _geometry(target_w, target_h, active, ClipTransform())[:3]
 
 
-def estimate_subject_center_norm(rgb: np.ndarray, prev_gray: np.ndarray | None = None) -> tuple[float, float, np.ndarray]:
-    """Estimate normalized subject center ``(cx, cy)`` in ``[0, 1] × [0, 1]`` plus grayscale cache."""
+def _face_center(face, width, height):
+    return min(1., face.cx / width), min(1., (face.y + face.h * .45) / height)
+
+
+def estimate_subject_center_norm(rgb: np.ndarray, prev_gray: np.ndarray | None = None, *, faces=None):
+    """Return a face or salient-edge centre. A flat sample carries no location."""
     import cv2
+    from .face_detect import detect_faces_rgb_u8
     h, w = rgb.shape[:2]
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    if faces is None:
+        faces = detect_faces_rgb_u8(rgb)
+    if faces:
+        best = max(faces, key=lambda f: f.w * f.h * (.5 + f.score))
+        return *_face_center(best, w, h), gray
 
-    # 1) Primary detector: bundled YuNet face detection (largest/highest-confidence face)
-    try:
-        from .face_detect import detect_faces_rgb
-        faces = detect_faces_rgb(rgb)
-        if faces:
-            best = max(faces, key=lambda f: float(f.w * f.h) * (0.5 + float(getattr(f, 'score', 0.8))))
-            cx = (float(best.x) + float(best.w) * 0.5) / max(1.0, float(w))
-            cy = (float(best.y) + float(best.h) * 0.45) / max(1.0, float(h))
-            return float(np.clip(cx, 0.05, 0.95)), float(np.clip(cy, 0.05, 0.95)), gray
-    except Exception:
-        pass
+    # Only boost motion at current edges. Disappearing objects must not leave
+    # a second target at their previous position or drag a blank frame home.
+    factor = min(1., 192 / max(h, w))
+    size = max(1, round(w * factor)), max(1, round(h * factor))
 
-    # 2) Clean-room visual saliency fallback: Sobel edge energy + frame-diff motion + gentle center bias
-    small_w = 160
-    small_h = max(32, int(round(h * (small_w / max(1, w)))))
-    g_small = cv2.resize(gray, (small_w, small_h), interpolation=cv2.INTER_AREA).astype(np.float32)
-    gx = cv2.Sobel(g_small, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(g_small, cv2.CV_32F, 0, 1, ksize=3)
-    energy = np.hypot(gx, gy)
+    def small(image):
+        return cv2.resize(image, size, interpolation=cv2.INTER_AREA).astype(np.float32)
+    g = small(gray)
+    energy = np.hypot(cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1))
+    weights = np.maximum(energy - max(10., .08 * float(energy.max())), 0.)
     if prev_gray is not None and prev_gray.shape == gray.shape:
-        p_small = cv2.resize(prev_gray, (small_w, small_h), interpolation=cv2.INTER_AREA).astype(np.float32)
-        energy = energy + 1.8 * np.abs(g_small - p_small)
-    # Soft Gaussian center prior prevents edge noise from pulling framing wildly
-    xs = np.linspace(0.0, 1.0, small_w, dtype=np.float32)[None, :]
-    ys = np.linspace(0.0, 1.0, small_h, dtype=np.float32)[:, None]
-    prior = np.exp(-((xs - 0.5) ** 2 / 0.18 + (ys - 0.46) ** 2 / 0.22))
-    weight = (energy + 1.0) * (0.35 + 0.65 * prior)
-    total = float(weight.sum())
-    if total <= 1e-6:
-        return 0.5, 0.5, gray
-    cx = float((weight * xs).sum() / total)
-    cy = float((weight * ys).sum() / total)
-    return float(np.clip(cx, 0.05, 0.95)), float(np.clip(cy, 0.05, 0.95)), gray
+        weights *= 1. + np.minimum(1., np.abs(g - small(prev_gray)) / 64.)
+    total = float(weights.sum())
+    if total < 1e-6:
+        return None, None, gray
+    cx = (weights.sum(axis=0) @ (np.arange(size[0]) + .5)) / (size[0] * total)
+    cy = (weights.sum(axis=1) @ (np.arange(size[1]) + .5)) / (size[1] * total)
+    return float(cx), float(cy), gray
 
 
-def smooth_trajectory(
-    samples: list[tuple[int, float, float]],
-    *,
-    smoothing: float = 0.35,
-    max_step_per_sample: float = 0.08,
-) -> list[tuple[int, float, float]]:
-    """Bidirectional exponential smoothing + velocity clamp for cinematic reframing."""
+def smooth_trajectory(samples, *, smoothing=.35, max_step_per_sample=.18):
+    """Smooth symmetrically to avoid cumulative lag at the end of a move."""
     if len(samples) <= 1:
         return list(samples)
-    alpha = float(np.clip(1.0 - smoothing, 0.08, 0.92))
-    xs = [s[1] for s in samples]
-    ys = [s[2] for s in samples]
-    # Forward pass with velocity clamp
-    fwd_x, fwd_y = [xs[0]], [ys[0]]
-    for x, y in zip(xs[1:], ys[1:]):
-        nx = fwd_x[-1] + float(np.clip(alpha * (x - fwd_x[-1]), -max_step_per_sample, max_step_per_sample))
-        ny = fwd_y[-1] + float(np.clip(alpha * (y - fwd_y[-1]), -max_step_per_sample, max_step_per_sample))
-        fwd_x.append(nx)
-        fwd_y.append(ny)
-    # Backward pass eliminates phase lag
-    bwd_x, bwd_y = [fwd_x[-1]], [fwd_y[-1]]
-    for x, y in zip(reversed(fwd_x[:-1]), reversed(fwd_y[:-1])):
-        bwd_x.append(bwd_x[-1] + alpha * (x - bwd_x[-1]))
-        bwd_y.append(bwd_y[-1] + alpha * (y - bwd_y[-1]))
-    bwd_x.reverse()
-    bwd_y.reverse()
-    return [(samples[i][0], float(bwd_x[i]), float(bwd_y[i])) for i in range(len(samples))]
+    points = np.asarray([s[1:] for s in samples], dtype=float)
+    alpha = float(np.clip(1. - smoothing, .08, .92))
+
+    def follow(path):
+        result = path.copy()
+        for i in range(1, len(result)):
+            delta = alpha * (path[i] - result[i-1])
+            result[i] = result[i-1] + np.clip(delta, -max_step_per_sample, max_step_per_sample)
+        return result
+    smoothed = (follow(points) + follow(points[::-1])[::-1]) / 2
+    return [(f, float(x), float(y)) for (f, _, _), (x, y) in zip(samples, smoothed)]
 
 
-def build_reframe_keyframes(
-    samples: list[tuple[int, float, float]],
-    src_w: int,
-    src_h: int,
-    target_w: int,
-    target_h: int,
-    *,
-    smoothing: float = 0.35,
-) -> list[ClipMotionKeyframe]:
-    """Convert sampled normalized subject centers into bounded ClipMotionKeyframes."""
-    fill_scale, max_pan_x, max_pan_y = compute_fill_scale(src_w, src_h, target_w, target_h)
-    smoothed = smooth_trajectory(samples, smoothing=smoothing)
-    # Thin to at most MAX_MOTION_KEYFRAMES - 2 evenly if very long clip
-    max_keys = max(2, min(48, MAX_MOTION_KEYFRAMES - 2))
-    if len(smoothed) > max_keys:
-        indices = sorted({int(round(i * (len(smoothed) - 1) / (max_keys - 1))) for i in range(max_keys)})
-        smoothed = [smoothed[i] for i in indices]
-    fit = min(target_w / src_w, target_h / src_h)
-    scaled_w = src_w * fit * fill_scale
-    scaled_h = src_h * fit * fill_scale
-    keys: list[ClipMotionKeyframe] = []
-    seen_frames: set[int] = set()
-    for local_frame, cx, cy in smoothed:
-        f = int(max(0, local_frame))
-        if f in seen_frames:
-            continue
-        seen_frames.add(f)
-        # Positive x moves video right; if subject is right of center (cx > 0.5), shift video left (-x)
-        desired_x = -(cx - 0.5) * scaled_w
-        desired_y = -(cy - 0.5) * scaled_h
-        pan_x = float(np.clip(desired_x, -max_pan_x, max_pan_x))
-        pan_y = float(np.clip(desired_y, -max_pan_y, max_pan_y))
-        keys.append(ClipMotionKeyframe(
-            frame=f,
-            x=round(pan_x, 2),
-            y=round(pan_y, 2),
-            scale=round(fill_scale, 4),
-            opacity=1.0,
-            interpolation='ease_in_out',
-        ))
+def build_reframe_keyframes(samples, src_w, src_h, target_w, target_h, *,
+                            smoothing=.35, transform=None, opacity=1., active_size=None):
+    """Project normalized tracking points to the same affine map as clip_composite."""
+    transform = transform or ClipTransform()
+    aw, ah = active_size or _fit(src_w, src_h, target_w, target_h)
+    scale, mx, my, co, si = _geometry(target_w, target_h, (aw, ah), transform)
+    # Integer centre padding puts an odd spare pixel on the right/bottom.
+    dx = -((target_w - aw) % 2) * .5
+    dy = -((target_h - ah) % 2) * .5
+    points = smooth_trajectory(samples, smoothing=smoothing)
+    if not points:
+        raise ValueError(_DECODE)
+    keys = []
+    for frame, cx, cy in compress(points, limit=min(48, MAX_MOTION_KEYFRAMES)):
+        x = dx * scale + min(mx, max(-mx, (cx-.5) * aw * scale))
+        y = dy * scale + min(my, max(-my, (cy-.5) * ah * scale))
+        if transform.mirror_x:
+            x = -x
+        if transform.mirror_y:
+            y = -y
+        # Translation follows mirror and rotation. Interpolating between any
+        # two such translations remains inside the same convex safe region.
+        keys.append(ClipMotionKeyframe(frame, -co*x + si*y, -si*x - co*y,
+                                       scale, opacity, 'linear'))
     return keys
 
 
+def _sample_plan(origin, speed, frames, duration, fps, source_out):
+    """Use render's project frame clock, including the phase of a retimed trim."""
+    rate = f'fps=fps={fps.numerator}/{fps.denominator}:start_time=0'
+    temporal = ['setpts=PTS-STARTPTS']
+    seek = []
+    if speed == 1 and origin.denominator == 1 and source_out - origin == duration:
+        start = float(origin / fps)
+        if start >= 5:
+            seek = ['-ss', f'{start:.12g}']
+            start = 0
+        temporal += [f'trim=start={start:.12g}:duration={float(duration/fps):.12g}',
+                     'setpts=PTS-STARTPTS', rate]
+        indices = frames
+    else:
+        indices = [math.floor(origin + frame * speed) for frame in frames]
+        temporal.append(rate)
+    unique = sorted(set(indices))
+    # A sum of hundreds of equality tests exceeds FFmpeg's expression depth.
+    # Binary search bounds the parser and each lookup to logarithmic depth.
+    def select(lo, hi):
+        if lo == hi:
+            return f'eq(n,{unique[lo] - unique[0]})'
+        mid = (lo + hi + 1) // 2
+        return f'if(lt(n,{unique[mid] - unique[0]}),{select(lo, mid-1)},{select(mid, hi)})'
+
+    temporal += [f'trim=start_frame={unique[0]}:end_frame={unique[-1]+1}',
+                 "select='" + select(0, len(unique)-1) + "'"]
+    positions = {n: i for i, n in enumerate(unique)}
+    return seek, temporal, [positions[n] for n in indices]
+
+
 def analyze_clip_reframe(
-    media_path: str | Path,
-    *,
-    src_w: int,
-    src_h: int,
-    target_w: int,
-    target_h: int,
-    source_in_frame: float,
-    duration_frames: int,
-    project_fps: Fraction,
-    speed: float = 1.0,
-    sample_step: int = 8,
-    smoothing: float = 0.35,
-    cancel=None,
+    media_path: str | Path, *, src_w: int, src_h: int, target_w: int, target_h: int,
+    source_in_frame: int | Fraction | float, duration_frames: int, project_fps: Fraction,
+    speed: Fraction | float = 1., source_out_frame: Fraction | None = None,
+    sample_step: int = 8, smoothing: float = .35, transform: ClipTransform | None = None,
+    opacity: float = 1., expected_identity=None, cancel=None,
     progress: Callable[[float], None] | None = None,
 ) -> list[ClipMotionKeyframe]:
-    """Decode sampled frames from ``media_path`` and compute smooth Auto-Reframe keyframes."""
-    import cv2
-    path = Path(media_path)
-    if not path.is_file():
-        raise ValueError('Media file does not exist for Auto-Reframe.')
-    cap = cv2.VideoCapture(str(path))
-    if not cap.isOpened():
-        raise ValueError('Unable to open video file for Auto-Reframe.')
+    """Bound local decoding to 384 samples, 320px long edge and one deadline."""
+    from .color_media import active_picture_size, fitted_picture_filters
+    from .color_picker_source import _run, _source_identity, PickerSourceError
+    from .media import ffmpeg_binary
+    from .source_viewer import MAX_SOURCE_PIXELS, SAFE_INPUT_FORMATS
+    from .ui_media_bins import local_import_path
+
+    deadline = time.monotonic() + 120
+
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise RuntimeError('Tracking cancelled.')
+        if time.monotonic() >= deadline:
+            raise ValueError(_DECODE)
+
+    check()
+    if type(duration_frames) is not int or not 1 <= duration_frames <= 18000:
+        raise ValueError('Track up to 18000 frames at once.')
+    if (any(type(n) is not int or not 2 <= n <= 7680 or n % 2 for n in (target_w, target_h))
+            or any(type(n) is not int or not 1 <= n <= 16384 for n in (src_w, src_h))
+            or src_w * src_h > MAX_SOURCE_PIXELS or project_fps <= 0):
+        raise ValueError(_GEOMETRY)
+    speed = parse_speed(Fraction(str(speed)))
+    origin = validate_source_position(Fraction(str(source_in_frame)))
+    end = origin + duration_frames * speed if source_out_frame is None else source_out_frame
+    fps = Fraction(project_fps)
+    path = local_import_path(media_path)
+    before = _source_identity(path)
+    if expected_identity is not None and before != expected_identity:
+        raise ValueError(_STALE)
+    source = before[0]
     try:
-        src_fps = float(cap.get(cv2.CAP_PROP_FPS) or float(project_fps) or 30.0)
-        proj_fps_f = float(project_fps) or 30.0
-        step = max(2, int(sample_step))
-        sample_locals = list(range(0, max(1, duration_frames), step))
-        if duration_frames > 1 and sample_locals[-1] != duration_frames - 1:
-            sample_locals.append(duration_frames - 1)
-        samples: list[tuple[int, float, float]] = []
-        prev_gray = None
-        total = max(1, len(sample_locals))
-        for idx, lf in enumerate(sample_locals):
-            if cancel is not None and cancel.is_set():
-                raise RuntimeError('Auto-Reframe cancelled.')
-            src_time_sec = (float(source_in_frame) + lf * float(speed)) / proj_fps_f
-            src_idx = max(0, int(round(src_time_sec * src_fps)))
-            cap.set(cv2.CAP_PROP_POS_FRAMES, src_idx)
-            ok, bgr = cap.read()
-            if not ok or bgr is None:
-                cx, cy = (samples[-1][1], samples[-1][2]) if samples else (0.5, 0.5)
-            else:
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                cx, cy, prev_gray = estimate_subject_center_norm(rgb, prev_gray)
-            samples.append((lf, cx, cy))
+        active = active_picture_size(
+            source, ['format=rgb48le', *fitted_picture_filters(target_w, target_h)],
+            target_w, target_h, 15, cancel, ValueError, InterruptedError,
+            bounded_input=True)
+    except (OSError, ValueError) as exc:
+        check()
+        raise ValueError(_DECODE) from exc
+    _geometry(target_w, target_h, active, transform or ClipTransform())
+    step = max(1, int(sample_step), math.ceil((duration_frames-1) / 383))
+    frames = list(range(0, duration_frames, step))
+    if frames[-1] != duration_frames - 1:
+        frames.append(duration_frames - 1)
+    seek, filters, indices = _sample_plan(origin, speed, frames, duration_frames, fps, end)
+    w, h = (max(1, round(320 * v / max(active))) for v in active)
+    filters += [f'scale={w}:{h}:flags=area', 'setsar=1']
+    count = indices[-1] + 1
+    command = [ffmpeg_binary(), '-nostdin', '-v', 'error', '-xerror', '-threads', '1',
+               '-protocol_whitelist', 'file,pipe', '-format_whitelist', SAFE_INPUT_FORMATS,
+               '-max_pixels', str(MAX_SOURCE_PIXELS), '-filter_threads', '1',
+               *seek, '-i', source, '-map', '0:V:0', '-an', '-sn', '-dn',
+               '-vf', ','.join(filters), '-fps_mode', 'passthrough', '-frames:v', str(count),
+               '-threads:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
+    budget = count * w * h * 3
+    try:
+        raw = _run(command, budget, cancel, deadline, require_clean=True)
+    except (OSError, PickerSourceError) as exc:
+        check()
+        raise ValueError(_DECODE) from exc
+    if len(raw) != budget:
+        raise ValueError(_DECODE)
+    images = np.frombuffer(raw, np.uint8).reshape(count, h, w, 3)
+    from .face_detect import detect_faces_rgb_u8
+    from .face_tracking import track_faces
+
+    def scanned():
+        for i, index in enumerate(indices):
+            check()
+            yield images[index]
             if progress:
-                progress((idx + 1) / total)
-        if not samples:
-            samples = [(0, 0.5, 0.5)]
-        return build_reframe_keyframes(samples, src_w, src_h, target_w, target_h, smoothing=smoothing)
-    finally:
-        cap.release()
+                progress(.9 * (i + 1) / len(frames))
+
+    tracks = track_faces(scanned(), detector=detect_faces_rgb_u8, max_gap=2, cancel=cancel)
+    # A single unconfirmed detection must not anchor a long clip.
+    stable = [t for t in tracks if len(t.points) >= min(2, len(frames))]
+    detected = []
+    if stable:
+        # Use the most persistent track, breaking ties by area and confidence.
+        # A bystander must not take over during a short detection gap.
+        primary = max(stable, key=lambda t: (len(t.points),
+                      sum(p.face.w * p.face.h * p.confidence for p in t.points)))
+        for point in primary.points:
+            detected.append((frames[point.frame], *_face_center(point.face, w, h)))
+    else:
+        previous = None
+        for frame, index in zip(frames, indices):
+            check()
+            x, y, previous = estimate_subject_center_norm(images[index], previous, faces=())
+            if x is not None:
+                detected.append((frame, x, y))
+    if progress:
+        progress(1.)
+    check()
+    if _source_identity(path) != before:
+        raise ValueError(_STALE)
+    # Bridge brief featureless gaps between detections. Hold at the ends.
+    # No detections anywhere means an explicit centre crop.
+    if detected:
+        times, xs, ys = zip(*detected)
+        samples = list(zip(frames, np.interp(frames, times, xs), np.interp(frames, times, ys)))
+    else:
+        samples = [(f, .5, .5) for f in frames]
+    keys = build_reframe_keyframes(samples, src_w, src_h, target_w, target_h, smoothing=smoothing,
+                                   transform=transform, opacity=opacity, active_size=active)
+    check()
+    return keys

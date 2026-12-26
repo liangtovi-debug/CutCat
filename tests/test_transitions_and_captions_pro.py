@@ -15,7 +15,7 @@ from lumen.model import Editor
 @pytest.mark.parametrize('kind', ['iris_open', 'iris_close', 'barn_door_open'])
 def test_rgb16_cinematic_transitions_exact(kind):
     assert kind in TRANSITION_KINDS
-    assert len(TRANSITION_KINDS) == 19
+    assert len(TRANSITION_KINDS) == 36
     VideoTransition('t1', 'c1', 'c2', 5, kind=kind)
 
     w, h, dur = 32, 32, 5

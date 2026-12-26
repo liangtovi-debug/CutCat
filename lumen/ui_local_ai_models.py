@@ -1,4 +1,5 @@
 """Simple, explicit setup for downloadable on-device subtitle models."""
+import sys
 from urllib.error import URLError
 
 from PySide6.QtCore import Qt
@@ -119,6 +120,11 @@ class LocalAiModelsDialog(QDialog):
 
 
 def open_local_ai_models(window):
+    # The runtime installer is Windows x64 only. Mac downloads verified data
+    # files, with a separate explicit subtitle preference and runtime check.
+    if sys.platform == 'darwin' and not supported():
+        from .ui_model_hub import open_model_hub
+        return open_model_hub(window, speech=True)
     dialog = getattr(window, '_local_ai_models_dialog', None)
     if dialog is None:
         dialog = LocalAiModelsDialog(window)

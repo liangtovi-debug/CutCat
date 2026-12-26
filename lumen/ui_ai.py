@@ -4,8 +4,8 @@ from dataclasses import asdict
 import difflib
 import json
 from pathlib import Path
-from PySide6.QtCore import QMetaObject, QObject, QStandardPaths, Qt, Signal, Slot
-from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFileDialog,QFormLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QSizePolicy,QVBoxLayout,QWidget)
+from PySide6.QtCore import QMetaObject, QObject, QStandardPaths, Qt, QTimer, Signal, Slot
+from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFileDialog,QFormLayout,QGridLayout,QGroupBox,QHBoxLayout,QLabel,QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPlainTextEdit,QScrollArea,QSizePolicy,QVBoxLayout,QWidget)
 from .ai_config_store import (
     default_ai_config_path, load_api_session, load_mcp_preferences,
     quick_record_intact, save_api_session, save_mcp_preferences,
@@ -33,36 +33,38 @@ class _MainThreadInvoker(QObject):
     def close(self):
         self._closed = True
 
+    QUEUE_TIMEOUT = 20.0
+
     @Slot(object)
     def _execute(self, box):
-        fn, done, result_holder = box
-        if self._closed:
-            result_holder['error'] = RuntimeError('CutCat window is closing.')
-            done.set()
+        fn, result = box
+        # A timed out queued command must never run after the caller gave up.
+        if not result.set_running_or_notify_cancel():
             return
         try:
-            result_holder['value'] = fn()
-        except Exception as exc:
-            result_holder['error'] = exc
-        finally:
-            done.set()
+            if self._closed:
+                raise RuntimeError('CutCat window is closing.')
+            result.set_result(fn())
+        except BaseException as exc:
+            result.set_exception(exc)
 
     def invoke(self, fn):
-        import threading
+        from concurrent.futures import Future
         from PySide6.QtCore import QThread
         if self._closed:
             raise RuntimeError('CutCat window is closing.')
-        app = QApplication.instance()
-        if app is None or QThread.currentThread() is self.thread():
+        if QApplication.instance() is None or QThread.currentThread() is self.thread():
             return fn()
-        done = threading.Event()
-        holder: dict = {}
-        self._dispatch.emit((fn, done, holder))
-        if not done.wait(timeout=20.0):
-            raise TimeoutError('CutCat main UI thread did not respond to MCP request in time.')
-        if 'error' in holder:
-            raise holder['error']
-        return holder.get('value')
+        result = Future()
+        self._dispatch.emit((fn, result))
+        try:
+            return result.result(timeout=self.QUEUE_TIMEOUT)
+        except TimeoutError:
+            if result.cancel():
+                raise TimeoutError('CutCat main UI thread did not respond to MCP request in time.') from None
+            # The transaction has started. Report its actual outcome.
+            return result.result()
+
 
 class LocalAIPanelMixin(ControlledAssistantMixin):
     def _populate_ai_quick_tools(self, *_):
@@ -102,6 +104,42 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             except Exception:
                 pass
         return default_ai_config_path()
+
+    def _ai_width_requested(self, *_):
+        if not self._ai_width_timer.isActive():
+            self._ai_width_timer.start()
+
+    def _ai_width_dragged(self, *_):
+        if self.active_asset_panel() is self.ai_panel:
+            # Do not undo a deliberate adjustment or fight an ongoing drag.
+            self._ai_width_manual = True
+            self._ai_width_loan = None
+
+    def _fit_ai_review(self):
+        if self.closing:
+            return
+        split, scroll = self.main_split, self.ai_panel
+        sizes = split.sizes()
+        active = self.active_asset_panel() is scroll
+        if not active:
+            self._ai_width_manual = False
+            if self._ai_width_loan and sizes == self._ai_width_loan[1]:
+                split.setSizes(self._ai_width_loan[0])
+            self._ai_width_loan = None
+            return
+        if (self._ai_width_manual or not scroll.isVisible() or len(sizes) != 3
+                or not all(sizes) or self.left_asset_stack.maximumWidth() == self.left_asset_stack.minimumWidth()):
+            return
+        # The rail and scrollbar consume part of the left pane. Use the
+        # actual viewport and translated layout, not the overall tab width.
+        extra = scroll.widget().minimumSizeHint().width() - scroll.viewport().width()
+        left, viewer, right = sizes
+        floor = max(self.viewer_card.minimumWidth(), self.viewer_card.minimumSizeHint().width())
+        if extra <= 0 or viewer - extra < floor:
+            return  # Keep native scrolling if the viewer needs that space.
+        initial = self._ai_width_loan[0] if self._ai_width_loan and self._ai_width_loan[1] == sizes else sizes
+        split.setSizes([left + extra, viewer - extra, right])
+        self._ai_width_loan = (initial, split.sizes())
 
     def build_ai_panel(self):
         from .api_settings import ApiSettingsSession
@@ -197,7 +235,12 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_prompt_input.setPlaceholderText(tr('Describe your editing request and press Enter…'))
         self.agent_prompt_input.returnPressed.connect(self.send_agent_chat_prompt)
         agent_v.addWidget(self.agent_prompt_input)
-        ag_btns = QHBoxLayout(); ag_btns.setContentsMargins(0, 0, 0, 0); ag_btns.setSpacing(4)
+        self.agent_replace_timeline = QCheckBox(tr('Replace timeline for next movie'))
+        self.agent_replace_timeline.setToolTip(tr('Off opens a separate draft tab. Replacing the timeline requires confirmation.'))
+        agent_v.addWidget(self.agent_replace_timeline)
+        ag_btns = QGridLayout()
+        ag_btns.setContentsMargins(0, 0, 0, 0)
+        ag_btns.setSpacing(4)
         self.agent_voice_button = self._button(tr('Voice Cut'), self.toggle_agent_voice_command)
         self.agent_voice_button.setObjectName('soundCatChip')
         self.agent_voice_button.setToolTip(tr('Click to speak an editing command (Talk-to-Edit via local Whisper or configured API), click again to execute.'))
@@ -207,10 +250,14 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         for btn in (self.agent_voice_button, self.agent_send_button, self.agent_clear_button, self.agent_undo_button):
             btn.setMinimumWidth(0)
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        ag_btns.addWidget(self.agent_voice_button, 2)
-        ag_btns.addWidget(self.agent_send_button, 2)
-        ag_btns.addWidget(self.agent_clear_button, 1)
-        ag_btns.addWidget(self.agent_undo_button, 1)
+        # Four compressed buttons can clip the command and Undo labels
+        # even when the asset panel has no horizontal scrollbar.
+        ag_btns.addWidget(self.agent_voice_button, 0, 0)
+        ag_btns.addWidget(self.agent_send_button, 0, 1)
+        ag_btns.addWidget(self.agent_clear_button, 1, 0)
+        ag_btns.addWidget(self.agent_undo_button, 1, 1)
+        ag_btns.setColumnStretch(0, 1)
+        ag_btns.setColumnStretch(1, 1)
         agent_v.addLayout(ag_btns)
         self._voice_recorder = None
         layout.addWidget(agent_box)
@@ -280,16 +327,12 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         sform=QFormLayout(search); sform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.ai_query=QLineEdit(); self.ai_query.setPlaceholderText(tr('Find a topic, even with different words')); self.ai_query.setToolTip(search_tip)
         sform.addRow(self.ai_query)
-        s_btns = QHBoxLayout(); s_btns.setSpacing(4)
         self.ai_index_button=self._button(tr('Build / refresh subtitle index'),self.build_semantic_index)
         self.ai_index_button.setToolTip(tr('Index saved subtitles locally with MiniLM so you can search by meaning.'))
         self.ai_search_button=self._button(tr('Search saved subtitles'),self.search_subtitles,True)
         self.ai_search_button.setToolTip(search_tip)
-        for btn in (self.ai_index_button, self.ai_search_button):
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        s_btns.addWidget(self.ai_index_button, 1); s_btns.addWidget(self.ai_search_button, 1)
-        sform.addRow(s_btns)
+        sform.addRow(self.ai_index_button)
+        sform.addRow(self.ai_search_button)
         self.ai_search_status=QLabel(tr('No index yet. Results always point to real saved subtitles.'))
         self.ai_search_status.setWordWrap(True); self.ai_search_status.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
         self.ai_search_status.setToolTip(search_tip)
@@ -327,16 +370,12 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.ai_warning.setWordWrap(True); self.ai_warning.setStyleSheet('color: #8c88a8; font-size: 8.5pt;')
         self.ai_warning.setToolTip(proof_tip)
         pform.addRow(self.ai_warning)
-        p_btns = QHBoxLayout(); p_btns.setSpacing(4)
         self.ai_revision_button=self._button(tr('Preview revised text'),self.preview_ai_revision)
         self.ai_apply_button=self._button(tr('Apply reviewed text only'),self.apply_ai_suggestion)
-        for btn in (self.ai_revision_button, self.ai_apply_button):
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.ai_revision_button.setToolTip(tr('Stage your edited text as a reviewable proposal before applying.'))
         self.ai_apply_button.setToolTip(tr('Replace only subtitle text; ID, timing and language stay unchanged (single Undo).'))
-        p_btns.addWidget(self.ai_revision_button, 1); p_btns.addWidget(self.ai_apply_button, 1)
-        pform.addRow(p_btns)
+        pform.addRow(self.ai_revision_button)
+        pform.addRow(self.ai_apply_button)
         reject_btn = self._button(tr('Reject / cancel subtitle suggestion'),self.cancel_controlled_edits)
         reject_btn.setToolTip(tr('Discard the current unapplied subtitle suggestion without touching the project.'))
         pform.addRow(reject_btn)
@@ -366,6 +405,15 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         # Only primary window (not secondary draft/compound tabs) auto-starts the localhost MCP server.
         if mcp_enabled and not getattr(self, '_protected_draft_projects', ()):
             self.mcp_server_toggle.setChecked(True)
+        # A queued pass measures the final layout after a stack or locale change.
+        self._ai_width_loan = None
+        self._ai_width_manual = False
+        self._ai_width_timer = QTimer(scroll)
+        self._ai_width_timer.setSingleShot(True)
+        self._ai_width_timer.timeout.connect(self._fit_ai_review)
+        self.left_asset_stack.currentChanged.connect(self._ai_width_requested)
+        scroll.horizontalScrollBar().rangeChanged.connect(self._ai_width_requested)
+        self.main_split.splitterMoved.connect(self._ai_width_dragged)
         return scroll
 
     def _refresh_agent_and_mcp_status(self, *_):
@@ -378,7 +426,10 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
             if not online:
                 self.agent_attach_frame.setChecked(False)
                 self.agent_voice_upload.setChecked(False)
-                status = tr('Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)', tools=len(MCP_TOOLS))
+                if self.movie_engine_choice.currentData() == 'local_vision':
+                    status = tr('Local vision requires review. The server may forward your data.')
+                else:
+                    status = tr('Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)', tools=len(MCP_TOOLS))
             elif sess.base_url and sess.model:
                 status = tr('API · {model} · Sends your request and timeline summary. Edits run on reply.',
                             model=sess.model)
@@ -502,7 +553,7 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
     def _agent_context(self):
         return (self.editor, self.editor.session_id, self.editor.revision, self.revision, self.selection_generation,
                 self._preview_tab_epoch, self.agent_engine_choice.currentData(), id(self.api_settings_session),
-                self.agent_attach_frame.isChecked(), self.agent_voice_upload.isChecked())
+                self.agent_attach_frame.isChecked(), self.agent_voice_upload.isChecked(), tuple(self.selected_media_ids()))
 
     def _agent_note(self, text):
         self.agent_chat_log.appendPlainText(text)
@@ -527,14 +578,14 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         return self.start_job(label, operation, answers.append, kind,
                               before_start=lambda job: job.finished.connect(lambda: finished(job)))
 
-    def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool = False):
+    def send_agent_chat_prompt(self, prompt_override: str | None = None, *, open_new_tab: bool | None = None):
         if self.closing or not self._preview_tab_is_current():
             return None
         if self.jobs:
             self.statusBar().showMessage(tr('Finish or cancel the current task first.'), 5000)
             return None
-        text = (prompt_override if isinstance(prompt_override, str) else self.agent_prompt_input.text()).strip()
-        if not text:
+        text = prompt_override if isinstance(prompt_override, str) else self.agent_prompt_input.text()
+        if not text.strip():
             return None
         session = self.api_settings_session
         online = self.agent_engine_choice.currentData() == 'api'
@@ -544,6 +595,90 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         if session.api_key and session.api_key in text:
             self._agent_note(tr('Remove the API key from your request.'))
             return None
+        from .movie_assembly import wants_movie, visual_request, check_music_policy
+        from .ui_local_vision import vision_context
+        from .movie_assembly import MUSIC
+        vision = not online and self.movie_engine_choice.currentData() == 'local_vision'
+        if wants_movie(text) or (vision and (visual_request(text) or MUSIC.search(text))):
+            guard = (self._dialog_state(), vision_context(self)) if vision else None
+            # Movie prompts never enter the generic provider tool loop and never
+            # attach the current timeline frame. Review the exact samples first.
+            if open_new_tab is None:
+                open_new_tab = not self.agent_replace_timeline.isChecked()
+                self.agent_replace_timeline.setChecked(False)
+                if not open_new_tab:
+                    context = self._agent_context()
+                    answer = QMessageBox.question(
+                        self, tr('Replace the current timeline?'),
+                        tr('Replace all timeline clips, effects, transitions, captions and markers in one edit? The media library stays intact.'),
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+                    if (answer != QMessageBox.StandardButton.Yes or context != self._agent_context()
+                            or self.closing or self.jobs or not self._preview_tab_is_current()):
+                        self._agent_note(tr('Agent canceled.'))
+                        return
+            if not open_new_tab and any(self.project.track_edit_locks):
+                self._agent_note(tr('Unlock all tracks and turn off track mute and solo before replacing the timeline.'))
+                return
+            if online:
+                try:
+                    config = self._model_movie_preflight('api')
+                    check_music_policy(text, self._selected_movie_soundtrack(self._movie_media_ids()))
+                    if not 1 <= len(text) <= 420:
+                        raise ValueError(tr('Enter a short editing request (1–420 characters).'))
+                except (OSError, ValueError) as exc:
+                    self._agent_note(tr_error(exc))
+                    return
+                self.agent_chat_log.appendPlainText(f'▶ {text}')
+                return self._begin_movie_prompt_routing('api', config, text, replace_timeline=not open_new_tab)
+            if vision:
+                if guard != (self._dialog_state(), vision_context(self)):
+                    self._agent_note(tr('Agent canceled.'))
+                    return
+                return self._open_sentence_movie(text, local_agent=True, replace_timeline=not open_new_tab)
+            if visual_request(text):
+                self._agent_note(tr('This request needs visual analysis. Choose an image-capable API model. No speech draft was substituted.'))
+                return
+            self.agent_chat_log.appendPlainText(f'▶ {text}')
+            state = self.mcp_handler.call_tool('get_project_state', {})
+            if state.get('selected_music_ids'):
+                from .cutcat_agent import plan_with_builtin_agent
+                from .movie_assembly import apply_reviewed_draft, build_requested_movie, resolve_sources
+                from .movie_model_plan import _fingerprint
+                try:
+                    call, = plan_with_builtin_agent(text, state, open_new_tab=open_new_tab)
+                    if call.name != 'assemble_movie_draft' or len(text) > 420:
+                        raise ValueError(tr('This draft request is unsupported. No changes were made.'))
+                    source = copy.deepcopy(self.project)
+                    ids, music = resolve_sources(source, tuple(self.selected_media_ids()), call.arguments)
+                except (OSError, ValueError) as exc:
+                    self._agent_note(tr_error(exc))
+                    return
+
+                def prepare(cancel, progress):
+                    draft = build_requested_movie(source, ids, music, call.arguments, cancel=cancel, progress=progress)
+                    return draft, _fingerprint(draft.media)
+
+                def publish(result):
+                    draft, fingerprint = result
+                    try:
+                        if _fingerprint(draft.media) != fingerprint:
+                            raise ValueError(tr('The source project changed. Generate the draft again from the current project.'))
+                        if open_new_tab:
+                            target = self._open_movie_draft(draft)
+                        else:
+                            apply_reviewed_draft(self.editor, draft, self, self.changed)
+                            target = self
+                            self._agent_note(tr('Timeline replaced. Undo once to restore the complete previous edit.'))
+                        target._agent_note(tr(
+                            'Separate soundtrack with measured cuts. Video source audio is muted. Duration: {seconds}s.',
+                            seconds=round(float(draft.duration_frames / draft.fps), 3)))
+                    except Exception as exc:
+                        self._agent_note(tr_error(exc))
+
+                return self._run_agent_job(tr('Checking the selected soundtrack…'), prepare, publish, 'agent_plan')
+            return self._display_agent_result(self.cutcat_agent.run_prompt(text, open_new_tab=open_new_tab))
+        if open_new_tab is None:
+            open_new_tab = True
         use_frame = self.agent_attach_frame.isChecked() if online else self.agent_vision_toggle.isChecked()
         frame = self._capture_current_agent_frame_rgb() if use_frame else None
         if online and use_frame and frame is None:

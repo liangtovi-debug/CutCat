@@ -1,6 +1,14 @@
 """SDR export contracts, limitations and validation in English and Chinese."""
 
 VALIDATION_MESSAGES = {
+    'HEVC Main 10 cannot use the 8-bit compound clip cache. Expand compound clips first.': 'HEVC Main 10 无法使用 8 位复合片段缓存。请先展开复合片段。',
+    'HEVC Main 10 requires even project and output dimensions from 32 pixels per side up to 4K UHD.': 'HEVC Main 10 要求项目和输出的宽高均为 32 至 3840 之间的偶数，总像素数不超过 4K UHD。',
+    'HEVC Main 10 supports frame rates up to 60 fps.': 'HEVC Main 10 最高支持 60 帧/秒。',
+    'HEVC Main 10 requires a verified VideoToolbox Main 10 encoder on macOS.': 'HEVC Main 10 需要通过验证的 macOS VideoToolbox Main 10 编码器。',
+    'HEVC Main 10 requires a verified 10-bit libx265 encoder on macOS.': 'HEVC Main 10 需要通过验证的 macOS 10 位 libx265 编码器。',
+    'Clear the custom bitrate and optical flow settings to use HEVC Main 10.': '请清除自定义码率和光流设置，再使用 HEVC Main 10。',
+    'ProRes exports the whole timeline. Choose H.264 for the marked range, or clear the range option in H.264 before choosing ProRes.': 'ProRes 只能导出整条时间线。若只导出标记区间，请选 H.264。若要导出整片，请先在 H.264 下取消勾选区间，再选 ProRes。',
+    'HEVC Main 10 SDR export supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone. Other unverified clip effects are blocked. Disable them or choose H.264 8-bit.': 'HEVC Main 10 SDR 导出支持高斯模糊、径向暗角、负片、黑白、饱和度增强和棕褐色调。其他未经验证的片段特效会被阻止。请禁用这些特效，或选择 H.264 8 位。',
     'ProRes 10-bit SDR export supports Gaussian blur, radial vignette, negative, monochrome, saturation boost and sepia tone. Other unverified clip effects are blocked. Disable them or choose H.264 8-bit.': 'ProRes 10 位 SDR 导出支持高斯模糊、径向暗角、负片、黑白、饱和度增强和棕褐色调。其他未经验证的片段特效会被阻止。请禁用这些特效，或选择 H.264 8 位。',
     'This FFmpeg build cannot apply the selected color effect directly to 16-bit RGB video. Choose H.264 8-bit or install a compatible FFmpeg build.': '当前 FFmpeg 无法直接在 16 位 RGB 画面上应用所选色彩特效。请选择 H.264 8 位或安装兼容的 FFmpeg。',
     '8K delivery requires software H.265 and a project canvas up to 4K UHD.': '8K 导出需要 H.265 软件编码，项目画布最高为 4K UHD。',
@@ -12,12 +20,18 @@ VALIDATION_MESSAGES = {
     'AV1 export supports up to 4K UHD. Choose a 4K delivery size or a smaller canvas.': 'AV1 最高支持 4K UHD。请选择 4K 输出分辨率或更小的项目画布。',
     'Unknown export profile.': '未知的导出格式。',
     'H.265 export supports up to 4K UHD. Choose a 4K delivery size or a smaller canvas.': 'H.265 最高支持 4K UHD。请选择 4K 输出分辨率或更小的项目画布。',
+    'HEVC Main 10 SDR export supports only verified static PNG stickers. Animated frame-pack manifests are not yet supported; disable those stickers or choose H.264 8-bit.': 'HEVC Main 10 SDR 导出仅支持已验证的静态 PNG 贴纸。暂不支持动画贴纸包清单；请禁用这些贴纸，或选择 H.264 8 位。',
     'ProRes 10-bit SDR export supports only verified static PNG stickers. Animated frame-pack manifests are not yet supported; disable those stickers or choose H.264 8-bit.': 'ProRes 10 位 SDR 导出仅支持已验证的静态 PNG 贴纸。暂不支持动画贴纸包清单；请禁用这些贴纸，或选择 H.264 8 位。',
     'ProRes 10-bit SDR export supports Gaussian blur and radial vignette only. Other unverified clip effects are blocked. Disable them or choose H.264 8-bit.': 'ProRes 10 位 SDR 导出仅支持高斯模糊和径向暗角。其他未经验证的片段特效会被阻止。请禁用这些特效，或选择 H.264 8 位。',
 }
 
 ERROR_MESSAGES = {
     **VALIDATION_MESSAGES,
+    'HEVC Main 10 SDR export does not support masks, spatial keying or blend modes yet. Choose H.264 8-bit.': 'HEVC Main 10 SDR 导出暂不支持蒙版、空间抠像或混合模式。请选择 H.264 8 位。',
+    'HEVC Main 10 SDR export does not support per-clip frame interpolation yet. Choose H.264 8-bit.': 'HEVC Main 10 SDR 导出暂不支持片段级补帧。请选择 H.264 8 位。',
+    'HEVC Main 10 output verification failed. No export was published.': 'HEVC Main 10 输出校验失败，未生成最终文件。',
+    'HEVC Main 10 export filename must end in .mp4.': 'HEVC Main 10 导出文件名必须以 .mp4 结尾。',
+    'HEVC Main 10 is for export only. Preview uses H.264 8-bit.': 'HEVC Main 10 仅用于导出。预览使用 H.264 8 位编码。',
     'Custom AV1 bitrate is temporarily unavailable on Apple silicon. Clear the bitrate to use automatic AV1, or choose H.265 to keep a custom bitrate.': 'Apple 芯片版暂不支持 AV1 自定义码率。清空码率可使用自动 AV1；若要自定义码率，请选 H.265。',
     'Target video bitrate is only available for software H.264, H.265 and AV1 export.': '目标视频码率仅适用于 H.264、H.265 和 AV1 的软件编码导出。',
     'Could not verify the selected export size and square pixels.': '无法验证导出尺寸或方形像素，未生成最终文件。',
@@ -59,6 +73,12 @@ ERROR_MESSAGES = {
 }
 
 ZH_CN = {
+    'HEVC Main 10 · VideoToolbox · MP4': 'HEVC Main 10 · VideoToolbox 硬件 · MP4',
+    'HEVC Main 10 · CPU · MP4': 'HEVC Main 10 · CPU 软件 · MP4',
+    'H.265 10-bit YUV 4:2:0 in MP4. Output is SDR Rec.709. Apple Log is converted to SDR. HDR and Log passthrough are unavailable.': 'H.265 10 位 YUV 4:2:0，MP4 封装，输出为 SDR Rec.709。Apple Log 会转换为 SDR，不支持 HDR 或保留 Log 原样输出。',
+    'Automatic bitrate, up to 4K UHD and 60 fps. Optical flow is unavailable. The selected encoder must pass verification. An 8-bit source gains no extra detail.': '自动码率，最高 4K UHD、60 帧/秒，不支持光流补帧。所选编码器必须通过验证。8 位素材不会因此增加细节。',
+    'Reset bitrate and optical flow': '使用自动码率并关闭光流',
+    'Checking the selected HEVC Main 10 encoder…': '正在检查所选的 HEVC Main 10 编码器…',
     'After · all clip corrections; 8-bit preview proxy': '调整后 · 所有片段校正；8 位预览代理',
     'Choose export format': '选择导出格式',
     'Export frame rate': '导出帧率',

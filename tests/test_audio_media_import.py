@@ -27,6 +27,14 @@ def test_audio_url_detection_and_name_inference():
     assert _url_name('https://cdn.example/track', 'audio/wav') == 'track.wav'
 
 
+@pytest.mark.parametrize('mime', ['audio/wav', ' Audio/WAV ; charset=binary', 'audio/x-wav'])
+def test_wave_name_does_not_depend_on_host_mime_database(monkeypatch, mime):
+    monkeypatch.setattr(backend.mimetypes, 'guess_extension', lambda _mime: None)
+    assert _url_name('https://cdn.example/clip?sig=private', mime) == 'clip.wav'
+    assert _url_name('https://cdn.example/already.mp3', mime) == 'already.mp3'
+    assert _url_name('https://cdn.example/clip', 'audio/wav-invalid') == 'clip.bin'
+
+
 def test_prepare_local_audio_probes_and_normalizes_metadata(tmp_path, monkeypatch):
     source = tmp_path / 'outside-name.mp3'
     source.write_bytes(b'audio')

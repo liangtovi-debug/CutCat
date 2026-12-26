@@ -115,7 +115,7 @@ def _snapshot(request):
             or request.clip_count != len(project.clips)
             or request.anchor != min(clip.start for clip in project.clips)
             or (request.fps_num, request.fps_den) != (project.fps_num, project.fps_den)
-            or project.video_transitions or project.captions or project.overlays
+            or project.video_transitions or project.audio_crossfades or project.captions or project.overlays
             or project.source_ranges or project.timeline_markers):
         raise ValueError('Invalid clip copy snapshot')
     return project
@@ -132,7 +132,11 @@ def prepare_clip_copy(editor, selected_ids) -> ClipCopyRequest:
     if any(selected.intersection((t.left_clip_id, t.right_clip_id))
            for t in editor.project.video_transitions):
         raise ValueError('Copy clips cannot include a video transition endpoint; remove the transition first')
+    if any(selected.intersection((xf.left_clip_id, xf.right_clip_id))
+           for xf in editor.project.audio_crossfades):
+        raise ValueError('Copy clips cannot include an audio crossfade endpoint; remove the crossfade first')
     project = deepcopy(editor.project)
+    project.audio_crossfades = []
     project.clips = [clip for clip in project.clips if clip.id in selected]
     project.clip_groups = [group for group in project.clip_groups if selected.intersection(group.clip_ids)]
     project.av_links = [link for link in project.av_links if selected.intersection(link.clip_ids)]

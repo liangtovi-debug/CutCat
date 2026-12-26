@@ -6,12 +6,15 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from fractions import Fraction
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
 
 from .beauty import has_active_beauty
 from .clip_mask import has_active_mask, has_active_spatial_key
+from .color_source import APPLE_LOG_ENCODING, validate_input_assignment
+from .lut_contract import LUTDomainError, active_layer_lut
 from .model import Clip, Grade, Media
 from .timing import sample_boundary
 
@@ -43,7 +46,9 @@ def _crisp_cache_put(key: tuple, data: bytes) -> None:
     with _CRISP_CACHE_LOCK:
         _CRISP_FRAME_CACHE[key] = data
         _CRISP_FRAME_CACHE.move_to_end(key)
-        while len(_CRISP_FRAME_CACHE) > _CRISP_CACHE_MAX:
+        # RGB48 Log samples count against the same RAM budget as RGB24.
+        while (len(_CRISP_FRAME_CACHE) > _CRISP_CACHE_MAX or
+               sum(map(len, _CRISP_FRAME_CACHE.values())) > _CRISP_CACHE_MAX * 3840 * 2160 * 3):
             _CRISP_FRAME_CACHE.popitem(last=False)
 
 
@@ -59,7 +64,8 @@ def _scrub_cache_put(key: tuple, data: bytes) -> None:
     with _SCRUB_CACHE_LOCK:
         _SCRUB_FRAME_CACHE[key] = data
         _SCRUB_FRAME_CACHE.move_to_end(key)
-        while len(_SCRUB_FRAME_CACHE) > _SCRUB_CACHE_MAX:
+        while (len(_SCRUB_FRAME_CACHE) > _SCRUB_CACHE_MAX or
+               sum(map(len, _SCRUB_FRAME_CACHE.values())) > _SCRUB_CACHE_MAX * 640 * 360 * 3):
             _SCRUB_FRAME_CACHE.popitem(last=False)
 
 
@@ -176,8 +182,10 @@ def crisp_still_cached(project, frame, *, max_long_edge: int = _CRISP_MAX_LONG_E
         identity = _source_identity(span.media.path)
     except Exception:
         return False
-    offset, _ = _scrub_sampling(project, span, frame)
     width, height, _ = _crisp_geometry(project, max_long_edge)
+    if _uses_apple_log(span):
+        return _crisp_cache_get(_log_key(project, span, frame, identity, (width, height))) is not None
+    offset, _ = _scrub_sampling(project, span, frame)
     return _crisp_cache_get((identity, offset, (width, height))) is not None
 
 
@@ -206,11 +214,13 @@ def scrub_frame_cached(project, frame) -> bool:
         identity = _source_identity(span.media.path)
     except Exception:
         return False
-    offset, sample_fps = _scrub_sampling(project, span, frame)
     if project.height > project.width:
         width, height, _ = _proxy_geometry(project, 360, 640)
     else:
         width, height, _ = _proxy_geometry(project, 640, 360)
+    if _uses_apple_log(span):
+        return _scrub_cache_get(_log_key(project, span, frame, identity, (width, height))) is not None
+    offset, sample_fps = _scrub_sampling(project, span, frame)
     return _scrub_cache_get(_scrub_key(identity, offset, (width, height), sample_fps)) is not None
 
 QUICK_PREVIEW_SECONDS = 8
@@ -268,7 +278,9 @@ def quick_spans(project, frame, *, one_frame=False):
     """
     fps = project.fps
     if (type(frame) is not int or frame < 0 or not 1 <= fps <= 60
-            or project.video_transitions or project.master_gain_db or project.audio_strips):
+            or project.video_transitions or project.master_gain_db or project.audio_strips
+            # Raw concatenation ignores both legacy fades and overlapping audio.
+            or (not one_frame and project.audio_crossfades)):
         return ()
     limit = frame + (1 if one_frame else int(QUICK_PREVIEW_SECONDS * fps))
     clips = sorted((c for c in project.clips if c.start < limit and c.end > frame),
@@ -333,15 +345,16 @@ def needs_composite_still(project, frame):
     if type(frame) is not int or frame < 0:
         return False
     if any(ec.enabled and ec.start <= frame < ec.end
-           and any(e.enabled and e.amount > 0 for e in ec.effects)
+           and (active_layer_lut(ec) or any(e.enabled and e.amount > 0 for e in ec.effects))
            for ec in project.effect_clips):
         return True
+    from .log_stabilization import active_log
     count = 0
     for clip in project.clips:
         if not project.is_video_track(clip.track) or not clip.start <= frame < clip.end:
             continue
         count += 1
-        if (count > 1 or clip.motion_keyframes or not clip.composite.is_legacy()
+        if (count > 1 or active_log(clip) or clip.motion_keyframes or not clip.composite.is_legacy()
                 or any(m.id == clip.media_id and _limited_rgb(m) for m in project.media)
                 or has_active_mask(clip) or has_active_spatial_key(clip)
                 or any(e.enabled and e.amount > 0 for e in clip.effects)
@@ -360,7 +373,18 @@ def _composited_still(project, frame, span, size, cancel, bypass, beauty_overrid
     detached = deepcopy(project)
     detached.overlays = []
     detached.captions = []
-    if size != (project.width, project.height):
+    from .log_stabilization import active_log
+    # Log resampling belongs in linear light, at the analyzed native size.
+    # Resize only the composited SDR display copy, never Log input codes.
+    native = active_log(span.clip)
+    if native:
+        from .log_stabilization import validate_log_stabilization
+        from .range_preview import RangePreviewError
+        try:
+            validate_log_stabilization(project, span.clip, span.media)
+        except ValueError as exc:
+            raise RangePreviewError(str(exc)) from exc
+    if not native and size != (project.width, project.height):
         # Render at the requested scrub size instead of rendering UHD then
         # discarding almost every pixel. Shape coordinates are normalized,
         # while translation and blur sigma are measured in canvas pixels.
@@ -382,6 +406,10 @@ def _composited_still(project, frame, span, size, cancel, bypass, beauty_overrid
         elif beauty_override is not None and clip.id == (beauty_clip_id or span.clip.id):
             clip.beauty = deepcopy(beauty_override)
     snapshot = capture_final_frame_preview(detached, frame, cancel=cancel, timeout=30, _monitor=True)
+    if native and size != (snapshot.width, snapshot.height):
+        from PIL import Image
+        picture = Image.frombytes('RGB', (snapshot.width, snapshot.height), snapshot.rgb_bytes)
+        return size[0], size[1], picture.resize(size, Image.Resampling.LANCZOS).tobytes()
     return snapshot.width, snapshot.height, snapshot.rgb_bytes
 
 
@@ -408,7 +436,8 @@ def _fast_scrub_filters(project, frame, span, width, height):
         return None
     layers = sorted((ec for ec in project.effect_clips if ec.enabled and ec.start <= frame < ec.end),
                     key=lambda ec: (ec.track, ec.start))
-    if any(ec.mix_keys for ec in layers):
+    # This shortcut only reproduces spatial effects, never an adjustment LUT.
+    if any(ec.mix_keys or active_layer_lut(ec) for ec in layers):
         return None
     graph = ['format=gbrp']
     for i, owner in enumerate((c, *layers)):
@@ -468,6 +497,7 @@ def _restoration_intersects(project, start, end):
 def _music_proxy_requires_composite(project, spans, start, end):
     """Only use the raw music route when it can retain the window's edits."""
     if (project.master_gain_db or project.audio_strips or project.video_transitions
+            or project.audio_crossfades
             or _restoration_intersects(project, start, end)
             or any(c.start < end and start < c.end for c in project.captions)
             or any(o.enabled and o.start < end and start < o.end for o in project.overlays)
@@ -777,9 +807,11 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
     else:
         filters.append(f'{"".join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:normalize=0[a]')
 
+    from . import render_work
+    workspace = render_work.current()
     cache_key = (signature, start, end, sources, bindings)
     with _PROXY_CACHE_LOCK:
-        cached = _MUSIC_PROXY_CACHE.get(cache_key)
+        cached = _MUSIC_PROXY_CACHE.get(cache_key) if workspace is None else None
     if cached is not None:
         cached_path, stored_identity = cached
         identity = RangePreviewIdentity(signature, start, end, dependencies, stored_identity)
@@ -797,13 +829,16 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
         raise RangePreviewError('A quick preview source changed.')
 
     global _PROXY_CACHE_DIR
-    with _PROXY_CACHE_LOCK:
-        if _PROXY_CACHE_DIR is None:
-            _PROXY_CACHE_DIR = TemporaryDirectory(prefix='cutcat-quick-cache-')
-        cache_root = Path(_PROXY_CACHE_DIR.name)
-
     import uuid
-    output = cache_root / f'quick_{uuid.uuid4().hex[:10]}.mp4'
+    name = f'quick_{uuid.uuid4().hex[:10]}.mp4'
+    # A selected drive can disappear. Don't put that session's files
+    # into the process-wide LRU or transfer ownership to a different job.
+    private = None
+    if workspace is None:
+        with _PROXY_CACHE_LOCK:
+            if _PROXY_CACHE_DIR is None:
+                _PROXY_CACHE_DIR = TemporaryDirectory(prefix='cutcat-quick-cache-')
+            cache_root = Path(_PROXY_CACHE_DIR.name)
     from .color_output import detect_hardware_h264_encoder
     hw_enc = detect_hardware_h264_encoder(ffmpeg_binary())
     v_enc = (
@@ -811,13 +846,18 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
         if hw_enc else
         ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads:v', '4']
     )
+    if workspace is not None:
+        private = render_work.temporary('cutcat-quick-cache-', lambda rel: rel == name)
+        cache_root = Path(private.name)
+    output = cache_root / name
     full_cmd = command + ['-filter_complex', ';'.join(filters), '-map', '[v]', '-map', '[a]',
                           '-fps_mode', 'passthrough', '-enc_time_base:v', time_base,
                           *v_enc, *_MUSIC_COLOR_OPTIONS,
                           '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-movflags', '+faststart', str(output)]
+    output_identity = None
     try:
         try:
-            _run(full_cmd, 65536, guard, guard.deadline)
+            render_work.encode(_run, full_cmd, guard, private)
             output_identity = _source_identity(output)
             _probe_music_proxy_color(output, guard, output=True)
         except Exception:
@@ -825,12 +865,22 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
             if not hw_enc:
                 raise
             # Graceful fallback to ultrafast CPU x264 if GPU rejects proxy parameters.
-            output.unlink(missing_ok=True)
+            if private is None:
+                output.unlink(missing_ok=True)
+            else:
+                # Only discard the pinned hardware result. A failed encoder
+                # already released its own fd. Never unlink a collision.
+                private.check(contents=True)
+                if os.path.lexists(output):
+                    if output_identity is None or output_identity != _source_identity(output):
+                        private.abandon()
+                        raise
+                    output.unlink()
             cpu_cmd = command + ['-filter_complex', ';'.join(filters), '-map', '[v]', '-map', '[a]',
                                  '-fps_mode', 'passthrough', '-enc_time_base:v', time_base,
                                  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads:v', '4',
                                  *_MUSIC_COLOR_OPTIONS, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-movflags', '+faststart', str(output)]
-            _run(cpu_cmd, 65536, guard, guard.deadline)
+            render_work.encode(_run, cpu_cmd, guard, private)
             output_identity = _source_identity(output)
             _probe_music_proxy_color(output, guard, output=True)
         guard.check()
@@ -848,9 +898,11 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
             error = PickerSourceError if bindings else RangePreviewError
             raise error('The quick preview output did not match its frame/audio contract.')
         record = RangePreviewIdentity(signature, start, end, dependencies, output_identity)
-        snapshot = SourcePlaybackSnapshot(output, record, None, _MUSIC_STAGE, bindings)
+        snapshot = SourcePlaybackSnapshot(output, record, private, _MUSIC_STAGE, bindings)
         if not verify_source_playback(snapshot, project, cancel=cancel):
             raise RangePreviewError('A quick preview source changed while building.')
+        if private is not None:
+            return snapshot
         with _PROXY_CACHE_LOCK:
             _MUSIC_PROXY_CACHE[cache_key] = (output, record.output_identity)
             _MUSIC_PROXY_CACHE.move_to_end(cache_key)
@@ -861,12 +913,162 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
                 except OSError:
                     pass
         return snapshot
-    except Exception as exc:
-        output.unlink(missing_ok=True)
+    except BaseException as exc:
+        if private is not None:
+            private.cleanup()
+        else:
+            output.unlink(missing_ok=True)
         if bindings and isinstance(exc, (PickerSourceError, MusicProxyColorUnavailable)):
             return _retry_original(capture_music_proxy_playback, project, start, end, cancel, guard,
                                    all_paths, sources, signature)
         raise
+
+
+def _uses_apple_log(span):
+    return APPLE_LOG_ENCODING in (span.media.input_encoding, span.clip.grade.input_encoding)
+
+
+def _log_key(project, span, frame, identity, size):
+    from .source_viewer import _signature
+    clip = span.clip
+    mapping = clip.timing
+    local = frame - clip.start
+    # Integral 1x clips trim before project-rate resampling. Other mappings
+    # sample a global grid, so only the latter can share repeated indices.
+    if (mapping.speed == 1 and mapping.source_in.denominator == 1
+            and mapping.source_out - mapping.source_in == clip.duration):
+        sample = (int(mapping.source_in), clip.duration, local)
+    else:
+        sample = (None, None, (mapping.source_in + local * mapping.speed).__floor__())
+    return ('log-rgb48', identity, _signature(project, span.media.id),
+            clip.grade.input_encoding, size, sample)
+
+
+def _log_video_args(source, info, session, sample):
+    from . import source_viewer
+    from .log_axis import decoder_options
+    from .color_media import fitted_picture_filters, source_rgb_filters
+    from .media import ffmpeg_binary
+    from .render import _n
+
+    first, duration, index = sample
+    if first is None:
+        return source_viewer._video_args(source, info, session, index, index + 1)
+
+    # Mirror RenderEngine._graded_segment's integral 1x path. Seeking to
+    # each requested frame instead would restart fps at a different phase.
+    rate = f'{session.fps.numerator}/{session.fps.denominator}'
+    start, length = first / float(session.fps), duration / float(session.fps)
+    seek = []
+    if start >= 5.:
+        seek = ['-ss', _n(start), '-t', _n(length + 1.)]
+        trim = f'trim=duration={_n(length)}'
+    else:
+        trim = f'trim=start={_n(start)}:duration={_n(length)}'
+    w, h = session.width, session.height
+    filters = ['setpts=PTS-STARTPTS', trim, 'setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
+               f'trim=start_frame={index}:end_frame={index + 1}', 'setpts=PTS-STARTPTS',
+               *source_rgb_filters(source.path, source_viewer.MAX_TIMEOUT,
+                                   source_viewer.SourceViewerError, info['color']),
+               *fitted_picture_filters(w, h, info['color']),
+               f'pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
+    return [ffmpeg_binary(), '-v', 'error', '-xerror', '-nostdin', '-threads', '1',
+            '-filter_threads', '1', '-protocol_whitelist', 'file,pipe',
+            '-format_whitelist', source_viewer.SAFE_INPUT_FORMATS, *seek, *decoder_options(filters), '-i', source.path,
+            '-map', f"0:{info['video']['index']}", '-an', '-vf', ','.join(filters),
+            '-frames:v', '1', '-fps_mode', 'passthrough', '-threads', '1',
+            '-pix_fmt', 'rgb48le', '-f', 'rawvideo', 'pipe:1']
+
+
+def _log_grade(raw, size, grade, bypass, guard):
+    """Limit float64 Log temporaries without breaking mask geometry or LUT identity."""
+    import numpy as np
+    from .color import apply_grade, normalize_input
+
+    width, height = size
+    samples = np.frombuffer(raw, dtype='<u2').reshape(-1, 3)
+    output = np.empty(samples.shape, dtype=np.float32)
+    whole = (not bypass and grade.enabled and
+             (grade.qualifier.enabled or (grade.lut_path and grade.lut_strength > 0)))
+    for start in range(0, len(samples), 65536):
+        guard.check()
+        block = samples[start:start + 65536].astype(np.float32) / np.float32(65535)
+        output[start:start + 65536] = (normalize_input(block, grade.input_encoding) if whole else
+                                      apply_grade(block, grade, bypass=bypass, cancel=guard.check))
+    output = output.reshape(height, width, 3)
+    if whole:
+        # Like the picker restoration path, this temporary grade receives
+        # already-normalized Rec.709 pixels. The clip always retains its Log tag.
+        guard.check()
+        output = apply_grade(output, replace(grade, input_encoding='rec709'), cancel=guard.check)
+    return output
+
+
+def _log_still(project, span, frame, size, guard, bypass, beauty_override, beauty_clip_id, *, crisp):
+    """Decode the original Log codes once. Even Before needs the input transform."""
+    import numpy as np
+    from . import source_viewer
+    from .beauty import apply_beauty_rgb
+    from .color_picker_source import MAX_PIXELS, PickerSourceCancelled, _run_preview, _source_identity
+    from .range_preview import RangePreviewCancelled, RangePreviewError
+
+    guard.check()
+    clip = span.clip
+    validate_input_assignment(span.media, clip.grade.input_encoding)
+    if clip.stabilization.enabled and clip.stabilization.strength > 0:
+        raise RangePreviewError('Experimental Apple Log input does not support active stabilization.')
+    width, height = size
+    if width * height > MAX_PIXELS:
+        raise RangePreviewError('Apple Log preview exceeds its memory budget.')
+    identity = _source_identity(span.media.path)
+    key = _log_key(project, span, frame, identity, size)
+    raw = _crisp_cache_get(key) if crisp else _scrub_cache_get(key)
+    if raw is None:
+        # Share the source monitor's local container/stream checks, explicit
+        # BT.2020 matrix and range, bounded seek, and RGB16 fit to the canvas.
+        session = source_viewer.SourceViewerSession(project, span.media.id, allow_empty=True)
+        session.width, session.height = size
+        try:
+            source = source_viewer._identity(session, guard, guard.deadline)
+            info = source_viewer._probe(session, source, guard, guard.deadline)
+            if not info['video']:
+                raise RangePreviewError('Apple Log preview requires a video source.')
+            command = _log_video_args(source, info, session, key[-1])
+            raw = _run_preview(command, width * height * 6, guard, guard.deadline)
+            guard.check()
+            if (len(raw) != width * height * 6 or _source_identity(span.media.path) != identity
+                    or source_viewer._identity(session, guard, guard.deadline) != source):
+                raise RangePreviewError('Apple Log preview is incomplete or its source changed.')
+        except (source_viewer.SourceViewerCancelled, PickerSourceCancelled) as exc:
+            guard.check()
+            raise RangePreviewCancelled('Range preview canceled.') from exc
+        (_crisp_cache_put if crisp else _scrub_cache_put)(key, raw)
+
+    graded = _log_grade(raw, size, clip.grade, bypass, guard)
+    guard.check()
+    if not bypass:
+        override = beauty_override is not None and beauty_clip_id in (None, clip.id)
+        settings = beauty_override if override else clip.beauty
+        if settings.is_active():
+            graded = apply_beauty_rgb(graded, settings)
+    if graded.shape != (height, width, 3) or graded.dtype != np.float32:
+        raise RangePreviewError('Invalid Apple Log preview frame.')
+    # Bound display packing too. A UHD float32 RGB temporary costs 95 MiB.
+    display = np.empty(graded.shape, dtype=np.uint8)
+    rows = max(1, 65536 // width)
+    for start in range(0, height, rows):
+        guard.check()
+        block = graded[start:start + rows]
+        if not np.isfinite(block).all():
+            raise RangePreviewError('Invalid Apple Log preview frame.')
+        display[start:start + rows] = np.rint(np.clip(block, 0, 1) * 255)
+    pixels = display.tobytes()
+    if not bypass and not clip.transform.is_identity():
+        pixels = _apply_live_transform_rgb24(pixels, width, height, clip.transform, project.width, project.height)
+    guard.check()
+    if _source_identity(span.media.path) != identity:
+        raise RangePreviewError('Apple Log source changed during preview.')
+    return width, height, pixels
 
 
 def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, beauty_clip_id=None, bypass_adjustments=False):
@@ -894,6 +1096,9 @@ def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, be
         if not live_fx:
             return _composited_still(project, frame, span, size, cancel, bypass_adjustments,
                                      beauty_override, beauty_clip_id)
+    if _uses_apple_log(span):
+        return _log_still(project, span, frame, size, guard, bypass_adjustments,
+                          beauty_override, beauty_clip_id, crisp=False)
     identity = _source_identity(span.media.path)
     offset, sample_fps = _scrub_sampling(project, span, frame)
     cache_key = _scrub_key(identity, offset, size, sample_fps)
@@ -938,6 +1143,8 @@ def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, be
         if _is_grade_active(span.clip.grade):
             try:
                 pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
+            except LUTDomainError:
+                raise
             except Exception:
                 pass
         use_override = beauty_override is not None and (beauty_clip_id is None or span.clip.id == beauty_clip_id)
@@ -979,9 +1186,12 @@ def capture_crisp_still_frame(
     if needs_composite_still(project, frame):
         return _composited_still(project, frame, span, _crisp_geometry(project, max_long_edge)[:2],
                                  cancel, bypass_adjustments, beauty_override, beauty_clip_id)
+    width, height, spatial = _crisp_geometry(project, max_long_edge)
+    if _uses_apple_log(span):
+        return _log_still(project, span, frame, (width, height), guard, bypass_adjustments,
+                          beauty_override, beauty_clip_id, crisp=True)
     identity = _source_identity(span.media.path)
     offset, _ = _scrub_sampling(project, span, frame)
-    width, height, spatial = _crisp_geometry(project, max_long_edge)
     size = (width, height)
     length = width * height * 3
 
@@ -1016,6 +1226,8 @@ def capture_crisp_still_frame(
         if _is_grade_active(span.clip.grade):
             try:
                 pixels = _apply_live_grade_rgb24(pixels, width, height, span.clip.grade)
+            except LUTDomainError:
+                raise
             except Exception:
                 pass
         use_override = beauty_override is not None and (beauty_clip_id is None or span.clip.id == beauty_clip_id)
@@ -1125,7 +1337,8 @@ class SourcePlaybackSnapshot:
 
     def close(self):
         if self._directory is not None:
-            self._directory.cleanup()
+            from .render_work import release_snapshot
+            release_snapshot(self)
 
 
 def capture_source_playback(project, start, end, *, cancel=None):
@@ -1145,10 +1358,12 @@ def capture_source_playback(project, start, end, *, cancel=None):
     inputs = {key: identity[0] for key, identity in zip(sources, identities)}
     bindings = _picture_bindings(project, spans, guard)
     dependencies = identities + tuple(proof for _, proof in bindings)
-    directory = TemporaryDirectory(prefix='cutcat-quick-preview-')
+    from . import render_work
+    directory = render_work.temporary('cutcat-quick-preview-', lambda rel: rel == 'preview.mp4')
     try:
         output = Path(directory.name) / 'preview.mp4'
-        _run(_proxy_command(project, spans, inputs, output, bindings=bindings), 65536, guard, guard.deadline)
+        command = _proxy_command(project, spans, inputs, output, bindings=bindings)
+        render_work.encode(_run, command, guard, directory)
         raw = _run([ffprobe_binary(), '-v', 'error', '-show_entries',
                     'stream=codec_type,codec_name,nb_frames,sample_rate,channels', '-of', 'json',
                     '-protocol_whitelist', 'file,pipe', str(output)], 65536, guard, guard.deadline)
@@ -1166,6 +1381,7 @@ def capture_source_playback(project, start, end, *, cancel=None):
                 or signature != project_signature(project)):
             raise RangePreviewError('Project or source dependencies changed during range preparation.')
         record = RangePreviewIdentity(signature, start, end, dependencies, _source_identity(output))
+        render_work.check(directory, contents=True)
         return SourcePlaybackSnapshot(output, record, directory, picture_bindings=bindings)
     except BaseException as exc:
         directory.cleanup()
@@ -1183,6 +1399,8 @@ def verify_source_playback(snapshot, project, *, cancel=None):
     guard.check()
     if not isinstance(snapshot, SourcePlaybackSnapshot):
         return False
+    from . import render_work
+    render_work.check(snapshot._directory, contents=True)
     record = snapshot.identity
     if snapshot.stage == _MUSIC_STAGE:
         if music_proxy_bounds(project, record.start_frame) != (record.start_frame, record.end_frame):

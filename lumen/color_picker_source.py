@@ -24,6 +24,7 @@ import time
 import numpy as np
 
 from .color import apply_grade, normalize_input
+from .log_axis import decoder_options
 from .color_media import active_picture_size, fitted_picture_filters, source_rgb_filters, normalized_restoration
 from .color_source import source_color_from_stream, validate_input_assignment
 from .file_identity import path_matches_descriptor, same_file_state
@@ -196,13 +197,15 @@ def _run_preview(args, budget, cancel, deadline):
         return _run(command, budget, cancel, deadline, stdin=seekable)
 
 
-def _run(args, budget, cancel, deadline, *, require_clean=False, stdin=None):
+def _run(args, budget, cancel, deadline, *, require_clean=False, stdin=None, output_fd=None):
     """Bound output and lifetime; cancellation always kills and reaps children."""
     _check(cancel, deadline)
     process = None
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             extra = {} if stdin is None else {'stdin': stdin}
+            if output_fd is not None:
+                extra['pass_fds'] = (output_fd,)
             process = subprocess.Popen(args, stdout=out, stderr=err, **extra)
             while process.poll() is None:
                 _check(cancel, deadline)
@@ -274,7 +277,7 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
         source = identity.source_identity[0]
         entries = 'stream=width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries:stream_side_data'
         if clip.grade.input_encoding == 'apple_log_bt2020':
-            entries += f':stream=codec_name,codec_tag_string:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
+            entries += f':stream=codec_name,codec_tag_string:stream_tags=rotate:format_tags={APPLE_CUSTOM_GAMMA_TAG}'
         probe = _run([ffprobe_binary(), '-v', 'error', '-select_streams', 'V:0',
                       '-show_entries', entries,
                       '-of', 'json', '-protocol_whitelist', 'file,pipe', source], 65536, cancel, deadline)
@@ -328,7 +331,7 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
                 raise PickerSourceError('Color picking cannot match restoration with changing source geometry.')
         filters = [*temporal, *spatial, f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
         raw = _run([ffmpeg_binary(), '-v', 'error', '-nostdin', '-threads', '1',
-                    '-protocol_whitelist', 'file,pipe', '-i', source, '-map', '0:V:0', '-an',
+                    '-protocol_whitelist', 'file,pipe', *decoder_options(filters), '-i', source, '-map', '0:V:0', '-an',
                     '-vf', ','.join(filters), '-frames:v', '1', '-threads', '1',
                     '-pix_fmt', 'rgb48le', '-f', 'rawvideo', 'pipe:1'], width * height * 6, cancel, deadline)
         if len(raw) != width * height * 6:

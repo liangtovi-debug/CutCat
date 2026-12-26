@@ -50,6 +50,9 @@ def run_smoke(executable, app_output, diagnostic_output, *, timeout=600, archive
         status['executable_fingerprint'] = file_fingerprint(executable)
         if archive is not None:
             status['archive'] = file_fingerprint(archive)
+        if sys.platform == 'darwin' and executable.parent.name == 'MacOS':
+            from scripts.macos_bundle_inputs import verify_bundle
+            status['macos_bundle'] = verify_bundle(executable)
         write_json(status_path, status)
         status.update(run_process([str(executable), '--lumen-self-test', str(app_output)],
                                   root=Path.cwd(), environment=dict(os.environ),

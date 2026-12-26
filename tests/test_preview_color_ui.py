@@ -260,6 +260,11 @@ def capture_layout(output, locale, scale):
     runtime = output / '_runtime'
     w = make_window(runtime, locale); w.set_workspace_mode('professional')
     w.inspector_tabs.setCurrentIndex(1); w.color_tabs.setCurrentIndex(0)
+    # Professional mode exposes a toggle. The scopes panel starts closed.
+    assert w.scopes_toggle_button.isVisible()
+    if not w.scopes_toggle_button.isChecked():
+        w.scopes_toggle_button.click()
+    assert w.scopes.isVisible()
     activate_synthetic(w, runtime)
     reference, expected_reference = mapped_bars(); inject(w, reference); assert w.capture_reference()
     frozen = w.video.reference; choose(w.comparison_mode_choice, 'side_by_side')

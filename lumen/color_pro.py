@@ -151,8 +151,12 @@ def export_grade_to_cube_lut(grade: Grade, output_path: str | Path, *,
     grid = np.stack([r, g, b], axis=-1).reshape((-1, 1, 3))
     out_rgb = np.clip(apply_grade(grid, grade), 0.0, 1.0).reshape((-1, 3))
 
+    source = {'rec709': 'Rec.709', 'apple_log_bt2020': 'Apple Log 1 / BT.2020',
+              'srgb': 'sRGB', 'linear_rec709': 'Linear Rec.709'}[grade.input_encoding]
     lines = [
         f'TITLE "{title}"',
+        f'# Input: {source}',
+        '# Output: Rec.709',
         f'LUT_3D_SIZE {n}',
         'DOMAIN_MIN 0.000000 0.000000 0.000000',
         'DOMAIN_MAX 1.000000 1.000000 1.000000',

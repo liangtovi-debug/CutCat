@@ -9,6 +9,7 @@ The legacy renderer remains the independent reference. Its final 8-bit YUV420
 composition order/precision is reproduced here, not replaced by an RGB blend.
 Input normalization and full-canvas grading use the existing one-frame ingress;
 its float output crosses the SAME round/clamp RGB16 boundary as grade_segment.
+Stabilized Apple Log uses the native-grid final graph for a single frame.
 """
 from __future__ import annotations
 
@@ -25,11 +26,13 @@ import time
 
 import numpy as np
 
+from .log_stabilization import active_log, validate_log_stabilization
 from .color_picker_source import (
     _grade_lut_identity, _source_identity, _run, PickerSourceError,
     PickerSourceCancelled,
 )
 from .frame_grade_preview import capture_grade_preview_snapshot
+from .lut_contract import active_layer_lut
 from .media import ffmpeg_binary, ffprobe_binary
 
 MAX_LONG_EDGE = 1920
@@ -129,11 +132,16 @@ def _plan(project, frame, *, monitor=False):
                          key=lambda c: (v_order.get(c.track, c.track), c.start, c.id)))
     media = {m.id: m for m in project.media}
     for clip in clips:
-        if clip.stabilization.enabled and clip.stabilization.strength > 0:
+        if active_log(clip):
+            try:
+                validate_log_stabilization(project, clip, media[clip.media_id])
+            except ValueError as exc:
+                raise FinalFramePreviewError(str(exc)) from exc
+        elif clip.stabilization.enabled and clip.stabilization.strength > 0:
             raise FinalFramePreviewError('Final-frame preview does not support active '
                                          'stabilization. ' + FALLBACK)
-        if (clip.grade.input_encoding == 'apple_log_bt2020'
-                or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
+        elif (clip.grade.input_encoding == 'apple_log_bt2020'
+              or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
             raise FinalFramePreviewError('Final-frame preview currently supports original '
                                          'SDR input, not Apple Log. ' + FALLBACK)
     overlays = tuple(o for o in project.overlays if o.enabled and o.start <= frame < o.end)
@@ -158,6 +166,9 @@ def _dependencies(project, frame, guard, deadline, *, monitor=False):
             checked_formats[identity] = _self_contained_source(identity[0], guard, deadline)
         dependencies.append(('source', clip.id, identity, checked_formats[identity]))
         dependencies.append(('lut', clip.id, _grade_lut_identity(clip.grade, guard, deadline)))
+    for layer in project.effect_clips:
+        if layer.start <= frame < layer.end and active_layer_lut(layer):
+            dependencies.append(('layer_lut', layer.id, _grade_lut_identity(layer.grade, guard, deadline)))
     from .sticker_assets import verify_sticker
     for overlay in overlays:
         guard.is_set()
@@ -316,8 +327,9 @@ def _picture_graph(project, frame, clips, inputs, directory, guard, source_frame
 
 def _needs_range_graph(project, frame, clips):
     from .clip_mask import has_active_mask, has_active_spatial_key
-    return (any(ec.enabled and ec.start <= frame < ec.end
-                and any(e.enabled and e.amount > 0 for e in ec.effects)
+    return (any(active_log(c) for c in clips)
+            or any(ec.enabled and ec.start <= frame < ec.end
+                and (active_layer_lut(ec) or any(e.enabled and e.amount > 0 for e in ec.effects))
                 for ec in project.effect_clips)
             or any(has_active_mask(c) or has_active_spatial_key(c)
                    or c.composite.blend_mode != 'normal'
@@ -336,7 +348,7 @@ def _range_picture_graph(project, frame, clips, inputs, guard, source_frames, cl
     from .range_preview import _RangeEngine, _guard, _size
     active_fx = [ec for ec in project.effect_clips if ec.enabled and ec.start <= frame < ec.end]
     pictures = replace(project, clips=[replace(c, muted=True) for c in clips],
-                       av_links=[], clip_groups=[], timeline_markers=[], video_transitions=[],
+                       av_links=[], clip_groups=[], timeline_markers=[], video_transitions=[], audio_crossfades=[],
                        solo_track_id=None, solo_original_mutes={}, effect_clips=active_fx,
                        muted_tracks=[], track_clip_mutes={}, audio_strips={},
                        overlays=[], captions=[])
@@ -399,7 +411,9 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
         if scalar_blur:
             ensure_composite_rgb8_blur_support(max(.001, deadline-time.monotonic()), guard,
                                                FinalFramePreviewError, FinalFramePreviewCancelled)
-        with tempfile.TemporaryDirectory(prefix='cutcat-final-frame-') as name, ExitStack() as cleanup:
+        from . import render_work
+        scratch = render_work.temporary('cutcat-final-frame-', render_work.still_entry)
+        with scratch as name, ExitStack() as cleanup:
             directory = Path(name)
             inputs, source_frames = [], []
             if _needs_range_graph(project, timeline_frame, clips):
@@ -430,9 +444,10 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
                 from .caption_render import caption_filters
                 limited = deepcopy(project)
                 limited.captions = list(captions)
-                filters = caption_filters(limited, directory, check=guard.is_set)
-                filters = [f.replace('gte(n,', f'gte({timeline_frame},').replace('lt(n,', f'lt({timeline_frame},')
-                           for f in filters]
+                # The one-frame graph sees n=0. Rebase the cue clock itself
+                # so position, highlight and enable all use the same frame.
+                filters = caption_filters(limited, directory, check=guard.is_set,
+                                          frame_offset=timeline_frame)
                 graph += [f'[{video}]' + ','.join(filters) + '[captioned]']
                 video = 'captioned'
             graph += [f'[{video}]trim=end_frame=1,setpts=PTS-STARTPTS,format=yuv420p,'
@@ -463,6 +478,7 @@ def capture_final_frame_preview(project, timeline_frame, cancel=None, timeout=12
                         '-f', 'rawvideo', 'pipe:1'], project.width * project.height * 3, guard, deadline)
             if len(rgb) != project.width * project.height * 3:
                 raise FinalFramePreviewError('Final display conversion returned an incomplete frame.')
+            render_work.check(scratch, contents=True)
             after, _ = _dependencies(project, timeline_frame, guard, deadline, monitor=_monitor)
             if after != dependencies:
                 raise FinalFramePreviewError('A final-frame dependency changed during capture. Refresh again.')

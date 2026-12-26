@@ -15,7 +15,10 @@ import re
 from . import media_process as subprocess
 import tempfile
 import threading
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .model_consumer import CaptionGuard
 
 from .media import ffmpeg_binary, ffprobe_binary
 
@@ -34,6 +37,7 @@ class ASRConfig:
     model_path: str | Path
     language: str = 'auto'
     threads: int = 4
+    caption_guard: CaptionGuard | None = None
 
 
 @dataclass(frozen=True)
@@ -202,8 +206,13 @@ def _transcribe_impl(media_path: str | Path, config: ASRConfig,
     _cancelled(cancel)
     window = _source_window(source_start, source_end)
     source = _file(media_path, 'media')
-    runtime = _file(config.runtime_path, 'whisper.cpp runtime')
-    model = _file(config.model_path, 'Whisper model')
+    guard = config.caption_guard
+    if guard is None:
+        runtime = _file(config.runtime_path, 'whisper.cpp runtime')
+        model = _file(config.model_path, 'Whisper model')
+    else:
+        guard.check()
+        runtime, model = guard.runtime, guard.model
     if os.name != 'nt' and not os.access(runtime, os.X_OK):
         raise ASRError('The selected whisper.cpp runtime is not executable.')
     if isinstance(config.threads, bool) or not isinstance(config.threads, int) or not 1 <= config.threads <= 256:
@@ -250,6 +259,13 @@ def _transcribe_impl(media_path: str | Path, config: ASRConfig,
                   '-af', 'aresample=16000,' + ','.join(filters),
                   '-c:a', 'pcm_s16le', '-f', 'wav', str(wav)], cancel, 'Audio extraction')
             report(.15)
+            if guard is not None:
+                # A coarse file timestamp on removable media is not a digest.
+                # Recheck the bytes after potentially long audio extraction.
+                from .model_consumer import verify_selected
+                verify_selected(model, cancel)
+                guard.check()
+                _cancelled(cancel)
             _run([str(runtime), '-m', str(model), '-f', str(wav),
                   '-l', config.language, '-t', str(config.threads),
                   '-oj', '-of', str(output)], cancel, 'Local speech recognition',

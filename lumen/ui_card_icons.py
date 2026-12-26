@@ -489,6 +489,12 @@ def caption_animation_icon(key: str) -> QIcon:
         p.setPen(QPen(QColor(255, 72, 150, 230), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(16, 16, 39, 16)
         p.drawLine(10, 20, 32, 20)
+    elif key == 'karaoke':
+        _draw_card_base(p, w, h, '#352A19', '#161220', '#FFD84D')
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, width, color in ((7, 9, '#FFD84D'), (19, 11, '#FFD84D'), (33, 10, '#EDECF8')):
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(QRectF(x, 14, width, 7), 2, 2)
     elif key == 'typewriter':
         _draw_card_base(p, w, h, '#1a263e', '#0e1526', '#7ce8ff')
         p.setBrush(QColor('#aef0ff'))

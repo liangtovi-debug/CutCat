@@ -466,6 +466,7 @@ def _input_args(identity, info, session, start):
 
 
 def _video_args(identity, info, session, start, end):
+    from .log_axis import decoder_options
     from .color_media import fitted_picture_filters, source_rgb_filters
     filters = [f"setpts=PTS-({_number(info['origin'])})/TB",
                f'fps=fps={session.fps.numerator}/{session.fps.denominator}:round=near:eof_action=pass',
@@ -475,7 +476,7 @@ def _video_args(identity, info, session, start, end):
                f'pad={session.width}:{session.height}:(ow-iw)/2:(oh-ih)/2:color=black',
                'setsar=1']
     return [ffmpeg_binary(), '-v', 'error', '-xerror', '-nostdin', '-threads', '1',
-            '-filter_threads', '1', *_input_args(identity, info, session, start),
+            '-filter_threads', '1', *decoder_options(filters), *_input_args(identity, info, session, start),
             '-map', f"0:{info['video']['index']}", '-an', '-vf', ','.join(filters),
             '-frames:v', str(end-start), '-fps_mode', 'passthrough', '-threads', '1',
             '-pix_fmt', 'rgb48le', '-f', 'rawvideo', 'pipe:1']

@@ -1,4 +1,4 @@
-"""Video clip masks (DaVinci Power-Window-style shapes), blend modes & spatial keying.
+"""Video clip masks (geometric & Bezier power-window shapes), blend modes & spatial keying.
 
 Every parameter compiles into real, deterministic FFmpeg video filters in preview
 and 8-bit H.264/HEVC export. Default settings are strict no-ops and omitted from
@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 
-MASK_SHAPES = ('none', 'rectangle', 'ellipse', 'linear', 'mirror', 'heart', 'star')
+MASK_SHAPES = ('none', 'rectangle', 'ellipse', 'linear', 'mirror', 'heart', 'star', 'bezier')
 SPATIAL_KEY_MODES = ('none', 'chroma', 'luma', 'color_key')
 BLEND_MODES = ('normal', 'screen', 'multiply', 'overlay', 'lighten', 'darken', 'addition')
 
@@ -39,11 +39,15 @@ class ClipMask:
     invert: bool = False
     roundness: float = 0.0
     center_keys: list[MaskCenterKey] = field(default_factory=list, kw_only=True)
+    bezier_points: list = field(default_factory=list, kw_only=True)
+    bezier_keys: list = field(default_factory=list, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_clip_mask(self)
 
     def is_active(self) -> bool:
+        if self.shape == 'bezier':
+            return len(self.bezier_points) >= 3 or bool(self.bezier_keys)
         return self.shape != 'none'
 
     def is_default(self) -> bool:
@@ -53,6 +57,7 @@ class ClipMask:
             and self.width == 0.6 and self.height == 0.6
             and self.rotation == 0.0 and self.feather == 0.05
             and not self.invert and self.roundness == 0.0 and not self.center_keys
+            and not self.bezier_points and not self.bezier_keys
         )
 
     def center_at(self, frame: int):
@@ -71,6 +76,14 @@ class ClipMask:
         data = asdict(self)
         if not self.center_keys:
             data.pop('center_keys')
+        if not self.bezier_points:
+            data.pop('bezier_points', None)
+        else:
+            data['bezier_points'] = [p.to_dict() for p in self.bezier_points]
+        if not self.bezier_keys:
+            data.pop('bezier_keys', None)
+        else:
+            data['bezier_keys'] = [k.to_dict() for k in self.bezier_keys]
         return data
 
     @classmethod
@@ -80,12 +93,19 @@ class ClipMask:
         valid = {f.name for f in fields(cls)}
         if not set(data) <= valid:
             raise ValueError('Unknown clip mask field')
+        data = dict(data)
         if 'center_keys' in data:
             keys = data['center_keys']
             if (not isinstance(keys, list) or len(keys) > 128
                     or any(not isinstance(k, dict) or set(k) != {'frame', 'x', 'y'} for k in keys)):
                 raise ValueError('Invalid mask center keyframes.')
-            data = dict(data, center_keys=[MaskCenterKey(**k) for k in keys])
+            data['center_keys'] = [MaskCenterKey(**k) for k in keys]
+        if 'bezier_points' in data:
+            from .bezier_mask import BezierMaskPoint
+            data['bezier_points'] = [BezierMaskPoint.from_dict(p) for p in data['bezier_points']]
+        if 'bezier_keys' in data:
+            from .bezier_mask import BezierMaskKeyframe
+            data['bezier_keys'] = [BezierMaskKeyframe.from_dict(k) for k in data['bezier_keys']]
         return cls(**data)
 
 
@@ -115,6 +135,50 @@ def validate_clip_mask(mask: ClipMask) -> None:
         val = getattr(mask, name)
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or not lo <= float(val) <= hi:
             raise ValueError(f'Clip mask "{name}" must be finite and in {lo}..{hi}')
+    if mask.bezier_points:
+        from .bezier_mask import validate_bezier_points
+        validate_bezier_points(mask.bezier_points)
+    if mask.bezier_keys:
+        from .bezier_mask import validate_bezier_keyframes
+        validate_bezier_keyframes(mask.bezier_keys)
+
+
+def rasterize_geometric_mask(mask: ClipMask, width: int, height: int, *, local_frame: int = 0):
+    """Rasterize any geometric ClipMask to float32 alpha in [0, 1] for live preview."""
+    import numpy as np
+    if not mask.is_active():
+        return np.ones((height, width), dtype=np.float32)
+    if mask.shape == 'bezier':
+        from .bezier_mask import rasterize_bezier_mask
+        return rasterize_bezier_mask(mask, width, height, local_frame=local_frame)
+    cx_n, cy_n = mask.center_at(local_frame)
+    cx, cy = float(cx_n) * width, float(cy_n) * height
+    rx = max(2.0, float(mask.width) * width * 0.5)
+    ry = max(2.0, float(mask.height) * height * 0.5)
+    rad = math.radians(float(mask.rotation))
+    ca, sa = math.cos(rad), math.sin(rad)
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    dx, dy = xx - cx, yy - cy
+    u = (ca * dx + sa * dy) / rx
+    v = (-sa * dx + ca * dy) / ry
+    if mask.shape == 'ellipse':
+        dist = np.hypot(u, v) - 1.0
+    elif mask.shape == 'rectangle':
+        dist = np.maximum(np.abs(u), np.abs(v)) - 1.0
+    elif mask.shape == 'linear':
+        dist = v
+    elif mask.shape == 'mirror':
+        dist = np.abs(v) - 1.0
+    elif mask.shape == 'heart':
+        hv = -v * 1.05 + 0.15
+        dist = (u * u + hv * hv - 0.62) ** 3 - (u * u) * (hv ** 3)
+    elif mask.shape == 'star':
+        dist = np.hypot(u, v) - (0.70 + 0.30 * np.cos(5.0 * np.arctan2(v, u) + math.pi * 0.5))
+    else:
+        return np.ones((height, width), dtype=np.float32)
+    fn = max(0.004, float(mask.feather) * 0.75)
+    cov = np.clip(1.0 - dist / fn, 0.0, 1.0)
+    return (1.0 - cov) if mask.invert else cov
 
 
 @dataclass

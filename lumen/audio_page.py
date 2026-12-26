@@ -85,6 +85,14 @@ class _Declarations(HTMLParser):
         self.skip = None
         self.depth = 0
 
+    def parse_html_declaration(self, i):
+        # Python versions disagree about malformed marked sections: some
+        # raise, others consume them as comments and return subsequent URLs.
+        # This bounded HTML reader doesn't support SGML marked sections.
+        if self.rawdata.startswith('<![', i):
+            raise ValueError('Unsupported marked section')
+        return super().parse_html_declaration(i)
+
     def _add(self, medium, raw, mime):
         if (not raw or len(raw) > _URL_LIMIT or _UNSAFE.search(raw)
                 or len(self.audio) >= _LIMIT):

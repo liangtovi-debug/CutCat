@@ -111,7 +111,18 @@ class BrandKitDialog(QDialog):
         if kit is None:
             return
         apply_canvas = self.apply_canvas_chk.isChecked()
+        if kit.lut_path:
+            cube = self.owner._check_look_lut(kit.lut_path)
+            if cube is None:
+                return
+        revision = self.owner.editor.revision
         self.owner.edit(lambda: apply_brand_kit_to_editor(self.owner.editor, kit, apply_canvas=apply_canvas))
+        if self.owner.editor.revision == revision:
+            return
+        if kit.lut_path and cube.look_domain == 'unknown':
+            from .lut_contract import LOOK_NOTICE
+            self.owner.statusBar().showMessage(tr(LOOK_NOTICE), 15000)
+            return
         self.owner.statusBar().showMessage(tr('Applied Brand Kit "{name}".', name=kit.name), 5000)
 
     def _delete_selected(self):

@@ -318,3 +318,105 @@ def test_bilingual_review_fits_narrow_inspector(window, app, mode, locale):
     assert any(('Experimental offline preview' if locale == 'en' else '实验性离线预览') in text for text in descriptions)
     assert window.controlled_proposal is proposal
     assert window.project == before and not window.dirty
+
+
+def _settle(app):
+    for _ in range(12):
+        app.processEvents()
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh-CN'])
+def test_review_only_borrows_available_canvas_width_and_respects_user_drag(window, app, locale):
+    from lumen.ui_style import apply_ui_layout_tokens
+    w = window
+    w.resize(1366, 768)
+    w.show()
+    w.open_asset_panel('media')
+    set_locale(locale)
+    apply_ui_layout_tokens(w)
+    _settle(app)
+    split = w.main_split
+    split.setSizes([200, 806, 320])
+    _settle(app)
+    original = split.sizes()
+    right = w.side_tabs.currentWidget()
+    for drag in (False, True):
+        w.studio_rail_buttons['ai'].click()
+        _settle(app)
+        assert w.active_asset_panel() is w.ai_panel
+        assert w.side_tabs.currentWidget() is right
+        actual = split.sizes()
+        assert actual[0] > original[0] and actual[2] == original[2]
+        assert actual[1] >= max(w.viewer_card.minimumWidth(), w.viewer_card.minimumSizeHint().width())
+        assert w.ai_panel.horizontalScrollBar().maximum() == 0
+        assert w.ai_panel.viewport().width() >= w.ai_panel.widget().minimumSizeHint().width()
+        assert w.controlled_caption_enabled.width() >= w.controlled_caption_enabled.sizeHint().width()
+        if drag:
+            split.moveSplitter(original[0], 1)
+            _settle(app)
+            after_drag = split.sizes()
+            assert after_drag[0] < actual[0]
+            assert w.ai_panel.horizontalScrollBar().maximum() > 0
+        w.open_asset_panel('media')
+        _settle(app)
+        assert split.sizes() == (after_drag if drag else original)
+    assert not w.dirty
+
+
+def test_review_bounded_by_real_viewer_floor_keeps_scroll_available(window, app):
+    from lumen.ui_style import apply_ui_layout_tokens
+    w = window
+    w.resize(1000, 700)
+    w.show()
+    set_locale('en')
+    apply_ui_layout_tokens(w)
+    _settle(app)
+    split = w.main_split
+    floor = max(w.viewer_card.minimumWidth(), w.viewer_card.minimumSizeHint().width())
+    split.setSizes([200, floor, sum(split.sizes()) - 200 - floor])
+    _settle(app)
+    original = split.sizes()
+    w.open_asset_panel('ai')
+    _settle(app)
+    assert split.sizes() == original
+    assert w.viewer_card.width() >= floor and w.side_tabs.width() >= w.side_tabs.minimumWidth()
+    scroll = w.ai_panel
+    bar = scroll.horizontalScrollBar()
+    assert bar.isVisible() and bar.maximum() == scroll.widget().width() - scroll.viewport().width() > 0
+    bar.setValue(bar.maximum())
+    assert bar.value() == bar.maximum()
+    w.open_asset_panel('media')
+    _settle(app)
+    assert split.sizes() == original and not w.dirty
+
+
+@pytest.mark.parametrize('locale', ['en', 'zh-CN'])
+def test_review_and_semantic_actions_fit_320_and_narrow_asset_stack(window, app, locale):
+    from PySide6.QtWidgets import QStyle, QStyleOptionButton
+    from lumen.ui_style import apply_ui_layout_tokens
+    w = window
+    w.resize(1366, 768)
+    w.show()
+    set_locale(locale)
+    apply_ui_layout_tokens(w)
+    _settle(app)
+    w.main_split.setSizes([200, 806, 320])
+    w.open_asset_panel('ai')
+    buttons = [w.ai_revision_button, w.ai_apply_button, w.ai_index_button, w.ai_search_button]
+    for fixed in (False, True):
+        if fixed:
+            w.left_asset_stack.setFixedWidth(320)
+        _settle(app)
+        scroll = w.ai_panel
+        assert scroll.horizontalScrollBar().maximum() == 0
+        for button in buttons:
+            scroll.ensureWidgetVisible(button, 2, 5)
+            _settle(app)
+            option = QStyleOptionButton()
+            button.initStyleOption(option)
+            rect = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+            assert button.fontMetrics().horizontalAdvance(button.text()) <= rect.width(), button.text()
+            assert scroll.viewport().rect().contains(button.rect().translated(
+                button.mapTo(scroll.viewport(), button.rect().topLeft())))
+        assert not buttons[0].geometry().intersects(buttons[1].geometry())
+        assert not buttons[2].geometry().intersects(buttons[3].geometry())

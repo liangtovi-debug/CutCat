@@ -17,6 +17,8 @@ import threading
 import numpy as np
 
 from . import media_process as subprocess
+from .audio_components import clip_emits_source_audio
+from .audio_timing import compile_audio_timing
 from .color_picker_source import _source_identity
 from .final_frame_preview import project_signature
 from .gpu_layers import eligible_layers, _layer_parameters
@@ -38,6 +40,12 @@ def window_layers(project, start, end):
     """A partial picture, a gap or any unsupported edit keeps the CPU route."""
     if not 0 <= start < end <= project.duration_frames or not 1 <= project.fps <= 60:
         return ()
+    # This proxy verifies sources only inside the picture window. A handle
+    # may come from a clip wholly outside it. Let the CPU range engine own it.
+    if project.audio_crossfades:
+        from .audio_crossfade import has_overlap
+        if has_overlap(project):
+            return ()
     layers = eligible_layers(project, start)
     if not layers or any(c.end < end for c in layers):
         return ()
@@ -60,6 +68,8 @@ def verify(snapshot, project, cancel):
     record = snapshot.identity
     guard = _guard(cancel, 10)
     try:
+        from . import render_work
+        render_work.check(snapshot._directory, contents=True)
         if cancel.is_set() or project_signature(project) != record.project_signature:
             return False
         clips = validate_range(project, record.start_frame, record.end_frame)
@@ -143,17 +153,71 @@ def video_command(project, layers, media, start, end, *, geometry=None, color_fi
     return read, w, h
 
 
+def _pcm_window_graph(project, mix, start, end):
+    """Convert a bounded float mix to the exact window of playback PCM.
+
+    The full mixer follows its anullsrc's 1024-sample packets. FFmpeg can
+    round vector and scalar tails differently when a range begins or ends
+    inside a packet. Restore that grid at the converter only. No additional
+    media is read and neither edge can enter the returned sample interval.
+    """
+    first = sample_boundary(start, project.fps)
+    stop = sample_boundary(end, project.fps)
+    total = sample_boundary(project.duration_frames, project.fps)
+    if not 0 <= first < stop <= total or mix.end_sample != stop - first:
+        raise ValueError('Invalid playback audio interval')
+    if project.audio_strips:
+        # Stateful bus filters own their own framing and pre-roll.
+        return mix.graph + ';[aout]anull[pcm]'
+    block = 1024
+    lead = first % block
+    tail = min(-stop % block, total - stop)
+    filters = ['aformat=sample_fmts=fltp']
+    if lead:
+        filters.append(f'adelay={lead}S:all=1')
+    if tail:
+        filters.append(f'apad=pad_len={tail}')
+    filters.append(f'asetnsamples=n={block}:p=0')
+    if tail:
+        # Do not let converter context hide a short mix. A final short
+        # packet is legal only at the real end of the project.
+        final = (stop + tail) % block or block
+        filters.append(f"aselect='gte(samples_n,{final})'")
+    # amix also ends a packet at each audible input's EOF, even if that
+    # falls inside the first or last converter block. This calculation is
+    # metadata-only, including for neighbours outside the verified range.
+    origin, limit = first - lead, stop + tail
+    media = {item.id: item for item in project.media}
+    edges = set()
+    for clip in project.clips:
+        edge = sample_boundary(clip.end, project.fps)
+        if origin < edge < limit and edge % block:
+            item = media[clip.media_id]
+            if (clip_emits_source_audio(clip, item)
+                    and not compile_audio_timing(clip, project.fps, item.audio_offset).silent):
+                edges.add(edge - origin)
+    if edges:
+        labels = ''.join(f'[packet{i}]' for i in range(len(edges) + 1))
+        cuts = '|'.join(map(str, sorted(edges)))
+        filters += [f'asegment=samples={cuts}{labels};{labels}concat=n={len(edges)+1}:a=1:v=0']
+    filters += ['aformat=sample_fmts=s16',
+                f'atrim=start_sample={lead}:end_sample={lead + mix.end_sample}',
+                'asettb=1/48000', 'asetpts=N/SR/TB']
+    return mix.graph + ';[aout]' + ','.join(filters) + '[pcm]'
+
+
 def _commands(project, layers, media, start, end, path, mix):
     read, w, h = video_command(project, layers, media, start, end)
     base = [ffmpeg_binary(), '-v', 'error', '-nostdin', '-xerror', '-filter_complex_threads', '1']
     rate = str(project.fps)
     script = path.with_suffix('.ffgraph')
     n = mix.inputs.count('-i')
-    script.write_text(mix.graph + f';[{n}:v:0]scale=out_color_matrix=bt709:in_range=full:out_range=tv,'
+    graph = _pcm_window_graph(project, mix, start, end)
+    script.write_text(graph + f';[{n}:v:0]scale=out_color_matrix=bt709:in_range=full:out_range=tv,'
                       'format=yuv420p[v]', encoding='utf-8')
     write = [*base, '-n', *mix.inputs, '-f','rawvideo','-pix_fmt','rgba','-video_size',f'{w}x{h}',
              '-framerate',rate,'-i','pipe:0','-/filter_complex',str(script),
-             '-map','[v]','-map','[aout]','-c:v','libx264','-threads:v','2','-preset','ultrafast',
+             '-map','[v]','-map','[pcm]','-c:v','libx264','-threads:v','2','-preset','ultrafast',
              '-crf','16','-fps_mode','passthrough','-video_track_timescale',str(project.fps_num),
              '-movie_timescale',str(math.lcm(project.fps_num, 48000)),
              '-color_range','tv','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709',
@@ -161,7 +225,7 @@ def _commands(project, layers, media, start, end, path, mix):
     return read, write, w, h
 
 
-def _pump(gpu, project, layers, media, start, end, mix, path, guard):
+def _pump(gpu, project, layers, media, start, end, mix, path, guard, private=None):
     read, write, w, h = _commands(project, layers, media, start, end, path, mix)
     children = []
     finished = threading.Event()
@@ -183,8 +247,12 @@ def _pump(gpu, project, layers, media, start, end, mix, path, guard):
         reader = subprocess.Popen(read, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL)
         children.append(reader)
+        options = {}
+        if private is not None:
+            write = private.command(write)
+            options['pass_fds'] = (private.fd,)
         writer = subprocess.Popen(write, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
+                                  stderr=subprocess.DEVNULL, **options)
         children.append(writer)
         watcher = threading.Thread(target=watch,daemon=True)
         watcher.start()
@@ -247,9 +315,15 @@ def capture(gpu, project, start, end, cancel):
         media = _checked_media(project,gpu,before,guard)
         verify_generated_sources(replace(project,clips=list(clips)),guard)
         mix = compile_range_audio_mix(project,media,start,end)
-        folder = tempfile.TemporaryDirectory(prefix='cutcat-gl-play-')
+        from . import render_work
+        folder = render_work.temporary('cutcat-gl-play-', {'proxy.mov', 'proxy.ffgraph'}.__contains__)
         path = Path(folder.name)/'proxy.mov'
-        size = _pump(gpu,project,layers,media,start,end,mix,path,guard)
+        if render_work.current() is None:
+            size = _pump(gpu,project,layers,media,start,end,mix,path,guard)
+        else:
+            with render_work.PrivateVideo(folder, path) as private:
+                size = _pump(gpu,project,layers,media,start,end,mix,path,guard,private)
+                private.finish()
         v,a = _metadata(path,guard,decode=True)
         samples = sample_boundary(end,project.fps)-sample_boundary(start,project.fps)
         if (path.stat().st_size > _LIMIT or not v or not a
@@ -263,6 +337,7 @@ def capture(gpu, project, start, end, cancel):
                 or _identities(project,start,end) != before or project_signature(project) != signature):
             return None
         guard.check()
+        render_work.check(folder, contents=True)
         record = RangePreviewIdentity(signature,start,end,before,_source_identity(path))
         work = RangePreviewWork(tuple(c.id for c in clips),len(layers)*(end-start),
                                 0,end-start,samples,path.stat().st_size)

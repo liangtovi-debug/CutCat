@@ -5,6 +5,99 @@ substitutions applied to user captions, paths, model data, or diagnostics.
 """
 
 ZH_CN = {
+    'Verified creation requires a new current document': '仅新建当前项目文件时可使用校验写入。',
+    'Recovery entry changed; refresh the recovery list': '恢复快照已变更，请刷新恢复列表。',
+    'Too many recovery files to confirm discard': '恢复文件过多，无法安全确认丢弃。',
+    'Recovery storage is full; review existing recovery sessions first': '恢复存储已满，请先检查已有的恢复会话。',
+    'Recovery is open in another editor': '另一编辑器已打开此恢复会话。',
+    'Tracking requires a supported self-contained local video.': '跟踪需要使用支持的独立本地视频文件。请勿使用播放列表或文件序列。',
+    'Object tracking requires consistent RGB frames.': '跟踪所用的 RGB 视频帧必须格式和尺寸一致。',
+    'Tracking confidence must be between zero and one.': '跟踪置信度阈值须大于 0 且不超过 1。',
+    'Select an object region.': '请先框选要跟踪的物体。',
+    'Track a single video without transitions, split screen, stabilization, beauty, masks, keying, interpolation, blend modes or unsupported effects.':
+        '请选择单个视频片段。请先停用转场、分屏、防抖、美颜、蒙版、抠像、插帧、混合模式或暂不支持的特效。',
+    'Tracking supports up to 16,777,216 pixels and 7680 pixels per side.':
+        '跟踪画布总像素不能超过 16,777,216，单边不能超过 7680 像素。',
+    'The tracking path does not match the clip.': '跟踪轨迹与片段不匹配。',
+    'Tracking lost the target. Review the clip and track again.': '跟踪过程中丢失了目标。请检查画面并重新跟踪。',
+    'The tracking path must cover the entire target. Adjust its duration or track again.':
+        '跟踪轨迹必须覆盖目标的整个时段。请调整时长或重新跟踪。',
+    'Accurate tracking would exceed 128 keyframes. Try a shorter clip.':
+        '准确还原轨迹需要超过 128 个关键帧。请使用较短的片段。',
+    'Tracking masks require a clip without transforms, motion keys or split screen.':
+        '跟踪蒙版需要使用未应用变换、运动关键帧或分屏的片段。',
+    'This clip already has a mask. Existing settings will not be replaced.': '此片段已有蒙版，已保留原设置。',
+    'Choose a rectangle or ellipse for the tracking mask.': '请为跟踪蒙版选择矩形或椭圆形。',
+    'This caption already has tracking keys. Choose a different caption.': '这条字幕已有跟踪关键帧。请另选字幕。',
+    'This sticker already has motion keys. Choose a static sticker.': '此贴纸已有运动关键帧。请选择静态贴纸。',
+    'Choose a visible sticker for tracking.': '请选用可见的贴纸进行跟踪。',
+    'Sticker tracking requires a supported project canvas size.': '请为贴纸跟踪选择支持的工程画布尺寸。',
+    'The tracked sticker exceeds position or scale limits. Resize it and retry.':
+        '跟踪后的贴纸位置或缩放超出范围。请调整尺寸后重试。',
+    'Split-screen PNG requires an even number of pixels along the split axis.':
+        '导出分屏 PNG 时，左右分屏的画布宽度或上下分屏的画布高度须为偶数。',
+    'Choose a local PNG folder without links.': '请选择不含符号链接的本地 PNG 文件夹。',
+    'PNG sequence folder changed or disconnected.': 'PNG 序列帧文件夹已更改或断开连接。',
+    'Not enough disk space for the PNG sequence.': '所选磁盘空间不足，无法保存 PNG 序列帧。',
+    'PNG sequence frame data or count is invalid.': 'PNG 图像数据或帧数不符合预期，已停止导出。',
+    'Could not save the PNG sequence. Check the folder and permissions.': '无法保存 PNG 序列帧。请检查文件夹及写入权限。',
+    'PNG filename prefix is too long. Choose a shorter prefix.': '文件名前缀过长，请使用较短的 PNG 前缀。',
+    'RGB PNG supports blur, vignette, negative, monochrome, saturation and sepia. Disable unsupported effects, masks, keys, interpolation or blend modes.':
+        'RGB PNG 支持模糊、暗角、负片、黑白、饱和度和棕褐色。请关闭不支持的效果、蒙版、抠像、插帧或混合模式。',
+    'Not enough space for the RGB render cache. Shorten the range or free space on the temporary disk.':
+        'RGB 渲染缓存空间不足。请缩短所选区间或清理临时磁盘。',
+    'A picture source or LUT changed during PNG export.': '导出 PNG 期间源画面或 LUT 已更改。',
+    'PNG export requires supported SDR input or explicitly interpreted Apple Log 1. Convert other sources first.':
+        'PNG 导出需要支持的 SDR 素材或明确指定的 Apple Log 1。请先转换其他素材。',
+    'The RGB16 composite failed. Check the source frames and FFmpeg filter support.':
+        '16 位 RGB 合成失败。请检查源画面与 FFmpeg 滤镜支持。',
+    'Choose 8 or 16 bits per channel for PNG export.': 'PNG 导出请选择每通道 8 位或 16 位。',
+    'RGB PNG supports canvases up to 16,777,216 pixels and 7680 pixels per side.':
+        'RGB PNG 画布上限为 16,777,216 像素，且单边不超过 7680 像素。',
+    'Expand compound clips before exporting an RGB PNG sequence.': '请先展开复合片段，再导出 RGB PNG 序列帧。',
+    'Disable stabilization before exporting an RGB PNG sequence.': '请先关闭防抖，再导出 RGB PNG 序列帧。',
+    'A video transition with tracked beauty cannot be rendered as an RGB PNG sequence.':
+        '涉及跟踪美颜的视频转场暂不支持 RGB PNG 序列帧导出。',
+    'Use the original selected model path without aliases or links.': '请使用最初选择的模型路径，不要使用别名或链接。',
+    'Component settings changed. Reopen setup and try again.': '组件设置已变更，请重新打开设置后再试。',
+    'Cannot verify the selected subtitle model. Check the drive and verify the model again.': '无法核验所选字幕模型。请检查存储盘并重新核验该模型。',
+    'Choose a trusted local whisper.cpp executable in Local AI component setup.': '请在“本地 AI 组件设置”中选择可信的本地 whisper.cpp 可执行程序。',
+    'Cannot safely update local component settings. Check the existing file and its folder.': '无法安全更新本地组件设置。请检查原设置文件及其所在目录。',
+    'Not enough continuous audio on both sides of this cut. Trim the sources or shorten the crossfade.': '切点一侧或两侧的连续音频余量不足。请多留出素材余量或缩短淡化时长。',
+    'Remove the conflicting manual fade before applying this audio crossfade.': '切点附近已有手动淡化。请先移除冲突的手动淡化。',
+    'Unmute both clips before adding an audio crossfade.': '添加交叉淡化前请取消两段音频的静音。',
+    'Crossfade needs two original, normal-speed audio clips without voice presets.': '请选择两个有原声、正常速度且未启用声音预设的原始片段。',
+    'Audio crossfades cannot overlap each other.': '相邻的两段交叉淡化不能重叠。',
+    'Remove the adjacent legacy fade before adding an overlap.': '请先移除相邻的旧版淡化，再添加双源重叠。',
+    'Audio crossfade cancelled.': '已取消音频交叉淡化。',
+    'Audio crossfade source verification timed out.': '音频余量检查超时。',
+    'Audio crossfade edit is stale.': '工程已更改，请重新选择切点。',
+    'Cannot verify both local audio sources.': '无法核验切点两侧的本地音频素材。',
+    'Audio source changed. Re-import the source before applying this crossfade.': '音频素材已变更。请重新导入后再添加交叉淡化。',
+    'Copy clips cannot include an audio crossfade endpoint; remove the crossfade first': '复制的片段含音频交叉淡化端点。请先移除交叉淡化。',
+    'Remove the audio crossfade before moving or trimming its clips': '在移动或修剪相关片段前，请先移除音频交叉淡化。',
+    'Unknown audio crossfade mode': '无法识别音频交叉淡化模式。',
+    'Cannot convert the overlay frame.': '无法转换叠加画面。',
+    'Invalid Auto-Reframe result. Analyze the selected clip again.': '重构图结果无效，请重新分析所选片段。',
+    'Select one original video clip for Auto-Reframe.': '请选择一个原始视频片段进行重构图。',
+    'Existing motion or picture-in-picture framing is protected. Choose a clip without these edits.': '已保护现有运动或画中画构图。请选择不含这些编辑的片段。',
+    'Auto-Reframe cannot combine with transitions, stabilization, interpolation, masks, keying, blending, fisheye or mirror split.': '暂不支持为带转场、防抖、补帧、蒙版、抠像、混合模式、鱼眼或镜像分屏的片段重构图。',
+    'Filling this canvas requires more than 4× zoom. Choose a different aspect ratio or rotation.': '填满画布需要超过 4 倍缩放。请选择其他画幅比例或旋转角度。',
+    'Auto-Reframe could not decode the requested frames. Check the source or shorten the clip.': '重构图无法完整解码所需画面，请检查素材或缩短片段。',
+    'Source changed during Auto-Reframe. Analyze the clip again.': '重构图期间素材已变化，请重新分析片段。',
+    'The creative LUT changed while it was being read.': '读取风格 LUT 时文件发生了变化。',
+    'Cannot read creative LUT file.': '无法读取风格 LUT 文件。',
+    'A creative LUT must be a regular file.': '风格 LUT 必须是常规文件。',
+    'This LUT is a color conversion. Choose a Rec.709 to Rec.709 creative LUT and keep the original source input setting.': '此 LUT 包含色彩转换。请选择 Rec.709 到 Rec.709 的风格版本，保留素材原来的输入设置。',
+    'The source project changed. Generate the draft again from the current project.': '原工程已更改，请从当前工程重新生成草稿。',
+    'Unlock all tracks and turn off track mute and solo before replacing the timeline.': '替换时间线前，请解锁全部轨道并取消轨道静音和独奏。',
+    'Movie draft is incompatible with this project.': '成片草稿与当前工程不兼容。',
+    'Relink the selected soundtrack to a local file first.': '请先将所选配乐重新链接至本地文件。',
+    'This draft request is unsupported. No changes were made.': '暂不支持这项成片要求，未做任何修改。',
+    'No imported videos available to assemble.': '没有可用于成片的已导入视频。',
+    'A draft tab requires a CutCat window. The original project was not changed.': '请在剪辑猫窗口中生成草稿标签页。原工程未变更。',
+    'Could not open a separate draft tab.': '无法打开独立草稿标签页。',
+    'The selected media cannot fill the requested duration. No changes were made.': '所选素材不足以满足指定时长，未做任何修改。',
     'Enter up to 256 characters.': '请输入不超过 256 字符的表达式。',
     'Invalid expression.': '表达式格式无效。',
     'Expression is too complex.': '表达式过于复杂。',
@@ -134,6 +227,7 @@ This drive does not support safe video export. Choose an APFS drive or another l
 This drive does not support safe audio export. Choose an APFS drive or another location.|此磁盘不支持安全导出音频。请选择 APFS 格式的磁盘或其他位置。
 The current FFmpeg does not support MP3 export. Choose WAV or use an FFmpeg build with MP3 support.|当前 FFmpeg 不支持导出 MP3。请选择 WAV，或改用支持 MP3 导出的 FFmpeg 版本。
 Render cancelled.|渲染已取消。
+Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.|请在“帮助”菜单的 FFmpeg 环境检测与安装向导中检查 FFmpeg 和 ffprobe。
 Install FFmpeg and ffprobe and add them to PATH.|请安装 FFmpeg 和 ffprobe，并将其加入 PATH。
 Frame is outside the timeline.|该帧超出时间轴范围。
 Preview width must be at least 2 pixels.|预览宽度必须至少为 2 像素。
@@ -1077,5 +1171,97 @@ ZH_CN.update({
     'Add at least one timeline marker before exporting chapters.': '请先添加至少一个时间线标记后再导出章节。',
     'Relink folder does not exist.': '用于扫描重连的文件夹不存在。',
     'Output archive already exists. Choose a new filename.': '目标归档压缩包已存在，请更换文件名。',
+    'An archive source changed during collection. Check the files and try again.': '归档期间源文件发生变化，请检查素材后重试。',
+    'An archive source is missing or unreadable. Relink the original files first.': '归档所需的文件缺失或无法读取，请先重新链接原文件。',
+    'A source filename is not portable. Rename the file and relink it.': '源文件名跨平台不兼容，请改名后重新链接。',
+    'Conflicting files in the same archive asset.': '同一归档资源中存在相互冲突的文件。',
+    'The selected font is outside the project font folder.': '指定的字体不在工程字体目录内。',
+    'Generated media does not match the saved content identity.': '生成素材与已保存的内容校验值不符。',
+    'Project archive cancelled.': '工程归档已取消。',
+    'Not enough disk space for the project archive.': '磁盘空间不足，无法完成工程归档。',
+    'Invalid compound media reference.': '复合片段的媒体引用无效。',
     'Choose an empty folder for project archive.': '请选择一个空文件夹用于保存工程归档。',
+})
+
+# Only accept the full set of files for a selected-clip audio job.
+ZH_CN.update({
+    'The window did not respond in time. No audio was added. Please try again.':
+        '窗口响应超时，未添加音频。请重试。',
+    'Audio import discarded because the selection or project changed.':
+        '所选片段或工程已更改，未导入音频。',
+    'Some of these tracks are already in this project. No tracks were added.':
+        '部分音轨已在此工程中，本次未添加音轨。',
+})
+
+ZH_CN.update({
+    'Use self-contained local media files for local vision.': '本地视觉只支持独立的本机媒体文件。',
+    'Select one separate audio file for beat editing. No soundtrack is chosen automatically.': '卡点剪辑请单独选中一份音频，不会自动选用配乐。',
+    'Use http://127.0.0.1:PORT/v1 or http://[::1]:PORT/v1 and enter the exact local model ID.': '请填写 http://127.0.0.1:端口/v1 或 http://[::1]:端口/v1，并输入准确的本地模型 ID。',
+    'Review the request and sampled pictures before trying again.': '请再次核对要求和采样图像。',
+    'The local model failed the image check. No project pictures were sent.': '本地模型未通过图像检查，未发送工程画面。',
+    'The local vision server must keep the verified connection open.': '本地视觉服务必须保持已验证的连接。',
+    'The local vision server is unavailable or returned an invalid response.': '本地视觉服务不可用或响应无效。',
+    'The local model returned an invalid editing plan.': '本地模型返回了无效的剪辑方案。',
+    'The local vision request timed out.': '本地视觉请求超时。',
+    'The local vision request was cancelled.': '本地视觉请求已取消。',
+})
+
+ZH_CN['Beat editing mutes video audio and uses a continuous track from the beginning up to the draft length.'] = '卡点模式会静音视频原声，从选中音轨开头连续使用到草稿结束。'
+
+ZH_CN.update({
+    'changed': '工作区或素材在操作过程中发生了变化，请重试。',
+    'unsafe': '工作缓存路径不安全，已阻止访问。',
+    'unavailable': '工作缓存目录当前不可用，请检查磁盘权限或空间。',
+    'cleanup': '清理旧缓存文件时出现错误，请稍后重试。',
+    'An audio source no longer matches its recorded stream types.': '音频素材的流类型已与导入记录不符，请重新导入。',
+    'Failed to encode Bezier mask image.': '编码贝塞尔蒙版图像失败。',
+    'Unknown clip': '未找到指定的片段。',
+    'Enter a short editing request (1–420 characters).': '请输入 1 到 420 字的剪辑需求。',
+    'For model editing, choose up to 8 videos.': '模型剪辑一次最多处理 8 段视频。',
+    'Remove the API key from your request.': '请勿在剪辑需求文本中包含 API 密钥。',
+    'Roll delta must be an integer': '滚动剪辑偏移量必须是整数帧。',
+    'Roll edit requires two directly adjacent clips on the same track': '滚动剪辑要求同轨上两个首尾直接相连的片段。',
+    'Roll edit must leave at least 1 frame in both clips': '滚动剪辑后两端片段均至少需保留 1 帧。',
+    'Left clip lacks source handle for roll edit': '左侧片段源素材余量不足，无法继续滚动。',
+    'Right clip lacks source handle for roll edit': '右侧片段源素材余量不足，无法继续滚动。',
+    'Slip delta must be an integer': '滑移偏移量必须是整数帧。',
+    'Slip exceeds available source media range': '滑移超出源素材可用时长范围。',
+    'Slide delta must be an integer': '滑动偏移量必须是整数帧。',
+    'Slide cannot move clip before frame 0': '滑动不能将片段移至第 0 帧之前。',
+    'Slide would shrink preceding clip below 1 frame': '滑动会使前一个片段短于 1 帧。',
+    'Preceding clip lacks source handle for slide edit': '前一个片段源素材余量不足，无法滑动。',
+    'Slide would shrink following clip below 1 frame': '滑动会使后一个片段短于 1 帧。',
+    'Following clip lacks source handle for slide edit': '后一个片段源素材余量不足，无法滑动。',
+    '3-point insert requires valid non-empty source range and playhead >= 0': '三点插入需要有效的非空源素材区间且播放头不小于 0。',
+    '3-point overwrite requires valid non-empty source range and playhead >= 0': '三点覆盖需要有效的非空源素材区间且播放头不小于 0。',
+    'Unknown media asset': '未找到指定的素材文件。',
+    'Source range exceeds available media duration': '源素材区间超出素材实际时长。',
+    'Unsupported clip color label': '不支持的片段颜色标签。',
+    'Cinema optics settings must be a mapping': '胶片光学设置必须是字典对象。',
+    'Unknown cinema optics field': '包含未知的胶片光学参数字段。',
+    'Invalid cinema optics settings': '胶片光学设置无效。',
+    'Cinema optics enabled must be a boolean': '胶片光学启用开关必须是布尔值。',
+    'Could not decode audio stream for waveform synchronization': '无法解码音频流以进行波形自动对齐。',
+    'Audio clip is too short for waveform synchronization': '音频片段过短，无法进行波形对齐。',
+    'One of the clips is completely silent; cannot sync by audio waveform': '其中一个片段完全静音，无法通过音频波形同步。',
+    'Select two different clips to sync by audio waveform': '请选择两个不同的片段进行音频波形对齐。',
+    'Place the two clips on separate tracks before waveform syncing': '请将两个待对齐片段放在不同轨道上再执行波形同步。',
+    'Both clips must have audible audio streams for waveform sync': '两个片段都必须包含有效音频流才能执行波形同步。',
+    'Snapshot name cannot be empty': '版本快照名称不能为空。',
+    'Maximum number of project version snapshots reached': '工程版本快照数量已达上限。',
+    'Unknown project version snapshot': '未找到指定的工程版本快照。',
+    'Sequence name cannot be empty': '时间线序列名称不能为空。',
+    'Maximum number of project sequences reached': '工程内多序列数量已达上限。',
+    'Unknown timeline sequence': '未找到指定的时间线序列。',
+    'Media file does not exist on disk': '磁盘上找不到该媒体文件。',
+    'Failed to read media technical metadata': '读取媒体技术元数据失败。',
+    'Target remix duration must be between 1 and 1800 seconds': '目标重混时长必须在 1 至 1800 秒之间。',
+    'Could not decode audio file for music remix': '无法解码音频文件以执行智能配长重混。',
+    'Audio track is too short for music remix': '音频时长过短，无法执行智能重混。',
+    'No subtitle cues found in the selected SRT file': '所选 SRT 文件中未找到有效字幕条目。',
+    'No captions available to export': '当前时间线没有可导出的字幕。',
+    'Add at least one video clip to export a storyboard contact sheet': '请先添加至少一个视频片段再导出故事板接触表。',
+    'Add at least one video clip to export a shot list': '请先添加至少一个视频片段再导出镜头清单。',
+    'Audio pitch shift must be in -12..+12 semitones': '音频变调范围必须在 -12 至 +12 半音之间。',
+    'Audio stereo pan must be in -1..+1': '立体声声像位置必须在 -1 至 +1 之间。',
 })

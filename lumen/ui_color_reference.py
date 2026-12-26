@@ -202,65 +202,73 @@ class ReferenceModeCombo(QComboBox):
 class ResponsiveMonitorBar(QWidget):
     """Keep transport, zoom and comparison reachable in the splitter viewport."""
 
-    def __init__(self, primary: QWidget, zoom: QWidget, secondary: QWidget, parent=None):
+    def __init__(self, transport, playback, extras, zoom, reference, parent=None):
         super().__init__(parent)
-        self._primary, self._zoom, self._secondary = primary, zoom, secondary
+        self._groups = (transport, playback, extras, zoom, reference)
+        self._lines = []
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 1, 0, 1)
         self._grid.setHorizontalSpacing(4)
         self._grid.setVerticalSpacing(2)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._apply_layout(2)
+        self.sync_responsive_layout()
 
-    def _apply_layout(self, rows):
-        self._rows = rows
-        for panel in (self._primary, self._zoom, self._secondary):
-            self._grid.removeWidget(panel)
-        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        self._grid.setColumnStretch(0, 1)
-        if rows == 1:
-            self._grid.addWidget(self._primary, 0, 0)
-            self._grid.addWidget(self._zoom, 0, 1, right)
-            self._grid.addWidget(self._secondary, 0, 2, right)
-        elif rows == 2:
-            self._grid.addWidget(self._primary, 0, 0, 1, 2)
-            self._grid.addWidget(self._zoom, 1, 0, Qt.AlignmentFlag.AlignLeft)
-            self._grid.addWidget(self._secondary, 1, 1, right)
-        else:
-            self._grid.addWidget(self._primary, 0, 0)
-            self._grid.addWidget(self._zoom, 1, 0, right)
-            self._grid.addWidget(self._secondary, 2, 0, right)
+    def sync_responsive_layout(self):
+        # Each group keeps its natural width (including the styled comparison
+        # text). A single fixed transport row can otherwise grow through the
+        # splitter handle, even while all its own children report full visibility.
+        available = self.contentsRect().width()
+        gap = self._grid.horizontalSpacing()
+        lines = [[]]
+        used = 0
+        for group in self._groups:
+            width = group.sizeHint().expandedTo(group.minimumSizeHint()).width()
+            if lines[-1] and used + gap + width > available:
+                lines.append([])
+                used = 0
+            used += width + (gap if lines[-1] else 0)
+            lines[-1].append(group)
+        # Preserve the familiar zoom + reference row if neither needs to
+        # stand alone. Keep a wide monitor on the original single row.
+        _, playback, _, zoom, reference = self._groups
+        if (len(lines) > 1 and lines[-1] == [reference] and len(lines[-2]) > 1
+                and zoom.sizeHint().width() + gap + reference.sizeHint().width() <= available):
+            lines[-1].insert(0, lines[-2].pop())
+        if lines == self._lines:
+            return
+        self._lines = lines
+        # Independent rows keep their column widths independent too. Reuse
+        # the widgets in place so focus, tab order and hidden states survive.
+        while self._grid.count():
+            row = self._grid.takeAt(0)
+            while row.count():
+                row.takeAt(0)
+        for i, line in enumerate(lines):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(gap)
+            for j, group in enumerate(line):
+                if (group is reference or (j and group is playback)
+                        or (group is zoom and playback in line)):
+                    row.addStretch()
+                row.addWidget(group)
+            if reference not in line:
+                row.addStretch()
+            self._grid.addLayout(row, i, 0)
+        # A longer timecode can regroup controls without a resize. Invalidate
+        # the cached grid geometry even if the total height did not change.
+        self._grid.invalidate()
         self._grid.activate()
         self.updateGeometry()
 
-    def sync_responsive_layout(self):
-        available = self.contentsRect().width()
-        if available <= 0:
-            return
-        t, z, r = (widget.sizeHint().width() for widget in (self._primary, self._zoom, self._secondary))
-        gap = self._grid.horizontalSpacing()
-        if available >= t + z + r + 2*gap:
-            rows = 1
-        elif available >= z + r + gap:
-            rows = 2
-        else:
-            rows = 3
-        if rows != self._rows:
-            self._apply_layout(rows)
-
     def minimumSizeHint(self):
-        # The minimum width must come from independently wrappable groups,
-        # otherwise Qt can size the monitor over the neighboring splitter handle.
-        p, z, s = (widget.minimumSizeHint() for widget in (self._primary, self._zoom, self._secondary))
+        # Propagate only the widest indivisible group as the width floor.
+        # Height, however, must reserve every currently occupied line.
         margins = self._grid.contentsMargins()
-        w = max(p.width(), z.width(), s.width()) + margins.left() + margins.right()
-        if self._rows == 1:
-            h = max(p.height(), z.height(), s.height())
-        elif self._rows == 2:
-            h = p.height() + max(z.height(), s.height())
-        else:
-            h = p.height() + z.height() + s.height()
-        return QSize(w, h + (self._rows-1)*self._grid.verticalSpacing() + margins.top() + margins.bottom())
+        w = max(group.sizeHint().expandedTo(group.minimumSizeHint()).width() for group in self._groups)
+        h = sum(max(group.minimumSizeHint().height() for group in line) for line in self._lines)
+        h += (len(self._lines) - 1) * self._grid.verticalSpacing()
+        return QSize(w + margins.left() + margins.right(), h + margins.top() + margins.bottom())
 
     def sizeHint(self):
         return self.minimumSizeHint()
@@ -332,6 +340,9 @@ class VideoViewer(QWidget):
         self._beauty_face_click_cb = None
         self._canvas_items_controller = None
         self._portrait_safe_zone = False
+        self._framing_guide_mode = 'off'
+        self._exposure_assist_mode = 'off'
+        self._assist_hid_gpu = False
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
@@ -345,6 +356,120 @@ class VideoViewer(QWidget):
         if self._portrait_safe_zone != flag:
             self._portrait_safe_zone = flag
             self.update()
+
+    def set_framing_guide_mode(self, mode: str) -> None:
+        mode = mode if mode in ('off', 'safe_margins', 'thirds', 'golden', 'cinema_239', 'social_916') else 'off'
+        if self._framing_guide_mode != mode:
+            self._framing_guide_mode = mode
+            self.update()
+
+    def exposure_assist_mode(self) -> str:
+        return getattr(self, '_exposure_assist_mode', 'off')
+
+    def set_exposure_assist_mode(self, mode: str) -> None:
+        mode = mode if mode in ('off', 'false_color', 'zebra_70', 'zebra_95') else 'off'
+        if self._exposure_assist_mode == mode:
+            return
+        self._exposure_assist_mode = mode
+        if mode != 'off':
+            if self._gpu_overlay is not None and self._gpu_overlay.isVisible():
+                self._gpu_overlay.hide()
+                self._assist_hid_gpu = True
+        elif self._assist_hid_gpu and self._gpu_overlay is not None:
+            if not self.is_zoomed() and not self.is_color_picking() and not self._gizmo_hid_gpu:
+                self._gpu_overlay.show()
+            self._assist_hid_gpu = False
+        self.update()
+
+    def _apply_exposure_assist(self, image: QImage) -> QImage:
+        mode = getattr(self, '_exposure_assist_mode', 'off')
+        if mode == 'off' or image.isNull():
+            return image
+        import numpy as np
+        from .color_advanced import compute_false_color_rgb, compute_zebra_overlay_rgb
+        rgb_img = image.convertToFormat(QImage.Format.Format_RGB888)
+        h, w = rgb_img.height(), rgb_img.width()
+        bpl = rgb_img.bytesPerLine()
+        raw = np.frombuffer(rgb_img.constBits(), dtype=np.uint8, count=h * bpl).reshape(h, bpl)
+        rgb = np.ascontiguousarray(raw[:, :w * 3].reshape(h, w, 3))
+        if mode == 'false_color':
+            out = compute_false_color_rgb(rgb)
+        elif mode == 'zebra_70':
+            out = compute_zebra_overlay_rgb(rgb, threshold_ire=0.70)
+        else:
+            out = compute_zebra_overlay_rgb(rgb, threshold_ire=0.95)
+        out = np.ascontiguousarray(out)
+        return QImage(out.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+    def _paint_exposure_assist_badge(self, painter: QPainter, bounds: QRectF) -> None:
+        mode = getattr(self, '_exposure_assist_mode', 'off')
+        if mode == 'off' or bounds.width() < 120:
+            return
+        if mode == 'false_color':
+            text = tr('False Color IRE · Purple <2 · Green 45 · Pink 58 Skin · Red >95')
+        elif mode == 'zebra_70':
+            text = tr('Exposure Zebra · ≥70% IRE (Skin Highlight)')
+        else:
+            text = tr('Exposure Zebra · ≥95% IRE (Highlight Clip)')
+        pad = 8
+        w = min(bounds.width() - 12, painter.fontMetrics().horizontalAdvance(text) + 2 * pad + 4)
+        h = painter.fontMetrics().height() + 6
+        rect = QRectF(bounds.left() + 6, bounds.bottom() - h - 6, w, h)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(14, 16, 24, 224))
+        painter.setPen(QPen(QColor('#F59E0B' if mode != 'false_color' else '#A78BFA'), 1))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor('#F1F5F9'))
+        painter.drawText(rect.adjusted(pad, 0, -pad, 0), Qt.AlignmentFlag.AlignVCenter, text)
+        painter.restore()
+
+    def _paint_framing_guides(self, painter: QPainter, r: QRectF) -> None:
+        mode = getattr(self, '_framing_guide_mode', 'off')
+        if mode == 'off' or r.width() < 24 or r.height() < 24:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if mode == 'safe_margins':
+            # Broadcast Action Safe (90%) + Title Safe (80%) + Center Crosshair
+            for inset, col in ((0.05, QColor(125, 211, 252, 165)), (0.10, QColor(251, 191, 36, 175))):
+                dx, dy = r.width() * inset, r.height() * inset
+                painter.setPen(QPen(col, 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(r.adjusted(dx, dy, -dx, -dy))
+            cx, cy = r.center().x(), r.center().y()
+            painter.setPen(QPen(QColor(255, 255, 255, 140), 1.0))
+            painter.drawLine(QPointF(cx - 10, cy), QPointF(cx + 10, cy))
+            painter.drawLine(QPointF(cx, cy - 10), QPointF(cx, cy + 10))
+        elif mode == 'thirds':
+            painter.setPen(QPen(QColor(255, 255, 255, 130), 1.0))
+            for frac in (1.0 / 3.0, 2.0 / 3.0):
+                painter.drawLine(QPointF(r.left() + r.width() * frac, r.top()), QPointF(r.left() + r.width() * frac, r.bottom()))
+                painter.drawLine(QPointF(r.left(), r.top() + r.height() * frac), QPointF(r.right(), r.top() + r.height() * frac))
+        elif mode == 'golden':
+            painter.setPen(QPen(QColor(246, 200, 110, 150), 1.0))
+            for frac in (0.382, 0.618):
+                painter.drawLine(QPointF(r.left() + r.width() * frac, r.top()), QPointF(r.left() + r.width() * frac, r.bottom()))
+                painter.drawLine(QPointF(r.left(), r.top() + r.height() * frac), QPointF(r.right(), r.top() + r.height() * frac))
+        elif mode == 'cinema_239':
+            # 2.39:1 Anamorphic cinema letterbox guide matte
+            target_h = r.width() / 2.39
+            if target_h < r.height():
+                bar = (r.height() - target_h) * 0.5
+                painter.fillRect(QRectF(r.left(), r.top(), r.width(), bar), QColor(0, 0, 0, 145))
+                painter.fillRect(QRectF(r.left(), r.bottom() - bar, r.width(), bar), QColor(0, 0, 0, 145))
+                painter.setPen(QPen(QColor(185, 158, 255, 175), 1.0))
+                painter.drawLine(QPointF(r.left(), r.top() + bar), QPointF(r.right(), r.top() + bar))
+                painter.drawLine(QPointF(r.left(), r.bottom() - bar), QPointF(r.right(), r.bottom() - bar))
+        elif mode == 'social_916':
+            # 9:16 vertical short-form UI safe zone (top header, right icons, bottom caption zone)
+            painter.fillRect(QRectF(r.left(), r.top(), r.width(), r.height() * 0.12), QColor(239, 68, 68, 55))
+            painter.fillRect(QRectF(r.right() - r.width() * 0.16, r.top() + r.height() * 0.45, r.width() * 0.16, r.height() * 0.35), QColor(239, 68, 68, 55))
+            painter.fillRect(QRectF(r.left(), r.bottom() - r.height() * 0.22, r.width(), r.height() * 0.22), QColor(239, 68, 68, 65))
+            painter.setPen(QPen(QColor(52, 211, 153, 190), 1.2, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(r.left() + r.width() * 0.05, r.top() + r.height() * 0.12, r.width() * 0.79, r.height() * 0.66))
+        painter.restore()
 
     def is_zoomed(self) -> bool:
         return self._view_zoom_mode != 'fit'
@@ -460,7 +585,7 @@ class VideoViewer(QWidget):
                 self.set_view_zoom(nxt, anchor=anchor)
 
     def set_beauty_face_boxes(self, boxes, on_click=None) -> None:
-        """Display Wink-style corner-bracket face detection boxes over the viewer (overlay only)."""
+        """Display studio corner-bracket face detection boxes over the viewer (overlay only)."""
         self._beauty_face_boxes = tuple(boxes or ())
         self._beauty_face_click_cb = on_click
         self.update()
@@ -487,7 +612,7 @@ class VideoViewer(QWidget):
             pen = QPen(color, 2.2 if selected else 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            # Four crisp Wink-style corner brackets [ ]
+            # Four crisp studio corner brackets [ ]
             # Top-left
             painter.drawLine(QPointF(x, y + arm), QPointF(x, y))
             painter.drawLine(QPointF(x, y), QPointF(x + arm, y))
@@ -902,7 +1027,7 @@ class VideoViewer(QWidget):
         self.image = image
         self.color_error = None
         self.frame_provenance = provenance if not image.isNull() else None
-        self.frameChanged.emit(self.image if not self.image.isNull() else self.proxy_image)
+        self.frameChanged.emit(self.proxy_image if self.proxy_frame is not None else self.image)
         self.update()
 
     def clear_current(self):
@@ -913,10 +1038,8 @@ class VideoViewer(QWidget):
         self.proxy_is_rendered = bool(rendered)
         self.proxy_is_live = bool(live)
         self.proxy_is_crisp = bool(crisp)
-        if frame is not None and not self.proxy_image.isNull():
-            self.frameChanged.emit(self.proxy_image)
-        elif not self.image.isNull():
-            self.frameChanged.emit(self.image)
+        # Emit null too, so a cleared proxy cannot leave the last scope trace.
+        self.frameChanged.emit(self.proxy_image if frame is not None else self.image)
         self.update()
 
     def clear_proxy(self):
@@ -945,9 +1068,10 @@ class VideoViewer(QWidget):
                     QRectF(width + gap, 0, width, bounds.height()))
         return bounds, bounds
 
-    def _draw_image(self, painter, image, bounds):
+    def _draw_image(self, painter, image, bounds, *, apply_assist: bool = True):
         if not image.isNull():
-            target = self._zoomed_target_rect(image.width(), image.height(), bounds)
+            draw_img = self._apply_exposure_assist(image) if apply_assist else image
+            target = self._zoomed_target_rect(draw_img.width(), draw_img.height(), bounds)
             painter.save()
             # Preserve an outer comparison clip. QPainter's setClipRect call
             # can replace the active widget clip on the Windows raster engine,
@@ -957,11 +1081,11 @@ class VideoViewer(QWidget):
                     if painter.hasClipping() else bounds)
             painter.setClipRect(clip)
             dpr = max(1.0, float(self.devicePixelRatioF()))
-            pixel_ratio = (target.width() * dpr) / max(1.0, float(image.width()))
+            pixel_ratio = (target.width() * dpr) / max(1.0, float(draw_img.width()))
             # Smooth high-quality resampling for crisp downscaling & normal zoom;
             # crisp native pixel edges when pixel-peeping past 2.5x native pixels.
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, pixel_ratio <= 2.5)
-            painter.drawImage(target, image)
+            painter.drawImage(target, draw_img)
             # Composition guide shown only while on-canvas transform gizmo is active
             if self._gizmo_visible() and target.width() >= 90 and target.height() >= 60:
                 painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
@@ -1067,6 +1191,7 @@ class VideoViewer(QWidget):
                          'GPU canvas · {w}×{h} · fit · f{frame}')
                 self._label(painter, bounds, tr(label,w=canvas[0],h=canvas[1],frame=self.proxy_frame))
             self._draw_zoom_pill(painter, bounds)
+            self._paint_exposure_assist_badge(painter, bounds)
             if self._color_pick_callback is not None:
                 self._draw_pick_banner(painter, bounds)
             painter.setPen(QPen(QColor('#1E222E'), 1))
@@ -1080,7 +1205,7 @@ class VideoViewer(QWidget):
         self._record_painted_pick_source(self.image, current_bounds, reference_edge=edge)
         cur_target = QRectF()
         if comparing and self.comparison_mode == 'side_by_side':
-            self._draw_image(painter, self.reference._paint_image(), reference_bounds)
+            self._draw_image(painter, self.reference._paint_image(), reference_bounds, apply_assist=False)
             cur_target = self._draw_image(painter, self.image, current_bounds)
         elif edge is not None:
             cur_target = self._draw_image(painter, self.image, current_bounds)
@@ -1090,7 +1215,7 @@ class VideoViewer(QWidget):
             # Fill first: portrait/landscape differences must not expose current
             # pixels in the reference's letterbox region.
             painter.fillRect(current_bounds, backing)
-            self._draw_image(painter, self.reference._paint_image(), reference_bounds)
+            self._draw_image(painter, self.reference._paint_image(), reference_bounds, apply_assist=False)
             painter.restore()
             painter.setPen(QPen(QColor('#a486ff'), 2))
             painter.drawLine(round(edge), 0, round(edge), self.height())
@@ -1124,6 +1249,11 @@ class VideoViewer(QWidget):
             painter.setClipRect(current_bounds)
             self._paint_beauty_face_boxes(painter, cur_target)
             painter.restore()
+        if getattr(self, '_framing_guide_mode', 'off') != 'off' and not cur_target.isEmpty() and not comparing:
+            painter.save()
+            painter.setClipRect(current_bounds)
+            self._paint_framing_guides(painter, cur_target)
+            painter.restore()
         if comparing:
             p = self.reference.provenance
             self._label(painter, reference_bounds, tr('Reference · f{frame}', frame=p.timeline_frame))
@@ -1133,6 +1263,7 @@ class VideoViewer(QWidget):
                     else tr('Preview color unavailable') if self.color_error else tr('Current unavailable'))
             self._label(painter, current_bounds, text, right=comparing and self.comparison_mode == 'wipe')
         self._draw_zoom_pill(painter, current_bounds)
+        self._paint_exposure_assist_badge(painter, current_bounds)
         if self._color_pick_callback is not None:
             self._draw_pick_banner(painter, current_bounds)
         painter.setPen(QPen(QColor('#1E222E'), 1))
@@ -1193,6 +1324,8 @@ class PreviewReceiver(QObject):
     @Slot(QMediaPlayer.PlaybackState)
     def state(self, state):
         if self.current() and hasattr(self.owner, 'play_button'):
+            if state != QMediaPlayer.PlaybackState.PlayingState and hasattr(self.owner, 'scope_feed'):
+                self.owner.scope_feed.flush()
             self.owner.play_button.setText(tr('Pause') if state == QMediaPlayer.PlaybackState.PlayingState else tr('Play'))
             if hasattr(self.owner, 'shortcuts'): self.owner.shortcuts.update_enabled()
 
@@ -1205,7 +1338,6 @@ class PreviewReceiver(QObject):
         elif status in (QMediaPlayer.MediaStatus.EndOfMedia, QMediaPlayer.MediaStatus.NoMedia):
             self.owner._preview_ended = status == QMediaPlayer.MediaStatus.EndOfMedia
             self.owner.video.clear_current()
-            self.owner.scopes.clear()
             self.owner.update_reference_controls()
         elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             owner = self.owner

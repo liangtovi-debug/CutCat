@@ -103,7 +103,7 @@ class ProjectTabs(QWidget):
 
     def _close_tab(self,index):
         page = self.tabs.widget(index)
-        if page is not None and page is not self.original and not self._closing_group:
+        if page is not None and page is not self.original and not self._closing_group and not self._confirming_close:
             # A saved, idle draft needs no confirmation. Closing it from
             # the tab bar must not suspend playback in the current project.
             if page.dirty or page.jobs:
@@ -130,7 +130,7 @@ class ProjectTabs(QWidget):
         if len(pages)==1:
             pages[0].close()
             return
-        if any(page.jobs or page.closing for page in pages):
+        if any(page.jobs or page.closing or page._restoring for page in pages):
             self.tabs.currentWidget().statusBar().showMessage(
                 tr('Finish or cancel running jobs before closing this window.'),7000)
             return
@@ -138,11 +138,25 @@ class ProjectTabs(QWidget):
         self._confirming_close = True
         return_to = self.tabs.currentWidget()
         try:
+            # Tab changes here are intentional. Compare document states, not
+            # playback epochs. A later dialog may change an earlier document.
+            reviewed = {p: p._document_state() for p in pages}
             for page in (return_to,*(p for p in pages if p is not return_to)):
                 self.tabs.setCurrentWidget(page)
                 if not page.confirm_discard():
-                    self.tabs.setCurrentWidget(return_to)
+                    if return_to in self.pages():
+                        self.tabs.setCurrentWidget(return_to)
                     return
+                reviewed[page] = page._document_state()  # includes a successful Save
+                if self.pages() != pages or self.tabs.currentWidget() is not page:
+                    if return_to in self.pages():
+                        self.tabs.setCurrentWidget(return_to)
+                    return
+            if any(p.jobs or p.closing or p._document_state() != reviewed[p] for p in pages):
+                self.tabs.setCurrentWidget(return_to)
+                return_to.statusBar().showMessage(
+                    tr('The project or active tab changed. Review your edits and try again.'), 8000)
+                return
             self._closing_group = True
             for page in reversed(pages):
                 page._project_tabs_close_confirmed = True

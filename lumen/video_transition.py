@@ -29,6 +29,14 @@ TRANSITION_KINDS = (
     'glitch_cut',
     'wipe_left', 'wipe_right', 'wipe_up', 'wipe_down',
     'iris_open', 'iris_close', 'barn_door_open',
+    # 17 studio shader/blend transitions (36 total, all 16-bit full-chroma gbrp16le)
+    'light_leak_warm', 'light_leak_cool', 'film_burn',
+    'rgb_split_cut', 'chromatic_zoom',
+    'spin_cw', 'spin_ccw', 'radial_blur',
+    'pixelate_cut', 'page_curl',
+    'flip_horizontal', 'flip_vertical',
+    'luma_fade', 'morph_smooth',
+    'curtain_open', 'diamond_wipe', 'clock_wipe',
 )
 
 

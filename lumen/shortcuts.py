@@ -59,6 +59,9 @@ _COMMAND_LIST = (
     Command('edit.ripple_trim_start', 'Ripple trim start to playhead', 'Edit'),
     Command('edit.ripple_trim_end', 'Ripple trim end to playhead', 'Edit'),
     Command('edit.ripple_delete', 'Ripple delete…', 'Edit'),
+    Command('edit.three_point_insert', '3-point Insert from Source (F9)', 'Edit'),
+    Command('edit.three_point_overwrite', '3-point Overwrite from Source (F10)', 'Edit'),
+    Command('edit.toggle_clip_enabled', 'Enable / disable selected clip (D)', 'Edit'),
     Command('edit.delete', 'Delete selected clip / caption / sticker / effect / transition', 'Edit'),
     Command('playback.toggle', 'Play / pause', 'Playback'),
     Command('playback.shuttle_reverse', 'Shuttle reverse (J)', 'Playback'),
@@ -82,6 +85,9 @@ _COMMAND_LIST = (
     Command('timeline.snapping', 'Toggle snapping', 'Timeline'),
     Command('timeline.tool_select', 'Select tool (V)', 'Timeline'),
     Command('timeline.tool_razor', 'Razor tool (C)', 'Timeline'),
+    Command('timeline.tool_roll', 'Roll edit tool (N)', 'Timeline'),
+    Command('timeline.tool_slip', 'Slip edit tool (Y)', 'Timeline'),
+    Command('timeline.tool_slide', 'Slide edit tool (U)', 'Timeline'),
     Command('timeline.ripple_mode', 'Toggle ripple trim mode (R)', 'Timeline'),
     Command('timeline.master_gain', 'Master output gain…', 'Timeline'),
     Command('timeline.analyze_audio', 'Analyze timeline audio…', 'Timeline'),
@@ -110,6 +116,9 @@ def default_bindings(profile: str) -> dict[str, tuple[str, ...]]:
         'edit.split': (f'{primary}+K',), 'edit.split_all': (f'{primary}+Shift+K',), 'edit.delete': ('Backspace', 'Delete'),
         'edit.ripple_trim_start': ('Q',), 'edit.ripple_trim_end': ('W',),
         'edit.ripple_delete': ('Shift+Delete',),
+        'edit.three_point_insert': ('F9',),
+        'edit.three_point_overwrite': ('F10',),
+        'edit.toggle_clip_enabled': ('D',),
         'playback.toggle': ('Space',), 'playback.shuttle_reverse': ('J',),
         'playback.shuttle_stop': ('K',), 'playback.shuttle_forward': ('L',),
         'playback.previous_frame': ('Left',),
@@ -124,6 +133,7 @@ def default_bindings(profile: str) -> dict[str, tuple[str, ...]]:
         'timeline.next_marker': (f'{primary}+Shift+Right',),
         'timeline.snapping': ('S',),
         'timeline.tool_select': ('V',), 'timeline.tool_razor': ('C',),
+        'timeline.tool_roll': ('N',), 'timeline.tool_slip': ('Y',), 'timeline.tool_slide': ('U',),
         'timeline.ripple_mode': ('R',),
         'timeline.master_gain': (), 'timeline.analyze_audio': (), 'app.shortcuts': (f'{primary}+Alt+K',),
         'app.command_palette': (f'{primary}+Shift+P',),
@@ -431,11 +441,16 @@ class ShortcutController(QObject):
         if command_id in ('edit.ripple_trim_start', 'edit.ripple_trim_end'):
             return w.ripple_trim_clip() is not None
         if command_id == 'edit.delete':
-            if w.active_selection_type == 'transition': return w.selected_video_transition() is not None
+            if w.active_selection_type == 'transition':
+                transition = w.selected_video_transition()
+                return transition is not None and w.timeline.transition_selection == transition.id
             if w.active_selection_type == 'caption': return w.selected_caption() is not None
             if w.active_selection_type == 'overlay': return w.selected_overlay() is not None
             if w.active_selection_type == 'effect': return w.workspace_mode == 'professional' and w.selected_effect() is not None
-            return bool(w.selected_clip_ids)
+            if w.active_selection_type == 'effect_clip':
+                fx = w.selected_effect_track_clip()
+                return fx is not None and w.timeline.effect_clip_selection == fx.id
+            return w.active_selection_type == 'clip' and bool(w.selected_clip_ids)
         if command_id == 'playback.toggle': return w.play_button.isEnabled()
         if command_id.startswith('playback.'): return w.project.duration_frames > 0
         if command_id == 'file.export': return w.export_button.isEnabled()
@@ -474,12 +489,59 @@ class ShortcutController(QObject):
                 from .ui_track_edit_locks import LOCK_REASON
                 action.setToolTip(tr(LOCK_REASON) if self.window.selection_edit_locked() else action.text())
 
+    def delete_focus_allowed(self, focus):
+        """Require a live editing target, including on direct QAction dispatch."""
+        w = self.window
+        app = QApplication.instance()
+        host = QWidget.window(w)
+        tabs = getattr(w, '_project_tabs', None)
+        if (not w.isVisible() or app.activeModalWidget() is not None or app.activePopupWidget() is not None
+                or self._composing is not None or not w._preview_tab_is_current()
+                or (tabs is not None and (tabs._closing_group or tabs._confirming_close))):
+            return False
+        if focus is None and app.activeWindow() is None and w._edit_menu.matches(w.timeline):
+            focus = w.timeline
+        elif (focus is None or not isValid(focus) or focus is not app.focusWidget()
+              or not focus.hasFocus() or app.activeWindow() is not host):
+            return False
+        if (not focus.isVisible() or not focus.isEnabled() or not w.isAncestorOf(focus)
+                or QWidget.window(focus) is not host):
+            return False
+        # A track button inside the timeline does not own the clip selection.
+        if focus is w.timeline:
+            return (focus.drag is None and focus.trim_drag is None and focus._fx_drag is None
+                    and focus.marquee_origin is None and not focus.ruler_drag)
+        if focus is w.video:
+            controller = w.video._canvas_items_controller
+            return (not w.video.is_color_picking() and w.video._gizmo_drag_mode is None
+                    and not (controller and controller.is_dragging()))
+        if focus is w.overlay_keyframes:
+            overlay = w.selected_overlay()
+            row = focus.currentRow()
+            cell = focus.item(row, 0) if row >= 0 else None
+            return (w.workspace_mode == 'professional' and w.active_selection_type == 'overlay'
+                    and overlay is not None and 0 <= row < len(overlay.keyframes)
+                    and cell is not None and cell.isSelected()
+                    and cell.data(Qt.ItemDataRole.UserRole) == overlay.keyframes[row].frame)
+        views = {w.caption_list: ('caption', w.selected_caption),
+                 w.overlay_list: ('overlay', w.selected_overlay),
+                 w.effect_list: ('effect', w.selected_effect)}
+        if focus not in views:
+            return False
+        kind, selected = views[focus]
+        item, target = focus.currentItem(), selected()
+        return (kind == w.active_selection_type and item is not None and item.isSelected()
+                and target is not None and item.data(Qt.ItemDataRole.UserRole) == target.id
+                and (kind != 'caption' or w.timeline.caption_selection == target.id))
+
     def _focus_allowed(self, command_id, focus):
         if _ancestor(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox,
                              QComboBox, QKeySequenceEdit, QAbstractSlider)):
             return False
         if _ancestor(focus, QDialog) or self._composing is not None:
             return False
+        if command_id == 'edit.delete':
+            return self.delete_focus_allowed(focus)
         if command_id in ('timeline.previous_edit', 'timeline.next_edit'):
             timeline = self.window.timeline
             return focus is timeline or timeline.isAncestorOf(focus)
@@ -488,15 +550,9 @@ class ShortcutController(QObject):
         timeline_edit = (command_id.startswith('edit.') and command_id not in ('edit.undo', 'edit.redo')) or command_id.startswith('timeline.preview_')
         view = _ancestor(focus, QAbstractItemView)
         if view:
-            if (command_id.startswith('playback.') or (timeline_edit and command_id != 'edit.delete')
+            if (command_id.startswith('playback.') or timeline_edit
                     or command_id in ('timeline.add_marker', 'timeline.previous_marker', 'timeline.next_marker')):
                 return False
-            if command_id == 'edit.delete':
-                w = self.window
-                expected = {w.caption_list: 'caption', w.overlay_list: 'overlay', w.effect_list: 'effect'}
-                if view is w.overlay_keyframes:
-                    return w.workspace_mode == 'professional' and w.active_selection_type == 'overlay' and view.currentRow() >= 0
-                return expected.get(view) == w.active_selection_type and view.currentItem() is not None
         if timeline_edit and view is None:
             # A lingering selection must not make unrelated inspector controls
             # destructive keyboard targets. A deliberate menu/button click is
@@ -543,8 +599,15 @@ class ShortcutController(QObject):
         command_id = next((key for key, sequences in self.bindings.items() if binding and binding in sequences), None)
         if command_id is None:
             return False
-        focus = app.focusWidget() or watched
-        if not self._focus_allowed(command_id, focus):
+        focus = app.focusWidget()
+        if command_id == 'edit.delete' and watched is not focus:
+            # Never infer focus from the receiver. A key sent to a different
+            # child must not bubble up and masquerade as a timeline key.
+            if focus is not None and focus.isAncestorOf(watched) and self.delete_focus_allowed(focus):
+                event.accept()
+                return True
+            return False
+        if not self._focus_allowed(command_id, focus or watched):
             return False
         # A recognized command is consumed even when disabled / repeating; it
         # cannot propagate into a second trigger or the focused button's action.

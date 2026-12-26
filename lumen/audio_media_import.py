@@ -16,16 +16,20 @@ import ssl
 from urllib.error import HTTPError, URLError
 import json
 import mimetypes
-import tempfile
 import time
 import os
 from pathlib import Path
 import re
 from urllib.parse import unquote, urlsplit
+from uuid import uuid4
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener
 
 from . import media_process as subprocess
 from .media import ffmpeg_binary, ffprobe_binary, probe
+from .audio_cache import (
+    CHANGED, AudioCache, claim_output, expect_output, file_digest, make_candidate_dir,
+    report_progress, retain_local, snapshot_file, staged_writer,
+)
 from .audio_links import (
     AudioImportError, LinkHTTPHandler, LinkHTTPSHandler, check_destination,
     is_media_url, normalize_link, pasted_link,
@@ -45,7 +49,7 @@ def _check_cancel(cancel) -> None:
 def _safe_name(value: str, fallback: str) -> str:
     value = unquote(str(value or '')).strip().replace('\\', '/').rsplit('/', 1)[-1]
     value = re.sub(r'[^A-Za-z0-9._()\-\u4e00-\u9fff ]+', '_', value).strip(' .')
-    return value[:160] or fallback
+    return value[:160].encode('utf-8')[:200].decode('utf-8', errors='ignore').rstrip(' .') or fallback
 
 
 def _url_name(url: str, content_type: str = '') -> str:
@@ -53,7 +57,10 @@ def _url_name(url: str, content_type: str = '') -> str:
     name = _safe_name(path_name, '')
     if Path(name).suffix.lower() in _AUDIO_EXTENSIONS | _VIDEO_EXTENSIONS:
         return name
-    ext = mimetypes.guess_extension((content_type or '').split(';', 1)[0].strip().lower()) or '.bin'
+    mime = (content_type or '').split(';', 1)[0].strip().lower()
+    # macOS may only register audio/x-wav. This is a filename hint;
+    # publication still requires probing the actual local media.
+    ext = '.wav' if mime in ('audio/wav', 'audio/x-wav') else mimetypes.guess_extension(mime) or '.bin'
     if ext == '.oga':
         ext = '.ogg'
     if ext not in _AUDIO_EXTENSIONS | _VIDEO_EXTENSIONS:
@@ -140,7 +147,11 @@ def _read_response(response, target, budget, cancel, progress):
     read = getattr(response,'read1',None) or response.read
     total = 0
     page = content_type in ('text/html','application/xhtml+xml')
-    with target.open('xb') as output:
+    storage = AudioCache(target.parent, cancel)
+    storage.require_space(min(expected, _PAGE_LIMIT) if page else expected)
+    payload = hashlib.sha256()
+    with staged_writer(expect_output(target)) as output:
+        owner = None
         while True:
             _check_cancel(cancel)
             if time.monotonic() >= budget['deadline']:
@@ -164,12 +175,25 @@ def _read_response(response, target, budget, cancel, progress):
                 if not page and content_type.startswith('text/'):
                     raise AudioImportError('Please paste a direct audio or video file link.')
             total += len(chunk)
+            storage.require_space(len(chunk))
             output.write(chunk)
+            if owner is None:
+                # exFAT can replace a provisional inode at first allocation.
+                # Compare the *same* open writer to its name after the flush.
+                output.flush()
+                os.fsync(output.fileno())
+                owner = os.fstat(output.fileno())
+                if not os.path.samestat(owner, target.lstat()):
+                    raise AudioImportError(CHANGED)
+            payload.update(chunk)
             if progress and expected and not page:
-                progress(min(.8, total/expected*.8))
+                report_progress(progress, min(.8, total/expected*.8))
         _check_cancel(cancel)
     if not total or (expected and total != expected and not (page and total==_PAGE_LIMIT)):
         raise AudioImportError('Linked media download was incomplete.')
+    stamp = snapshot_file(target)
+    if not os.path.samestat(owner, stamp.info) or file_digest(stamp, cancel) != payload.hexdigest():
+        raise AudioImportError(CHANGED)
     return page
 
 
@@ -198,11 +222,10 @@ def _fetch(url, staging, budget, cancel, progress, *, page_url=None):
         if page_url is not None:
             raise AudioImportError('This page does not expose a public media file. Import the downloaded file instead.')
         html = path.read_bytes().decode('utf-8-sig',errors='replace')
-        path.unlink()
         return None, html, final_url
 
 
-def _download(url: str, staging: Path, cancel, progress) -> Path:
+def _download(url: str, staging: Path, cancel, progress) -> tuple[Path, str]:
     url = normalize_link(url)
     _check_cancel(cancel)
     from .audio_page import media_candidates
@@ -218,16 +241,16 @@ def _download(url: str, staging: Path, cancel, progress) -> Path:
         if not identity:
             path,html,page_url = _fetch(url,staging,budget,cancel,progress)
             if path is not None:
-                return path
+                return path, path.name
             if audio_douyin.is_share(url):
                 identity = audio_douyin.music_id(page_url)
         _check_cancel(cancel)
         if identity:
             if progress:
-                progress(.05)
+                report_progress(progress, .05)
             title,author,duration,candidates = audio_douyin.lookup(identity,lambda:_check_cancel(cancel))
             if progress:
-                progress(.25)
+                report_progress(progress, .25)
             # Reopen the public CDN file without the page session.
             cookies.clear()
         else:
@@ -236,19 +259,25 @@ def _download(url: str, staging: Path, cancel, progress) -> Path:
         for candidate in candidates:
             _check_cancel(cancel)
             try:
-                with tempfile.TemporaryDirectory(dir=staging,prefix='candidate-') as tmp:
-                    report = progress
-                    if identity and progress:
-                        report = lambda value: progress(.25+value*.6875)
-                    path,_,_ = _fetch(normalize_link(candidate),Path(tmp),budget,cancel,report,
-                                      page_url=page_url)
-                    video = _contains_video(path,cancel)
-                    if identity:
-                        if video or abs(probe(path).duration-duration)>1.5:
-                            raise AudioImportError('The audio file does not match the selected track.')
-                        label = _safe_name(' - '.join(v for v in (title,author) if v),'Douyin')[:92]
-                        return path.replace(staging/(label+path.suffix))
-                    return path.replace(staging/path.name)
+                # Keep each candidate private until the outer staging context
+                # closes. The display label never authorizes a filesystem move.
+                tmp = staging / ('candidate-' + uuid4().hex)
+                make_candidate_dir(tmp)
+                report = progress
+                if identity and progress:
+                    report = lambda value: progress(.25+value*.6875)
+                path, _, _ = _fetch(normalize_link(candidate), tmp, budget, cancel, report,
+                                    page_url=page_url)
+                original = snapshot_file(path)
+                video = _contains_video(path, cancel)
+                if identity:
+                    if video or abs(probe(path).duration-duration)>1.5:
+                        raise AudioImportError('The audio file does not match the selected track.')
+                    label = _safe_name(' - '.join(v for v in (title,author) if v),'Douyin')[:92]
+                    original.check()
+                    return path, label + path.suffix
+                original.check()
+                return path, path.name
             except AudioImportError as error:
                 _check_cancel(cancel)
                 failure = error
@@ -289,32 +318,35 @@ def _contains_video(path, cancel):
 
 
 def _extract_audio(source: Path, staging: Path, cancel, progress) -> Path:
-    target = staging / 'extracted.wav'
+    target = expect_output(staging / 'extracted.wav')
+    storage = AudioCache(staging, cancel)
+    # Reserve room for both the staged PCM and its exclusive copy. FFmpeg
+    # can exit successfully at -fs; never promote a limit-truncated file.
+    limit = storage.require_space(2 * 1024**2) // 2
     command = [ffmpeg_binary(), '-hide_banner', '-v', 'error', '-nostdin', '-n', '-xerror',
                *_INPUT_FLAGS, '-i', str(source), '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '48000',
-               '-map_metadata', '-1', '-c:a', 'pcm_s16le', '-rf64', 'auto', str(target)]
-    result = subprocess.run_cancellable(command, check_cancel=lambda: _check_cancel(cancel),
+               '-map_metadata', '-1', '-c:a', 'pcm_s16le', '-rf64', 'auto', '-fs', str(limit), str(target)]
+    result = subprocess.run_cancellable(command, check_cancel=lambda: storage.require_space(0),
                                         timeout=300, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not result.returncode and target.exists():
+        claim_output(target)
     if result.returncode or not target.is_file() or target.stat().st_size <= 44:
         raise AudioImportError('Could not extract the audio stream.')
+    if target.stat().st_size >= limit - 65536:
+        from .audio_cache import SPACE
+        raise AudioImportError(SPACE)
     if progress:
-        progress(.9)
+        staged = snapshot_file(target)
+        expected = file_digest(staged, cancel)
+        report_progress(progress, .9)
+        if file_digest(staged, cancel) != expected:
+            raise AudioImportError(CHANGED)
     return target
 
 
 def _publish(path, cache, name, cancel):
-    # Content-addressed copies keep a changed URL or same-named source from
-    # silently replacing audio already referenced by a saved project.
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            _check_cancel(cancel)
-            digest.update(chunk)
-    final = cache / (digest.hexdigest()[:24] + '-' + name)
-    _check_cancel(cancel)
-    if not final.exists():
-        path.replace(final)
-    return final
+    (published,) = AudioCache(cache, cancel).publish_group([(snapshot_file(path), name)])
+    return published
 
 
 def prepare_audio_media(source: str | os.PathLike, cache_dir: str | os.PathLike, cancel=None, progress=None):
@@ -326,33 +358,40 @@ def prepare_audio_media(source: str | os.PathLike, cache_dir: str | os.PathLike,
         raw = pasted_link(raw)
     elif raw.startswith(('\\\\', '//')) or (':' in raw and not re.match(r'^[a-zA-Z]:[/\\]', raw)):
         raise AudioImportError('Import supports local files only, not URLs or network shares.')
-    local = None if linked else Path(raw).expanduser().resolve(strict=True)
-    if local is not None and not local.is_file():
-        raise AudioImportError('Select a media file.')
-    video = local is not None and _contains_video(local, cancel)
-    if not linked and not video:
-        media = probe(local)
-        kind = 'local-audio'
-    else:
-        cache = Path(cache_dir).expanduser().resolve()
-        cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache, prefix='.import-') as tmp:
-            staging = Path(tmp)
-            path = local
-            if linked:
-                path = _download(raw, staging, cancel, progress)
-                video = _contains_video(path, cancel)
-            name = path.name
-            if video:
-                path = _extract_audio(path, staging, cancel, progress)
-                name = _safe_name(Path(name).stem, 'source') + '-audio.wav'
-            media = probe(path)
-            if not media.has_audio or media.has_video:
-                raise AudioImportError('Could not extract the audio stream.')
-            media.path = str(_publish(path, cache, name, cancel))
-            media.name = name
-            kind = 'video-extracted' if video else 'url-audio'
-    _check_cancel(cancel)
-    if progress:
-        progress(1.)
-    return media, kind
+    original = None if linked else snapshot_file(raw)
+    video = original is not None and _contains_video(original.path, cancel)
+    if original is not None:
+        original.check()
+        if not video:
+            media = probe(original.path)
+            if progress:
+                progress(1.)
+            _check_cancel(cancel)
+            original.check()
+            retain_local(original, cache_dir, cancel)
+            return media, 'local-audio'
+
+    cache = AudioCache(cache_dir, cancel)
+    with cache.staging('.import-') as staging:
+        if linked:
+            path, name = _download(raw, staging, cancel, progress)
+            download = snapshot_file(path)
+            video = _contains_video(path, cancel)
+            download.check()
+        else:
+            path, name = original.path, original.path.name
+        if video:
+            path = _extract_audio(path, staging, cancel, progress)
+            name = _safe_name(Path(name).stem, 'source') + '-audio.wav'
+        if linked:
+            download.check()
+        staged = snapshot_file(path)
+        media = probe(path)
+        if not media.has_audio or media.has_video:
+            raise AudioImportError('Could not extract the audio stream.')
+        staged.check()
+        published, = cache.publish_group([(staged, name)],
+            sources=[original] if original is not None else (), progress=progress)
+        media.path = str(published)
+        media.name = name
+        return media, 'video-extracted' if video else 'url-audio'

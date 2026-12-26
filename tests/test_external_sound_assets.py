@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 
 from lumen import sound_library as sounds
-from lumen.model import VERSION, SPLIT_SCREEN_VERSION, Editor, Media, Project, SoundProvenance
+from project_schema_fixture import FUTURE_PROJECT_VERSION
+from lumen.model import VERSION, Editor, Media, Project, SoundProvenance
 from lumen.sound_sources import SOURCE_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1] / 'lumen/assets/sounds'
@@ -137,7 +138,7 @@ def test_legacy13_reads_but_external_metadata_cannot_be_downgraded(tmp_path):
         Project.from_dict(data)
     # The base writer uses VERSION, but the reader also supports feature schemas above it.
     future = Project(media=[external_media(external)]).to_dict()
-    future['version'] = SPLIT_SCREEN_VERSION + 1
+    future['version'] = FUTURE_PROJECT_VERSION
     with pytest.raises(ValueError, match='^Unsupported project format or version$'):
         Project.from_dict(future)
 

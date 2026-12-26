@@ -16,8 +16,9 @@ class PreparedStabilization:
     report: dict
 
 
-def prepare_stabilization(engine, source, clip, project, cancel=None):
+def prepare_stabilization(engine, source, clip, project, cancel=None, *, window_frames=None):
     from .stabilization_analysis import analyze_motion
+    from . import log_stabilization as log
     from .stabilization_math import build_stabilization_plan
     from .render import RenderCancelled, RenderError
 
@@ -26,11 +27,20 @@ def prepare_stabilization(engine, source, clip, project, cancel=None):
             raise RenderCancelled('Render cancelled.')
     check()
     try:
+        requirements = {}
+        algorithm = 'owned-se2-source-wide-float-v1'
+        if log.active_log(clip):
+            media = next(m for m in project.media if m.id == clip.media_id)
+            log.validate_log_stabilization(project, clip, media)
+            log.check_space(source, project, clip, window_frames, cache_dir=engine._cache_dir.name)
+            algorithm += '+' + log.ALGORITHM
+            requirements = dict(max_bytes=log.MAX_BYTES, verify_snapshot=lambda owned:
+                log.verify_log_source(owned, project, clip, media, cancel=cancel, timeout=engine.timeout))
         analysis = analyze_motion(
             source, fps_num=project.fps_num, fps_den=project.fps_den,
             project_width=project.width, project_height=project.height,
             cache_dir=Path(engine._cache_dir.name) / 'stabilization-analysis',
-            cancel=cancel, timeout=engine.timeout)
+            cancel=cancel, timeout=engine.timeout, **requirements)
         check()
         last = (clip.timing.source_in + (clip.duration - 1) * clip.timing.speed).__floor__()
         if last >= analysis.frame_count:
@@ -40,7 +50,7 @@ def prepare_stabilization(engine, source, clip, project, cancel=None):
         geometry = analysis.geometry
         key = hashlib.sha256(json.dumps({
             'analysis': analysis.cache_key, 'settings': asdict(clip.stabilization),
-            'algorithm': 'owned-se2-source-wide-float-v1',
+            'algorithm': algorithm,
         }, sort_keys=True).encode() + rows.tobytes() + np.asarray(analysis.shot_starts).tobytes()).hexdigest()
         plans = getattr(engine, '_stabilization_plans', None)
         if plans is None:
@@ -58,7 +68,7 @@ def prepare_stabilization(engine, source, clip, project, cancel=None):
         check()
         report = {'analysis': analysis.provenance, 'statistics': analysis.statistics,
                   'frame_count': analysis.frame_count, 'max_zoom_used': float(np.max(plan.zooms)),
-                  'algorithm': 'owned-se2-source-wide-float-v1'}
+                  'algorithm': algorithm}
         return PreparedStabilization(Path(analysis.snapshot_path), geometry,
                                      plan.inverse_matrices, key, report)
     except RenderCancelled:

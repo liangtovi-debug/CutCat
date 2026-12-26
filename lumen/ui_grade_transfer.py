@@ -92,6 +92,9 @@ class GradeTransferPanelMixin:
             self.grade_transfer_status.setText(tr('No grade copied in this window.'))
         elif clip and not changed:
             self.grade_transfer_status.setText(tr('Selected clip already has this creative grade. Input normalization is unchanged.'))
+        elif copied.lut_identity is not None and not copied.lut_identity.declared_rec709:
+            from .lut_contract import LOOK_NOTICE
+            self.grade_transfer_status.setText(tr(LOOK_NOTICE))
         elif copied.lut_identity is not None:
             self.grade_transfer_status.setText(tr('Grade copied. The original LUT file must stay readable and unchanged, even when bypassed.'))
         else:

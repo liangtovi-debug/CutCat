@@ -18,10 +18,11 @@ import tempfile
 import threading
 import time
 
+from .log_stabilization import active_log, validate_log_stabilization
 from .color_picker_source import _source_identity, _grade_lut_identity, _run
 from .final_frame_preview import project_signature, _self_contained_source
 from .media import ffmpeg_binary, ffprobe_binary
-from .render import RenderEngine, RenderError, RenderCancelled, _n
+from .render import RenderEngine, RenderError, RenderCancelled, _aac_output_clock
 from .timing import sample_boundary
 
 MAX_SECONDS = 10
@@ -74,7 +75,8 @@ class RangePreviewSnapshot:
 
     def close(self):
         """Idempotent owned-cache cleanup. UI calls this only on a worker."""
-        self._directory.cleanup()
+        from .render_work import release_snapshot
+        release_snapshot(self)
 
 
 class _Guard:
@@ -121,17 +123,23 @@ def validate_range(project, start_frame, end_frame, *, monitor_still=False):
     from .video_transition import plan_video_transitions
     if any(p.start < end_frame and p.end > start_frame for p in plan_video_transitions(project)):
         raise RangePreviewError('Range preview does not support an active video transition. ' + FALLBACK)
-    clips = tuple(c for c in project.clips if c.start < end_frame and c.end > start_frame)
+    from .audio_crossfade import participants
+    clips = participants(project, start_frame, end_frame)
     if len(clips) > 32:
         raise RangePreviewError('Range preview supports at most 32 intersecting clips. ' + FALLBACK)
     media = {m.id: m for m in project.media}
     for clip in clips:
-        if project.is_audio_track(clip.track):
+        if project.is_audio_track(clip.track) or clip.end <= start_frame or clip.start >= end_frame:
             continue
-        if clip.stabilization.enabled and clip.stabilization.strength > 0:
+        if active_log(clip):
+            try:
+                validate_log_stabilization(project, clip, media[clip.media_id])
+            except ValueError as exc:
+                raise RangePreviewError(str(exc)) from exc
+        elif clip.stabilization.enabled and clip.stabilization.strength > 0:
             raise RangePreviewError('Range preview does not support active stabilization. ' + FALLBACK)
-        if (clip.grade.input_encoding == 'apple_log_bt2020'
-                or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
+        elif (clip.grade.input_encoding == 'apple_log_bt2020'
+              or media[clip.media_id].input_encoding == 'apple_log_bt2020'):
             raise RangePreviewError('Range preview supports original SDR input, not Apple Log. ' + FALLBACK)
         last = min(clip.duration, end_frame - clip.start) - 1
         source_end = (clip.timing.source_in + last * clip.timing.speed + 1) / project.fps
@@ -151,8 +159,17 @@ def _dependencies(project, start, end, guard):
         if identity not in seen:
             seen[identity] = _self_contained_source(identity[0], guard, guard.deadline)
         dependencies.append(('source', clip.id, identity, seen[identity]))
-        if project.is_video_track(clip.track):
+        if project.is_video_track(clip.track) and clip.end > start and clip.start < end:
             dependencies.append(('lut', clip.id, _grade_lut_identity(clip.grade, guard, guard.deadline)))
+    from .render import active_lut_paths
+    from .model import Grade
+    measured = {c.grade.lut_path for c in clips if project.is_video_track(c.track)
+                and c.end > start and c.start < end and c.grade.enabled and c.grade.lut_strength > 0}
+    for path in active_lut_paths(project, frame_window=(start, end)):
+        if path not in measured:
+            guard.check()
+            dependencies.append(('layer_lut', _grade_lut_identity(
+                Grade(lut_path=path), guard, guard.deadline)))
     from .sticker_assets import verify_sticker
     overlays = [o for o in project.overlays if o.enabled and o.start < end and o.end > start]
     for overlay in overlays:
@@ -259,7 +276,7 @@ class _RangeEngine(RenderEngine):
         self._range_audio_capability = capability
 
 
-def _encode(engine, project, start, end, output, guard):
+def _encode(engine, project, start, end, output, guard, *, session=None):
     guard.check()
     inputs, graph, duration = engine._compile(project, cancel=guard, frame_window=(start, end),
                                                filter_complex_threads=1)
@@ -271,10 +288,12 @@ def _encode(engine, project, start, end, output, guard):
                '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
                '-threads', '1', '-color_primaries', 'bt709', '-color_trc', 'bt709',
                '-colorspace', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-b:a', '192k',
-               '-ar', '48000', '-ac', '2', '-t', _n(duration), '-movflags', '+faststart', str(output)]
+               '-ar', '48000', '-ac', '2', *_aac_output_clock(project, (start, end), duration),
+               '-movflags', '+faststart', str(output)]
     command = render_command(prefix, inputs, graph, suffix, engine._cache_dir.name,
                              engine._cache_lock, force_file=True)
-    _run(command, 65536, guard, guard.deadline)
+    from . import render_work
+    render_work.encode(_run, command, guard, session)
     guard.check()
     import json
     result = json.loads(_run([ffprobe_binary(), '-v', 'error', '-count_frames',
@@ -307,19 +326,27 @@ def capture_range_preview(project, start_frame, end_frame, cancel=None, timeout=
             raise RangePreviewError('Project changed before range preparation.')
         clips = validate_range(detached, start_frame, end_frame)
         before = _dependencies(detached, start_frame, end_frame, guard)
-        directory = tempfile.TemporaryDirectory(prefix='cutcat-range-')
+        from . import render_work
+        directory = render_work.temporary('cutcat-range-', lambda rel: rel == 'range.mp4')
         decoder = next(entry[1] for entry in before if entry[0] == 'decoder')
         engine = _RangeEngine(guard, decoder)
         output_directory = directory.name
         def watch_budget():
             while not finished.wait(.1):
+                try:
+                    render_work.check(directory)
+                    engine._check_cache()
+                except OSError:
+                    guard.resource_error = 'Range preview cache unavailable.'
+                    return
                 if _size(engine._cache_dir.name) + _size(output_directory) > MAX_CACHE_BYTES:
                     guard.resource_error = 'Range preview exceeded its 1 GiB session-cache budget.'
                     return
         watcher = threading.Thread(target=watch_budget, daemon=True)
         watcher.start()
         output = Path(directory.name) / 'range.mp4'
-        _encode(engine, detached, start_frame, end_frame, output, guard)
+        options = {'session': directory} if engine.workspace is not None else {}
+        _encode(engine, detached, start_frame, end_frame, output, guard, **options)
         after = _dependencies(detached, start_frame, end_frame, guard)
         guard.check()
         if before != after or project_signature(project) != signature:
@@ -329,11 +356,13 @@ def capture_range_preview(project, start_frame, end_frame, cancel=None, timeout=
             raise RangePreviewError('Range preview exceeded its 1 GiB session-cache budget. ' + FALLBACK)
         frames = end_frame - start_frame
         work = RangePreviewWork(tuple(c.id for c in clips),
-            sum(min(c.end, end_frame) - max(c.start, start_frame) for c in clips
+            sum(max(0, min(c.end, end_frame) - max(c.start, start_frame)) for c in clips
                 if detached.is_video_track(c.track) and next(m for m in detached.media if m.id == c.media_id).has_video),
             frames if any(o.enabled and o.start < end_frame and o.end > start_frame for o in detached.overlays) else 0,
             frames, sample_boundary(end_frame, detached.fps, 48000) - sample_boundary(start_frame, detached.fps, 48000),
             bytes_used)
+        render_work.check(directory, contents=True)
+        engine._check_cache(contents=True)
         snapshot = RangePreviewSnapshot(output, RangePreviewIdentity(signature, start_frame, end_frame,
             after, _source_identity(output)), work, directory)
         directory = None  # ownership moves to snapshot only on successful publication
@@ -366,6 +395,8 @@ def verify_range_preview(snapshot, project, cancel=None, timeout=30):
         detached = deepcopy(project)
         if project_signature(detached) != snapshot.identity.project_signature:
             return False
+        from . import render_work
+        render_work.check(snapshot._directory, contents=True)
         current = _dependencies(detached, snapshot.identity.start_frame, snapshot.identity.end_frame, guard)
         return (current == snapshot.identity.dependencies
                 and _source_identity(snapshot.path) == snapshot.identity.output_identity

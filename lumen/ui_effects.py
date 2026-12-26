@@ -831,6 +831,9 @@ class EffectsPanelMixin:
         if new_effects:
             updates['effects'] = [*copy.deepcopy(clip.effects), *new_effects]
         if entry.lut_path:
+            cube = self._check_look_lut(entry.lut_path)
+            if cube is None:
+                return
             grade = copy.deepcopy(clip.grade)
             grade.enabled = True
             grade.lut_path = entry.lut_path
@@ -838,7 +841,14 @@ class EffectsPanelMixin:
             updates['grade'] = grade
         if not updates:
             return
+        revision = self.editor.revision
         self.edit(lambda: self.editor.update_clip(clip.id, **updates))
+        if self.editor.revision == revision:
+            return
+        if entry.lut_path and cube.look_domain == 'unknown':
+            from .lut_contract import LOOK_NOTICE
+            self.statusBar().showMessage(tr(LOOK_NOTICE), 15000)
+            return
         name = entry.name_zh if get_locale() == 'zh-CN' else entry.name_en
         self.statusBar().showMessage(tr('Applied FX plugin "{name}" (single Undo).', name=name), 5000)
 
@@ -1478,7 +1488,7 @@ class EffectsPanelMixin:
         self.effect_color_button.setStyleSheet(
             f'QPushButton {{ background: {hex_color}; color: {text_color}; '
             'font-family: Consolas, monospace; font-weight: 600; border: 1px solid #3c3857; '
-            'border-radius: 6px; padding: 4px 8px; min-height: 22px; }}'
+            'border-radius: 6px; padding: 4px 8px; min-height: 22px; }'
         )
 
     def _stage_chroma_key_color(self, hex_color: str):
@@ -1661,6 +1671,7 @@ class EffectsPanelMixin:
         self.open_asset_panel(self.clip_effects_panel)
         self.refresh_fx_track_clip_editor()
         self.refresh_split_control()
+        self.shortcuts.update_enabled()
         if hasattr(self, 'delete_clips_button'):
             self.delete_clips_button.setEnabled(bool(self.selected_effect_track_clip()))
         self.timeline.update()

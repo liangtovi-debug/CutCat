@@ -33,6 +33,7 @@ API_ERRORS = {
     'timeout': 'The API took too long to reply. No draft was created.',
     'bad_response': 'The provider did not return a usable response. Choose a text model with generation support.',
     'invalid_configuration': 'Choose and apply a model in Settings → Custom model API first.',
+    'provider_blocked': 'Claude / Anthropic APIs and models are blocked by CutCat Studio policy. Choose Local Qwen/Ollama, OpenAI-compatible, Gemini or DeepSeek instead.',
     'network': 'The API request failed. Check the generation endpoint and selected model.',
 }
 

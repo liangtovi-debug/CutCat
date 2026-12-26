@@ -93,13 +93,10 @@ def openai_output(text=PLAN, **extras):
 @pytest.mark.parametrize('protocol,prefix,expected_path,header,response', [
     ('auto', '/some/prefix/v1', '/some/prefix/v1/chat/completions', ('authorization', 'Bearer ' + KEY),
      openai_output()),
-    ('anthropic', '', '/v1/messages', ('x-api-key', KEY),
-     {'stop_reason': 'end_turn', 'content': [{'type': 'thinking', 'thinking': 'not output'},
-                                            {'type': 'text', 'text': PLAN}]}),
     ('gemini', '', '/v1beta/models/fixture-model:generateContent', ('x-goog-api-key', KEY),
      {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'thought': True, 'text': 'ignore'},
                                                                    {'text': PLAN}]}}]}),
-], ids=['openai-proxy', 'claude-native', 'gemini-native'])
+], ids=['openai-proxy', 'gemini-native'])
 def test_real_text_post_single_provider_request(server, protocol, prefix, expected_path, header, response):
     base, requests, outcomes, _, _ = server
     outcomes.append((200, response))
@@ -117,8 +114,6 @@ def test_real_text_post_single_provider_request(server, protocol, prefix, expect
         assert data['messages'] == [{'role': 'user', 'content': PROMPT}]
         assert data['model'] == 'fixture-model' and data['max_tokens'] == 2048
         assert 'tools' not in data and not data.get('stream')
-    if protocol == 'anthropic':
-        assert headers['anthropic-version'] == '2023-06-01'
 
 
 @pytest.mark.parametrize('status,code', [(307, 'redirect'), (401, 'auth'), (403, 'forbidden'),
@@ -217,7 +212,7 @@ def test_real_visual_post_only_approved_picture(server):
     assert b64decode(url.split(',',1)[1])==image and KEY.encode() not in requests[0][2]
 
 @pytest.mark.parametrize('stage',('route','visual','speech'))
-@pytest.mark.parametrize('protocol',('auto','anthropic','gemini'))
+@pytest.mark.parametrize('protocol',('auto','gemini'))
 def test_real_cutcat_tool_request_keeps_user_message_exact(server,stage,protocol):
     from lumen.movie_tools import MovieToolSpec
     base,requests,outcomes,_,_=server
@@ -226,9 +221,7 @@ def test_real_cutcat_tool_request_keeps_user_message_exact(server,stage,protocol
     name='plan_visual_edit' if stage=='route' else 'create_edit_draft'
     context='' if stage=='route' else '{"candidates":[[1,1,0,120]]}'
     spec=MovieToolSpec(stage,context)
-    if protocol=='anthropic':
-        response={'stop_reason':'tool_use','content':[{'type':'tool_use','name':name,'input':args}]}
-    elif protocol=='gemini':
+    if protocol=='gemini':
         response={'candidates':[{'finishReason':'STOP','content':{'parts':[{'functionCall':{'name':name,'args':args}}]}}]}
     else:
         response={'choices':[{'finish_reason':'tool_calls','message':{'tool_calls':[
@@ -249,8 +242,7 @@ def test_real_cutcat_tool_request_keeps_user_message_exact(server,stage,protocol
         user=msg[0]['content']
         if stage=='visual':
             user=user[0]['text']
-        metadata=(data.get('system','') if protocol=='anthropic' else
-                  next((x['content'] for x in data['messages'] if x['role']=='system'),''))
+        metadata=next((x['content'] for x in data['messages'] if x['role']=='system'),'')
         tools=[x.get('function',x) for x in data['tools']]
     assert user==raw and metadata==context
     assert name in {t['name'] for t in tools}

@@ -11,7 +11,7 @@ from lumen.api_model_list import MAX_BYTES, MAX_MODELS, MAX_PAGES, plan_model_li
 
 BASE = 'https://catalog.invalid:8644/front'
 KEY = 'catalog-unit-fixture'
-PROTOCOLS = ('anthropic', 'gemini')
+PROTOCOLS = ('gemini',)
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -174,7 +174,7 @@ def test_chunked_size_limit_applies_per_page(protocol, extra):
 @pytest.mark.parametrize('extra', [0, 1])
 def test_unique_model_budget_is_cumulative_and_checked_before_loop(extra):
     assert MAX_MODELS == 4000
-    query = _Fetch('anthropic')
+    query = _Fetch('gemini')
     names = [f'm{i:04}' for i in range(MAX_MODELS + extra)]
     query.page(names[:2000], 'A')
     query.page(names[1999:], 'A')
@@ -194,9 +194,9 @@ def test_raw_row_limit_cannot_be_evaded_by_duplicates():
     (429, 'busy'), (500, 'network'),
 ])
 def test_http_error_after_first_page_never_falls_back_or_publishes(status, code):
-    query = _Fetch('anthropic')
+    query = _Fetch('gemini')
     query.page(['first'], 'A')
-    query.replies[-1].send(_page('anthropic', ['late'], 'A'), status)
+    query.replies[-1].send(_page('gemini', ['late'], 'A'), status)
     query.expect(2, code=code)
 
 
@@ -219,7 +219,7 @@ def test_network_error_on_200_rejects_whole_batch():
 ], ids=['truncated', 'encoding', 'root-list', 'trailing', 'duplicate-root',
         'duplicate-id', 'nonfinite', 'error-object', 'ambiguous', 'missing-next', 'empty-next'])
 def test_invalid_payload_on_later_page_discards_prior_success(body):
-    query = _Fetch('anthropic')
+    query = _Fetch('gemini')
     query.page(['first'], 'A')
     query.replies[-1].send(body)
     query.expect(2, code='format')
@@ -227,7 +227,7 @@ def test_invalid_payload_on_later_page_discards_prior_success(body):
 
 @pytest.mark.parametrize('value', [0, 1, None, 'true', 'false', [], {}])
 def test_has_more_requires_actual_boolean(value):
-    query = _Fetch('anthropic')
+    query = _Fetch('gemini')
     query.page(['first'], 'A')
     query.replies[-1].send({'data': [{'id': 'other'}], 'has_more': value, 'last_id': 'A'})
     query.expect(2, code='format')
@@ -263,7 +263,6 @@ def test_only_initial_unsupported_path_can_fall_back_and_credentials_stay_bound(
     policies = QNetworkRequest
     attr = policies.Attribute
     headers = {
-        'anthropic': {'x-api-key': KEY, 'anthropic-version': '2023-06-01'},
         'gemini': {'x-goog-api-key': KEY},
         'openai': {'authorization': 'Bearer ' + KEY},
     }[protocol]
@@ -322,7 +321,7 @@ def test_wall_clock_deadline_has_priority_over_success_or_loop(monkeypatch, expi
     # Qt delivers its queued timeout signal. Pagination must not reset the budget.
     clock = [100.0]
     monkeypatch.setattr(transport, 'monotonic', lambda: clock[0], raising=False)
-    query = _Fetch('anthropic')
+    query = _Fetch('gemini')
     clock[0] = 114.0
     query.page(['first'], 'A')
     assert len(query.replies) == 2 and not query.results
@@ -393,8 +392,8 @@ def test_null_gemini_cursor_is_not_an_empty_terminal_string():
 
 
 @pytest.mark.parametrize('protocol,advertised', [
-    ('openai', 'anthropic'), ('openai', 'gemini'),
-    ('anthropic', 'gemini'), ('gemini', 'anthropic'),
+    ('openai', 'gemini'),
+    ('gemini', 'openai'),
 ])
 def test_pagination_cannot_switch_protocol(protocol, advertised):
     query = _Fetch(protocol)

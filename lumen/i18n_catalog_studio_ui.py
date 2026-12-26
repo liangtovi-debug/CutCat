@@ -625,7 +625,7 @@ ZH_CN = {
     'Transcribing voice editing command…': '正在识别语音剪辑指令…',
     '👁 Vision: {w}×{h} · faces={faces} · luma={luma:.2f}{backlit}': '👁 画面视觉：{w}×{h} · 检出人像 {faces} 张 · 亮度 {luma:.2f}{backlit}',
     ' · backlit face': ' · 检测到逆光/偏暗人像',
-    'Quick provider preset (OpenAI / Gemini / Claude / Ollama)…': '一键填充模型厂商预设（OpenAI / Gemini / Claude / Ollama）…',
+    'Quick provider preset (OpenAI / Gemini / DeepSeek / Ollama)…': '一键填充模型厂商预设（OpenAI / Gemini / DeepSeek / Ollama）…',
     'Portrait beauty reset.': '已重置人像美颜。',
     'Applied portrait beauty preset.': '已应用人像美颜预设。',
     'Select a picture clip on the timeline first.': '请先在时间线上选中一个视频画面片段。',

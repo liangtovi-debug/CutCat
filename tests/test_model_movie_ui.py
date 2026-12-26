@@ -384,7 +384,6 @@ def test_visual_montage_real_pictures_on_silent_sources(app,window,opened,tmp_pa
 
 @pytest.mark.parametrize(('url','protocol'),[
     ('https://gateway.example/v1','openai'),
-    ('https://api.anthropic.com','anthropic'),
     ('https://generativelanguage.googleapis.com','gemini'),
 ])
 def test_visual_payload_is_inline_and_only_approved_jpeg(url,protocol):
@@ -395,8 +394,6 @@ def test_visual_payload_is_inline_and_only_approved_jpeg(url,protocol):
     data=json.loads(pack.body)
     if protocol=='gemini':
         sent=data['contents'][0]['parts'][1]['inline_data']['data']
-    elif protocol=='anthropic':
-        sent=data['messages'][0]['content'][1]['source']['data']
     else:
         sent=data['messages'][0]['content'][1]['image_url']['url'].split(',',1)[1]
     assert b64decode(sent)==jpg

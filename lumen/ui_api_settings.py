@@ -101,12 +101,26 @@ class ApiSettingsDialog(QDialog):
             self.step_bodies[number] = body
         provider = self.step_bodies[1].layout()
         self.fields = {}
+        policy_card = QFrame()
+        policy_card.setObjectName('aiPolicyNoticeCard')
+        policy_card.setStyleSheet(
+            'QFrame#aiPolicyNoticeCard { background: #261624; border: 1px solid #8a3350; border-radius: 8px; }'
+        )
+        policy_lay = QVBoxLayout(policy_card)
+        policy_lay.setContentsMargins(10, 7, 10, 7)
+        policy_lbl = _label(tr(
+            'AI Ecosystem Policy: CutCat Studio has removed and actively blocks Claude / Anthropic APIs, models and MCP clients. '
+            'Use Local Qwen / Ollama / LM Studio, OpenAI-compatible, Gemini or DeepSeek instead.'
+        ))
+        policy_lbl.setStyleSheet('color: #f6cad8; font-size: 12px;')
+        policy_lay.addWidget(policy_lbl)
+        provider.addWidget(policy_card)
         from .cutcat_agent import FREEFALL_PROVIDER_PRESETS
         preset_row = QHBoxLayout()
         preset_row.setContentsMargins(0, 0, 0, 0)
         preset_row.setSpacing(6)
         self.provider_preset_combo = QComboBox()
-        self.provider_preset_combo.addItem(tr('Quick provider preset (OpenAI / Gemini / Claude / Ollama)…'), None)
+        self.provider_preset_combo.addItem(tr('Quick provider preset (OpenAI / Gemini / DeepSeek / Ollama)…'), None)
         for p in FREEFALL_PROVIDER_PRESETS:
             self.provider_preset_combo.addItem(p['label'], p)
         self.provider_preset_combo.activated.connect(self._apply_provider_preset)
@@ -155,7 +169,7 @@ class ApiSettingsDialog(QDialog):
         advanced_layout.setContentsMargins(0, 0, 0, 0)
         self.protocol = QComboBox(); self.protocol.setAccessibleName(tr('API protocol'))
         self._protocol_options = [('auto', 'Automatic (recommended)'), ('openai', 'OpenAI compatible'),
-                                  ('anthropic', 'Claude (Anthropic)'), ('gemini', 'Gemini (Google)')]
+                                  ('gemini', 'Gemini (Google)')]
         self._update_protocol_labels()
         selected = self.protocol.findData(self.original_session.protocol)
         self.protocol.setCurrentIndex(max(0, selected))
@@ -203,9 +217,8 @@ class ApiSettingsDialog(QDialog):
         self.fields['base_url'].setText(preset.get('base_url', ''))
         if preset.get('default_model'):
             self.fields['model'].setText(preset['default_model'])
-        pid = preset.get('id', '')
-        # Google's /openai bridge speaks OpenAI chats, not native generateContent.
-        proto = 'anthropic' if pid == 'anthropic' else 'openai'
+        # Google's /openai bridge and all listed presets speak OpenAI-compatible chat completions.
+        proto = 'openai'
         p_idx = self.protocol.findData(proto)
         if p_idx >= 0:
             self.protocol.setCurrentIndex(p_idx)
@@ -331,7 +344,7 @@ class ApiSettingsDialog(QDialog):
             self.fields['model'].setText(self.model_picker.itemText(index))
             self._picked_model_route = self._model_route()
             if self._active_step == 2:
-                QTimer.singleShot(0, self, self._reveal_catalog)
+                QTimer.singleShot(0, self, lambda: self._reveal_catalog(prefer_model=True))
 
     def fetch_models(self):
         if self._finished or self._fetch is not None or not self._provider_ready():
@@ -376,7 +389,7 @@ class ApiSettingsDialog(QDialog):
                 QTimer.singleShot(0, self, self._reveal_catalog)
         self._refresh_steps()
 
-    def _reveal_catalog(self):
+    def _reveal_catalog(self, *, prefer_model: bool = False):
         if self._list_revision != self._provider_revision or not self.catalog_notice.isVisible():
             return
         # Reveal one span in content coordinates. Sequentially revealing
@@ -387,11 +400,17 @@ class ApiSettingsDialog(QDialog):
         bottom = self.catalog_notice.mapTo(content, QPoint(0, self.catalog_notice.height())).y()
         field = self.fields['model']
         end = field.mapTo(content, QPoint(0, field.height())).y()
-        if end - top <= height:
-            bottom = end
         button = self.fetch_button.mapTo(content, QPoint()).y()
-        if bottom - button <= height:
-            top = button
+        if prefer_model:
+            if end - top <= height:
+                bottom = end
+            if bottom - button <= height:
+                top = button
+        else:
+            if bottom - button <= height:
+                top = button
+            if end - top <= height:
+                bottom = end
         margin = max(0, min(8, (height - (bottom - top)) // 2))
         bar = self.scroll.verticalScrollBar()
         bar.setValue(min(top - margin, max(bar.value(), bottom + margin - height)))

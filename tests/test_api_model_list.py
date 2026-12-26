@@ -30,8 +30,6 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     ('https://openrouter.ai/api/v1', 'auto', '/api/v1/models', ('Authorization', f'Bearer {KEY}')),
     ('https://api.deepseek.com', 'auto', '/v1/models', ('Authorization', f'Bearer {KEY}')),
     ('https://custom.example:8443/prefix', 'auto', '/prefix/models', ('Authorization', f'Bearer {KEY}')),
-    ('https://api.anthropic.com', 'auto', '/v1/models', ('x-api-key', KEY)),
-    ('https://gateway.example/claude', 'anthropic', '/claude/models', ('x-api-key', KEY)),
     ('https://generativelanguage.googleapis.com', 'auto', '/v1beta/models', ('x-goog-api-key', KEY)),
     ('https://generativelanguage.googleapis.com/v1beta/openai/', 'auto', '/v1beta/openai/models',
      ('Authorization', f'Bearer {KEY}')),
@@ -54,7 +52,7 @@ def test_untrusted_catalog_and_cursor():
     assert parse_model_page(b'{"models":[],"nextPageToken":"https://other/?x=hello"}',
                             'gemini', url)[1] == 'pageToken=https%3A%2F%2Fother%2F%3Fx%3Dhello'
     with pytest.raises(ModelListError, match='format'):
-        parse_model_page(b'{"data":[],"has_more":true}', 'anthropic', url)
+        parse_model_page(b'{"data":[],"has_more":true}', 'openai', url)
 
 
 @pytest.fixture(scope='module')
@@ -221,9 +219,6 @@ def test_real_fetch_click_and_select_with_prefix_fallback(fixture):
 
 
 @pytest.mark.parametrize('protocol,first,second,expected_paths,header', [
-    ('anthropic', {'data': [{'id': 'claude-a'}], 'has_more': True, 'last_id': 'claude-a'},
-     {'data': [{'id': 'claude-b'}], 'has_more': False}, ['/v1/models', '/v1/models?after_id=claude-a'],
-     'x-api-key'),
     ('gemini', {'models': [{'name': 'models/gemini-a'}], 'nextPageToken': 'next+2'},
      {'models': [{'name': 'models/gemini-b'}]}, ['/v1beta/models', '/v1beta/models?pageToken=next%2B2'],
      'x-goog-api-key'),
@@ -238,8 +233,6 @@ def test_real_native_auth_and_safe_pagination(fixture, protocol, first, second, 
         assert [p for p, _ in seen] == expected_paths
         assert d.model_picker.count() == 2
         assert all(h[header] == KEY and 'authorization' not in h for _, h in seen)
-        if protocol == 'anthropic':
-            assert all(h['anthropic-version'] == '2023-06-01' for _, h in seen)
         assert all(KEY not in p for p, _ in seen)
         d.fields['api_key'].setText('different-key')
         assert not d.model_picker.count()
@@ -459,16 +452,14 @@ def test_discovery_rejects_bad_tls_before_sending_key(fixture, tls_pair, monkeyp
         d.deleteLater()
 
 
-@pytest.mark.parametrize('protocol', ['anthropic', 'gemini'])
+@pytest.mark.parametrize('protocol', ['gemini'])
 def test_authenticated_partial_list_does_not_cross_key_versions(fixture, protocol):
     base, steps, seen = fixture
     dialog = setup_dialog(base, protocol)
     replacement = 'fixture-new-credential'
-    header = 'x-api-key' if protocol == 'anthropic' else 'x-goog-api-key'
+    header = 'x-goog-api-key'
 
     def page(name):
-        if protocol == 'anthropic':
-            return {'data': [{'id': name}], 'has_more': True, 'last_id': 'same'}
         return {'models': [{'name': 'models/' + name}], 'nextPageToken': 'same'}
 
     try:

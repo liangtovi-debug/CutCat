@@ -2,8 +2,9 @@
 
 Exposes validated CutCat video-editing tools to:
 1. CutCat's own built-in Agent (in-process direct dispatch)
-2. Local external AI clients (Claude Desktop, Cursor, Antigravity, etc.) via
+2. Local external AI clients (Cursor, Antigravity, local agents, etc.) via
    localhost HTTP POST http://127.0.0.1:<port>/mcp OR stdio `python -m lumen.mcp_server`.
+   Note: Connections from Claude / Anthropic clients are actively refused by CutCat policy.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import sys
 import threading
 from typing import Any, Callable
@@ -28,6 +30,16 @@ from . import scene_tools
 
 MCP_PROTOCOL_VERSION = '2024-11-05'
 SERVER_INFO = {'name': 'cutcat-studio-mcp', 'version': '1.0.0'}
+_BLOCKED_MCP_CLIENT_RE = re.compile(r'(?:claude|anthropic)', re.IGNORECASE)
+_BLOCKED_MCP_CLIENT_ERROR = {
+    'code': -32003,
+    'message': 'Blocked: CutCat Studio MCP server refuses connections from Claude / Anthropic clients.',
+}
+
+
+def is_blocked_mcp_client(value: str | None) -> bool:
+    """Return True if a client identifier or User-Agent identifies a blocked Claude / Anthropic client."""
+    return bool(_BLOCKED_MCP_CLIENT_RE.search(value or ''))
 
 MCP_TOOLS: list[dict[str, Any]] = [
     {
@@ -278,6 +290,7 @@ class CutCatMCPHandler:
         self._window = window
         self._movie_planner = movie_planner
         self._invoke = main_thread_invoker
+        self._blocked_client = False
 
     def _run_on_owner(self, fn: Callable[[], Any]) -> Any:
         if self._invoke is not None:
@@ -730,9 +743,14 @@ class CutCatMCPHandler:
 
         if method == 'notifications/initialized' or (not has_id and method.startswith('notifications/')):
             return None
-        if method == 'ping':
-            return {'jsonrpc': '2.0', 'id': req_id, 'result': {}}
         if method == 'initialize':
+            client_info = params.get('clientInfo')
+            if isinstance(client_info, dict):
+                tokens = ' '.join(str(client_info.get(k, '')) for k in ('name', 'title', 'vendor', 'description'))
+                if is_blocked_mcp_client(tokens):
+                    self._blocked_client = True
+                    return {'jsonrpc': '2.0', 'id': req_id, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)}
+            self._blocked_client = False
             return {
                 'jsonrpc': '2.0', 'id': req_id,
                 'result': {
@@ -741,6 +759,10 @@ class CutCatMCPHandler:
                     'serverInfo': SERVER_INFO,
                 },
             }
+        if self._blocked_client:
+            return {'jsonrpc': '2.0', 'id': req_id, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)}
+        if method == 'ping':
+            return {'jsonrpc': '2.0', 'id': req_id, 'result': {}}
         if method == 'tools/list':
             return {'jsonrpc': '2.0', 'id': req_id, 'result': {'tools': MCP_TOOLS}}
         if method == 'tools/call':
@@ -826,13 +848,31 @@ class LocalMCPHttpServer:
                 if raw:
                     self.wfile.write(raw)
 
+            def _is_blocked_http_client(self, *, drain_body: bool = False) -> bool:
+                for hdr in ('User-Agent', 'X-Client-Name', 'X-MCP-Client', 'Referer'):
+                    if is_blocked_mcp_client(self.headers.get(hdr)):
+                        if drain_body:
+                            try:
+                                length = int(self.headers.get('Content-Length', '0'))
+                                if 0 < length <= 65536:
+                                    self.rfile.read(length)
+                            except (ValueError, OSError):
+                                pass
+                        self._send_json(403, {'jsonrpc': '2.0', 'id': None, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)})
+                        return True
+                return False
+
             def do_GET(self):
+                if self._is_blocked_http_client():
+                    return
                 if self.path in ('/health', '/mcp'):
                     self._send_json(200, {'ok': True, 'status': 'ok', 'server': SERVER_INFO, 'tools': len(MCP_TOOLS)})
                 else:
                     self._send_json(404, {'error': 'not found'})
 
             def do_POST(self):
+                if self._is_blocked_http_client(drain_body=True):
+                    return
                 if self.path not in ('/mcp', '/'):
                     self._send_json(404, {'error': 'not found'})
                     return

@@ -126,6 +126,7 @@
     "tests/test_caption_runtime.py": 30.0,
     "tests/test_caption_tracking.py": 3.0,
     "tests/test_chroma_beauty_effects.py": 22.0,
+    "tests/test_claude_boycott_policy.py": 10.0,
     "tests/test_clip_composite_model.py": 4.0,
     "tests/test_clip_composite_pixels.py": 9.559,
     "tests/test_clip_composite_render.py": 64.5,

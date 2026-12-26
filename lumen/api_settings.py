@@ -12,6 +12,31 @@ import unicodedata
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 
+_BLOCKED_AI_DOMAINS = ('anthropic.com', 'claude.ai', 'claude.com')
+_BLOCKED_AI_RE = re.compile(r'(?:claude|anthropic)', re.IGNORECASE)
+
+
+def is_blocked_ai_host(host: str | None) -> bool:
+    """Block Anthropic / Claude API hosts and proxy hostnames by CutCat policy."""
+    h = (host or '').strip().lower().strip('[]')
+    if not h:
+        return False
+    return any(h == dom or h.endswith('.' + dom) for dom in _BLOCKED_AI_DOMAINS) or bool(_BLOCKED_AI_RE.search(h))
+
+
+def is_blocked_ai_model(model: str | None) -> bool:
+    """Block Claude / Anthropic model IDs (including gateway slugs such as anthropic/claude-*)."""
+    return bool(_BLOCKED_AI_RE.search(model or ''))
+
+
+def is_blocked_ai_provider_name(name: str | None) -> bool:
+    return bool(_BLOCKED_AI_RE.search(name or ''))
+
+
+def is_blocked_ai_protocol(protocol: str | None) -> bool:
+    return bool(_BLOCKED_AI_RE.search(protocol or ''))
+
+
 class ApiSettingsValidationError(ValueError):
     """Stable, data-free error code: never interpolate an input or secret."""
     def __init__(self, field_name: str, code: str):
@@ -91,6 +116,9 @@ def normalize_base_url(value: str) -> str:
         _invalid('base_url', 'base_url_path')
     if path.lower().endswith(('/chat/completions', '/completions', '/responses', '/models')):
         _invalid('base_url', 'base_url_operation')
+    if is_blocked_ai_host(canonical_host) or any(
+            seg.lower() in ('anthropic', 'claude') for seg in path.split('/') if seg):
+        _invalid('base_url', 'provider_blocked')
     authority = canonical_host + (f':{port}' if port is not None and (port != 443 or loopback) else '')
     return urlunsplit((parsed.scheme, authority, path, '', ''))
 
@@ -106,6 +134,8 @@ def provider_origin(value: str) -> str | None:
 
 def validate_provider(provider_name: str, base_url: str, api_key: str) -> tuple[str, str, str]:
     name = _text(provider_name, 'provider_name', 120)
+    if is_blocked_ai_provider_name(name):
+        _invalid('provider_name', 'provider_blocked')
     url = normalize_base_url(base_url)
     # The key is optional for configuration preparation. Preserve exact bytes,
     # rather than silently changing a credential with .strip().
@@ -119,10 +149,14 @@ def validate_provider(provider_name: str, base_url: str, api_key: str) -> tuple[
 
 def validated_session(provider_name: str, base_url: str, model: str,
                       api_key: str = '', protocol: str = 'auto') -> ApiSettingsSession:
+    if is_blocked_ai_protocol(protocol):
+        _invalid('base_url', 'provider_blocked')
     name, url, key = validate_provider(provider_name, base_url, api_key)
     model = _text(model, 'model', 256, required=True, spaces=False)
     if key and key in model:
         _invalid('model', 'model_invalid')
-    if protocol not in ('auto', 'openai', 'anthropic', 'gemini'):
+    if is_blocked_ai_model(model):
+        _invalid('model', 'model_blocked')
+    if protocol not in ('auto', 'openai', 'gemini'):
         _invalid('base_url', 'base_url_invalid')
     return ApiSettingsSession(name, url, model, key, protocol)

@@ -38,16 +38,13 @@ def test_rejected_api_never_falls_back_to_local_edits(monkeypatch, failure):
 
 @pytest.mark.parametrize('protocol,base_suffix,path,header', [
     ('openai', '/gateway', '/gateway/chat/completions', 'authorization'),
-    ('anthropic', '/claude', '/claude/messages', 'x-api-key'),
     ('gemini', '/v1beta', '/v1beta/models/fixture-model:generateContent', 'x-goog-api-key'),
     ('gemini', '/v1beta/openai', '/v1beta/openai/chat/completions', 'authorization'),
 ])
 def test_agent_uses_selected_protocol_and_redacts_project_name(server, protocol, base_suffix, path, header):
     base, requests, outcomes, _, _ = server
     args = {'width': 1080, 'height': 1920}
-    if header == 'x-api-key':
-        reply = {'stop_reason': 'tool_use', 'content': [{'type': 'tool_use', 'name': 'set_canvas_size', 'input': args}]}
-    elif header == 'x-goog-api-key':
+    if header == 'x-goog-api-key':
         reply = {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [
             {'functionCall': {'name': 'set_canvas_size', 'args': args}}]}}]}
     else:

@@ -84,7 +84,13 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
         s = validated_session(session.provider_name, session.base_url, session.model,
                               session.api_key, session.protocol)
         discovery = plan_model_list(s.base_url, s.api_key, s.protocol)
-    except (ApiSettingsValidationError, ModelListError):
+    except ApiSettingsValidationError as exc:
+        if exc.code in ('provider_blocked', 'model_blocked'):
+            raise MoviePlanApiError('provider_blocked') from None
+        raise MoviePlanApiError('invalid_configuration') from None
+    except ModelListError as exc:
+        if str(exc) == 'blocked':
+            raise MoviePlanApiError('provider_blocked') from None
         raise MoviePlanApiError('invalid_configuration') from None
     parts = urlsplit(discovery.urls[0])
     local_http = parts.scheme == 'http' and parts.hostname in ('127.0.0.1', '::1') and parts.port and not s.api_key
@@ -103,18 +109,11 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
     protocol = discovery.protocol
     content = prompt
     if images:
-        if protocol == 'anthropic':
-            visual = [{'type':'image','source':{'type':'base64','media_type':'image/jpeg','data':x}}
-                      for x in picture_data]
-        else:
-            visual = [{'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+x}}
-                      for x in picture_data]
+        visual = [{'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+x}}
+                  for x in picture_data]
         content = [{'type':'text','text':prompt},*visual]
     messages = [{'role': 'user', 'content': content}]
-    if protocol == 'anthropic':
-        path = prefix + '/messages'
-        data = {'model': model_name, 'messages': messages, 'max_tokens': _MAX_OUTPUT_TOKENS}
-    elif protocol == 'gemini':
+    if protocol == 'gemini':
         model_name = model_name.removeprefix('models/')
         if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}', model_name):
             raise MoviePlanApiError('invalid_configuration')
@@ -130,14 +129,7 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
     if tool is not None or agent_tools:
         definitions = tool.definitions if tool else agent_tools
         context = tool.context if tool else agent_context
-        if protocol == 'anthropic':
-            data['tools'] = [{'name':n,'description':desc,'input_schema':schema}
-                             for n,desc,schema in definitions]
-            if tool:
-                data['tool_choice'] = {'type':'any','disable_parallel_tool_use':True}
-            if context:
-                data['system'] = context
-        elif protocol == 'gemini':
+        if protocol == 'gemini':
             data['tools'] = [{'functionDeclarations':[
                 {'name':n,'description':desc,'parametersJsonSchema':schema}
                 for n,desc,schema in definitions]}]
@@ -178,8 +170,6 @@ def _text_blocks(blocks, protocol):
             if part.get('thought') is True:
                 continue
         elif part.get('type') not in ('text',):
-            if protocol == 'anthropic' and part.get('type') in ('thinking', 'redacted_thinking'):
-                continue
             raise MoviePlanApiError('bad_response')
         text = part.get('text')
         if not isinstance(text, str):
@@ -190,15 +180,7 @@ def _text_blocks(blocks, protocol):
 
 def _extract_tool_calls(reply, request):
     calls = []
-    if request.protocol == 'anthropic':
-        if reply.get('stop_reason') != 'tool_use':
-            raise ValueError()
-        for part in reply['content']:
-            if part.get('type') == 'tool_use':
-                calls.append((part['name'],part['input']))
-            elif part.get('type') not in ('text','thinking','redacted_thinking'):
-                raise ValueError()
-    elif request.protocol == 'gemini':
+    if request.protocol == 'gemini':
         candidate, = reply['candidates']
         if candidate.get('finishReason') not in (None,'STOP'):
             raise ValueError()
@@ -233,11 +215,7 @@ def _extract(raw, request):
             except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
                 raise MoviePlanApiError('tool_response') from None
         protocol = request.protocol
-        if protocol == 'anthropic':
-            if parsed.get('stop_reason') not in (None, 'end_turn', 'stop_sequence'):
-                raise MoviePlanApiError('bad_response')
-            text = _text_blocks(parsed['content'], protocol)
-        elif protocol == 'gemini':
+        if protocol == 'gemini':
             choice = parsed['candidates'][0]
             if choice.get('finishReason') not in (None, 'STOP'):
                 raise MoviePlanApiError('bad_response')

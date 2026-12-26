@@ -4,7 +4,7 @@ Incorporates Freefall-inspired Plan A architecture natively inside CutCat:
 1. Voice-to-Edit (Talk -> local Whisper / API -> direct undoable CutCat MCP tools, zero mouse hijacking)
 2. Live Frame Vision Perception:
    - Offline fast local scene analyzer (YuNet face count, backlit-face detector, luma/saturation/color cast)
-   - Optional multimodal JPEG frame attachment for OpenAI / Gemini / Claude / OpenRouter / Ollama / LM Studio
+   - Optional multimodal JPEG frame attachment for OpenAI / Gemini / DeepSeek / OpenRouter / Ollama / LM Studio
 3. Dual-Tier Decision Flow:
    - Fast Decision Tier (~1 ms offline intent + local frame vision telemetry -> deterministic MCP plan)
    - Multimodal Planner Tier (user-configured cloud or local API with full MCP schemas + live frame image)
@@ -46,18 +46,18 @@ FREEFALL_PROVIDER_PRESETS: tuple[dict[str, str], ...] = (
         'note': 'Fast multimodal vision & tool calling via Gemini OpenAI-compatible endpoint',
     },
     {
-        'id': 'anthropic',
-        'label': 'Anthropic Claude',
-        'base_url': 'https://api.anthropic.com/v1',
-        'default_model': 'claude-sonnet-4-5',
-        'note': 'Native Anthropic Messages vision + tool_use protocol',
+        'id': 'deepseek',
+        'label': 'DeepSeek (V3 / R1)',
+        'base_url': 'https://api.deepseek.com/v1',
+        'default_model': 'deepseek-chat',
+        'note': 'OpenAI-compatible reasoning & tool calling via DeepSeek',
     },
     {
         'id': 'openrouter',
         'label': 'OpenRouter (All Models)',
         'base_url': 'https://openrouter.ai/api/v1',
         'default_model': 'google/gemini-2.5-flash',
-        'note': 'Single API key for OpenAI, Claude, Gemini, Qwen-VL, DeepSeek & more',
+        'note': 'Single API key for OpenAI, Gemini, Qwen-VL, DeepSeek & more',
     },
     {
         'id': 'ollama',
@@ -485,6 +485,7 @@ _API_ERRORS = {
     'rate_limited': 'The provider is rate limiting requests. Try again later.',
     'redirect': 'The API redirected the request. Verify the base URL.',
     'invalid_configuration': 'Check the API address, model and protocol in Settings.',
+    'provider_blocked': 'Claude / Anthropic APIs and models are blocked by CutCat Studio policy. Please use Local Qwen/Ollama, OpenAI-compatible, Gemini or DeepSeek.',
     'invalid_prompt': 'Check the prompt and project size or turn off the frame attachment.',
     'http': 'The API rejected this request. Check tool and image support.',
     'bad_response': 'The API returned an invalid reply. Check the selected protocol.',
@@ -529,9 +530,7 @@ def _extract_agent_reply(raw, request):
             raise transport.MoviePlanApiError('bad_response')
         if request.key and request.key in json.dumps(parsed, ensure_ascii=False):
             raise transport.MoviePlanApiError('bad_response')
-        if request.protocol == 'anthropic':
-            has_tools = any(block.get('type') == 'tool_use' for block in parsed['content'])
-        elif request.protocol == 'gemini':
+        if request.protocol == 'gemini':
             has_tools = any('functionCall' in part for part in parsed['candidates'][0]['content']['parts'])
         else:
             choice = parsed['choices'][0]

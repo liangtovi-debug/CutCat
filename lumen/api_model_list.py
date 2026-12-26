@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 import json
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from .api_settings import ApiSettingsValidationError, validate_provider, validated_session
+from .api_settings import (ApiSettingsValidationError, is_blocked_ai_protocol,
+                           validate_provider, validated_session)
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_MODELS = 4000
@@ -27,20 +28,17 @@ class ModelListRequest:
 
 
 def plan_model_list(base_url, api_key, protocol='auto'):
+    if is_blocked_ai_protocol(protocol):
+        raise ModelListError('blocked')
     _, url, key = validate_provider('', base_url, api_key)
     parsed = urlsplit(url)
     path = parsed.path
     host = parsed.hostname
     if protocol == 'auto':
-        protocol = ('anthropic' if host == 'api.anthropic.com' else
-                    'gemini' if host == 'generativelanguage.googleapis.com' and
+        protocol = ('gemini' if host == 'generativelanguage.googleapis.com' and
                     not path.endswith('/openai') else 'openai')
     headers = {'Accept': 'application/json', 'User-Agent': 'CutCat-Model-Discovery/1.0'}
-    if protocol == 'anthropic':
-        headers['anthropic-version'] = '2023-06-01'
-        if key:
-            headers['x-api-key'] = key
-    elif protocol == 'gemini':
+    if protocol == 'gemini':
         if key:
             headers['x-goog-api-key'] = key
     elif protocol == 'openai':
@@ -81,21 +79,22 @@ def _invalid_number(_):
 def _next_query(payload, protocol, secret):
     more = payload.get('has_more', False)
     token = payload.get('nextPageToken', '')
-    if (not isinstance(more, bool) or not isinstance(token, str)
-            or (more and protocol != 'anthropic') or (token and protocol != 'gemini')):
+    if not isinstance(more, bool) or not isinstance(token, str) or more or (token and protocol != 'gemini'):
         raise ModelListError('format')
-    if not more and not token:
+    if not token:
         return ''
-    cursor = payload.get('last_id') if more else token
+    cursor = token
     if (not isinstance(cursor, str) or not 1 <= len(cursor) <= 1024
             or not cursor.isascii() or not cursor.isprintable() or ' ' in cursor
             or (secret and secret in cursor)):
         raise ModelListError('format')
     # Treat even URL-shaped cursors as data, never as the next request URL.
-    return urlencode({'after_id' if more else 'pageToken': cursor})
+    return urlencode({'pageToken': cursor})
 
 
 def parse_model_page(body, protocol, base_url, secret=''):
+    if is_blocked_ai_protocol(protocol):
+        raise ModelListError('blocked')
     if len(body) > MAX_BYTES:
         raise ModelListError('large')
     try:
@@ -103,7 +102,7 @@ def parse_model_page(body, protocol, base_url, secret=''):
                              parse_constant=_invalid_number)
     except (ValueError, RecursionError):
         raise ModelListError('format') from None
-    if (protocol not in ('openai', 'anthropic', 'gemini') or not isinstance(payload, dict)
+    if (protocol not in ('openai', 'gemini') or not isinstance(payload, dict)
             or _MANIFEST_FIELDS.intersection(payload)
             or ('data' in payload) == ('models' in payload)
             or payload.get('error') is not None or payload.get('object') == 'error'

@@ -267,7 +267,7 @@ def test_changed_route_invalidates_partial_picker(gateway, change, manual):
         if manual:
             d.fields['model'].setText('manual')
         if change == 'protocol':
-            d.protocol.setCurrentIndex(d.protocol.findData('anthropic'))
+            d.protocol.setCurrentIndex(d.protocol.findData('openai'))
         else:
             d.fields[change].setText({'base_url': base + '/other', 'provider_name': 'Other',
                                       'api_key': 'synthetic-key'}[change])

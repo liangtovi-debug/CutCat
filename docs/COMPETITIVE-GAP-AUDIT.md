@@ -148,7 +148,7 @@ CutCat 当前的优势是离线优先、工程数据保护、可审计的 FFmpeg
 
 OpenMotion 的核心不是传统 NLE 轨道功能，而是“参考视频或产品 brief → AI 场景计划 → 可编辑 motion 场景 → MP4/WebM/HTML 输出”。它提供 Motion.md、品牌包、Agent/MCP 连接和面向动效的 HTML/CSS/JS 场景工作流。
 
-CutCat 当前已经有本地 CutCat Agent、18 个 MCP 工具、语音到编辑、实时帧视觉、Gemini/OpenAI/Claude/本地 Ollama 路由、Qwen 本地电影计划和可撤销工具调用。这些能力在确定性 NLE、离线项目保护、帧精确剪辑、调色和音频工程上更强。
+CutCat 当前已经有本地 CutCat Agent、18 个 MCP 工具、语音到编辑、实时帧视觉、Gemini/OpenAI/DeepSeek/本地 Ollama 路由、Qwen 本地电影计划和可撤销工具调用。这些能力在确定性 NLE、离线项目保护、帧精确剪辑、调色和音频工程上更强。
 
 CutCat 仍明显落后 OpenMotion 的地方如下。
 

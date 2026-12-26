@@ -105,7 +105,7 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
     return [
         (tr('One-sentence AI movie…'), 'ai sentence prompt movie draft 一句话剪片 成片 草稿', window.open_sentence_movie),
         (tr('One-click AI movie draft…'), 'ai movie draft quick beat cut 一键成片 草稿', window.make_one_click_movie),
-        (tr('Custom model API…'), 'api key model openai anthropic gemini 自定义模型 接口', window.show_api_settings),
+        (tr('Custom model API…'), 'api key model openai gemini deepseek ollama 自定义模型 接口', window.show_api_settings),
         (tr('Detect music beats…'), 'beat tempo bpm 踩点 节拍 音乐', window.detect_beats_for_selected_clip),
         (tr('Beat-Sync AMV Studio…'), 'amv beat sync punch whip bezier 漫剪 卡点 动效 推镜 甩镜', window.open_beat_amv_studio),
         (tr('PiP & Split-Screen Studio…'), 'pip split screen corner layout 画中画 分屏 排版', window.open_pip_layout),

@@ -5386,6 +5386,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Collect & Archive Project…'), self.open_project_archive_ui)
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Batch Relink Offline Media…'), self.open_batch_relink_ui)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Editorial Power Tools (Render-in-Place / Diff / Transcode)…'), self.open_editorial_pro_dialog)
+        menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Motion & Delivery Studio (Multi-Aspect / Cue Sheet / Visualizer / Slideshow)…'), lambda: self.open_delivery_motion_studio_dialog(2))
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5413,6 +5414,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Rich Text & Vector Motion Graphics…'), self.open_motion_graphics_dialog)
         fx_menu.addAction(tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         fx_menu.addAction(tr('Pro VFX Studio (Face Privacy / Bokeh / Trail / Sky)…'), self.open_vfx_studio_dialog)
+        fx_menu.addAction(tr('Broadcast Finishing (Deinterlace / Denoise / Grain / Audio Master / Boomerang)…'), self.open_broadcast_finishing_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -5451,6 +5453,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Visual 3D LUT Thumbnail Gallery…'), self.open_lut_gallery_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Science Lab (Channel Mixer / Split-Tone / 24-Patch Chart)…'), self.open_color_advanced_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Master Lab (CIE 1931 Scope / PowerGrade Album / 3D LUT Lab)…'), self.open_color_master_lab_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         from .ui_ocio_lut import open_ocio
         self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
@@ -7000,6 +7003,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_creator_studio_dialog(self, initial_tab: int = 0):
         from .ui_creator_studio import open_creator_studio_dialog
         open_creator_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_color_master_lab_dialog(self, initial_tab: int = 0):
+        from .ui_color_master_lab import open_color_master_lab_dialog
+        open_color_master_lab_dialog(self, initial_tab=initial_tab)
+
+    def open_broadcast_finishing_dialog(self, initial_tab: int = 0):
+        from .ui_broadcast_finishing import open_broadcast_finishing_dialog
+        open_broadcast_finishing_dialog(self, initial_tab=initial_tab)
+
+    def open_delivery_motion_studio_dialog(self, initial_tab: int = 0):
+        from .ui_delivery_motion_studio import open_delivery_motion_studio_dialog
+        open_delivery_motion_studio_dialog(self, initial_tab=initial_tab)
 
     def open_cinema_optics_dialog(self):
         from .ui_cinema_optics import open_cinema_optics_dialog

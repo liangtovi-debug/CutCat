@@ -197,6 +197,16 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('AI Highlight & Viral Shorts Finder…'), 'highlight shorts viral hook peak 高光 精彩片段 爆款 短视频', lambda: window.open_creator_studio_dialog(0)),
         (tr('Auto Cover Thumbnail Designer…'), 'thumbnail cover hero frame png 封面 缩略图 自动抽帧', lambda: window.open_creator_studio_dialog(1)),
         (tr('LRC Lyrics Importer & Multi-Screen Collage Grid…'), 'lrc lyrics collage split screen grid 歌词 拼图 分屏 多画面', lambda: window.open_creator_studio_dialog(2)),
+        (tr('CIE 1931 Chromaticity Gamut Scope…'), 'cie 1931 chromaticity gamut rec709 p3 bt2020 色域 示波器', lambda: window.open_color_master_lab_dialog(0)),
+        (tr('PowerGrade Stills Album (Cross-Project Grade Library)…'), 'powergrade still gallery grade library 静帧 调色库 跨工程', lambda: window.open_color_master_lab_dialog(1)),
+        (tr('3D LUT Lab: Blend, Cascade, Trim & Invert .cube…'), 'lut blend merge cascade invert cube 混合 合并 反演 调色', lambda: window.open_color_master_lab_dialog(2)),
+        (tr('Broadcast Video Deinterlace, Denoise & Organic Film Grain…'), 'deinterlace bwdif denoise hqdn3d film grain 去隔行 降噪 胶片颗粒', lambda: window.open_broadcast_finishing_dialog(0)),
+        (tr('Broadcast Audio Repair & Mastering Bus (De-Hum / Limiter / LUFS)…'), 'dehum declick dereverb multiband limiter lufs 去交流声 母带 响度', lambda: window.open_broadcast_finishing_dialog(1)),
+        (tr('Boomerang, Seamless Loop & Retro Strobe Time-VFX…'), 'boomerang ping pong loop strobe stop motion 鬼畜 倒放循环 无缝循环 抽帧', lambda: window.open_broadcast_finishing_dialog(2)),
+        (tr('Reactive Audio Spectrum & Waveform Visualizer…'), 'audio visualizer spectrum bars ring wave 音频可视化 频谱 动效', lambda: window.open_delivery_motion_studio_dialog(0)),
+        (tr('Dynamic Ken Burns Photo Slideshow Generator…'), 'ken burns photo slideshow zoom pan 照片 电子相册 推拉', lambda: window.open_delivery_motion_studio_dialog(1)),
+        (tr('Multi-Aspect Simultaneous Export Pack (16:9 + 9:16 + 1:1)…'), 'multi aspect batch export social pack 多画幅 同时导出 横竖屏', lambda: window.open_delivery_motion_studio_dialog(2)),
+        (tr('Cue Sheet CSV, Publish Chapters & Review Notes Importer…'), 'cue sheet chapters review notes csv markers 音乐清单 章节 审片批注', lambda: window.open_delivery_motion_studio_dialog(3)),
     ]
 
 

@@ -2,7 +2,7 @@
 VALIDATION_MESSAGES = {
     'provider_name_invalid': 'Use a provider name of up to 120 characters without control characters.',
     'base_url_required': 'Enter the API address from your provider.',
-    'base_url_invalid': 'Enter a valid API address, for example https://api.example.com/v1.',
+    'base_url_invalid': 'Enter a valid API address, for example https://holydreamshome.com/v1.',
     'base_url_extras': 'Keep only the API base address. Remove login details, query parameters and # fragments.',
     'base_url_https': 'Use an https:// API address. Plain HTTP is not supported.',
     'base_url_secret': 'Remove the API key from the provider address.',
@@ -68,7 +68,7 @@ ZH_CN = {
     'Format looks correct. No connection was made; key and model availability are unverified.': '填写格式正确。未连接服务商，密钥和模型可用性尚未验证。',
     'Use a provider name of up to 120 characters without control characters.': '服务名称最多 120 个字符，不能包含控制字符。',
     'Enter the API address from your provider.': '请填写服务商提供的 API 地址。',
-    'Enter a valid API address, for example https://api.example.com/v1.': '请填写有效的 API 地址，例如 https://api.example.com/v1。',
+    'Enter a valid API address, for example https://holydreamshome.com/v1.': '请填写有效的 API 地址，例如 https://holydreamshome.com/v1。',
     'Keep only the API base address. Remove login details, query parameters and # fragments.': '请只保留 API 基础地址，移除登录信息、问号参数和 # 后面的内容。',
     'Use an https:// API address. Plain HTTP is not supported.': '请使用 https:// 开头的 API 地址。暂不支持明文 HTTP。',
     'Use a plain API base path without escaped characters or parent-directory segments.': '请使用常规 API 基础路径，不要包含转义字符或上级目录跳转。',

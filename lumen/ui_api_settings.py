@@ -9,7 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QFrame, QSizePolicy
 
-from .api_settings import (ApiSettingsSession, ApiSettingsValidationError,
+from .api_settings import (ApiSettingsSession, ApiSettingsValidationError, DEFAULT_API_BASE_URL,
                            normalize_base_url, provider_origin, validate_provider, validated_session)
 from .api_model_list import ModelListError, plan_model_list
 from .ui_api_model_list import ModelListFetch
@@ -127,7 +127,7 @@ class ApiSettingsDialog(QDialog):
         preset_row.addWidget(self.provider_preset_combo, 1)
         provider.addLayout(preset_row)
         self._field(provider, 'provider_name', tr('Provider name (optional)'), tr('For example: My AI service'))
-        self._field(provider, 'base_url', tr('API address (Base URL)'), 'https://api.example.com/v1')
+        self._field(provider, 'base_url', tr('API address (Base URL)'), DEFAULT_API_BASE_URL)
         provider.addWidget(_label(tr('Copy the API base address from your provider, including /v1 if specified. Not the website or the /chat/completions URL.'), muted=True))
         self._field(provider, 'api_key', tr('API key (you can add it later)'), tr('Paste the key from your provider'))
         self.fields['api_key'].setEchoMode(QLineEdit.EchoMode.Password)
@@ -202,11 +202,15 @@ class ApiSettingsDialog(QDialog):
         root.addLayout(footer)
         for name, field in self.fields.items():
             value = getattr(self.original_session, name)
-            field.setText(value if isinstance(value, str) else '')
+            text = value if isinstance(value, str) else ''
+            if name == 'base_url' and not text:
+                text = DEFAULT_API_BASE_URL
+            field.setText(text)
             if name == 'model':
                 field.textChanged.connect(self._model_changed)
             else:
                 field.textChanged.connect(self._provider_changed)
+        self._key_origin = provider_origin(self.fields['base_url'].text())
         self._refresh_steps()
 
     def _apply_provider_preset(self, index: int) -> None:

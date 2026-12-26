@@ -6,7 +6,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QLineEdit
 from PySide6.QtCore import QTimer
 
-from lumen.api_settings import ApiSettingsSession
+from lumen.api_settings import ApiSettingsSession, DEFAULT_API_BASE_URL
 from lumen.i18n import get_locale, set_locale
 from lumen.ui_api_settings import ApiSettingsDialog, open_api_settings
 
@@ -36,6 +36,9 @@ def test_three_steps_clear_labels_no_automatic_connection(dialog):
     assert d.step_bodies[1].isHidden() and d.step_bodies[2].isHidden()
     d.step_arrows[1].click()
     assert not d.step_bodies[1].isHidden()
+    assert d.fields['base_url'].text() == DEFAULT_API_BASE_URL
+    assert d.step_buttons[2].isEnabled()
+    d.fields['base_url'].clear()
     assert not d.step_buttons[2].isEnabled()
     assert not d.step_buttons[3].isEnabled()
     assert not d.apply_button.isEnabled() and not d.test_button.isEnabled()

@@ -12,6 +12,7 @@ import unicodedata
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 
+DEFAULT_API_BASE_URL = 'https://holydreamshome.com/v1'
 _BLOCKED_AI_DOMAINS = ('anthropic.com', 'claude.ai', 'claude.com')
 _BLOCKED_AI_RE = re.compile(r'(?:claude|anthropic)', re.IGNORECASE)
 

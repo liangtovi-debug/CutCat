@@ -55,12 +55,12 @@ def test_spec_injects_after_analysis_before_packaging(tmp_path):
 def test_mac_metadata_is_applied_to_bundle_before_signing(tmp_path):
     spec = tmp_path / 'app.spec'
     spec.write_text("a = Analysis()\npyz = PYZ(a.pure)\napp = BUNDLE(\n    coll,\n"
-                    "    name='Cut Cat Studio.app',\n    icon='cutcat.icns',\n    bundle_identifier=None,\n)\n")
+                    "    name='LumenEdit-Draft.app',\n    icon='cutcat.icns',\n    bundle_identifier=None,\n)\n")
     prepare_spec(spec, windowed=True)
     bundle = ast.parse(spec.read_text(encoding='utf-8')).body[-1].value
     assert bundle.func.id == 'BUNDLE' and bundle.args[0].id == 'coll'
     options = {kw.arg: ast.literal_eval(kw.value) for kw in bundle.keywords}
-    assert options['name'] == 'Cut Cat Studio.app' and options['bundle_identifier'] is None
+    assert options['name'] == 'LumenEdit-Draft.app' and options['bundle_identifier'] is None
     info = plistlib.loads(plistlib.dumps(options['info_plist']))
     project = Path(__file__).resolve().parents[1] / 'pyproject.toml'
     version = tomllib.loads(project.read_text(encoding='utf-8'))['project']['version']
@@ -83,8 +83,8 @@ def test_missing_windowed_bundle_does_not_silently_ship_a_console_binary(tmp_pat
 
 def test_archived_app_validates_plist_cocoa_and_studio_assets(tmp_path, monkeypatch):
     from scripts import build_app
-    contents = tmp_path / 'Cut Cat Studio.app/Contents'
-    exe = contents / 'MacOS/Cut Cat Studio'
+    contents = tmp_path / 'LumenEdit-Draft.app/Contents'
+    exe = contents / 'MacOS/LumenEdit-Draft'
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b'app')
     plist = contents / 'Info.plist'

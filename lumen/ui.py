@@ -1534,15 +1534,45 @@ class Timeline(QWidget):
                 eff_db = (self._gain_drag['gain_db']
                           if self._gain_drag and self._gain_drag['clip_id'] == c.id
                           else float(c.gain_db))
-                gy = self._gain_line_y(c, r, override_db=eff_db)
+                akfs = getattr(c, 'audio_gain_keyframes', ())
                 p.save()
-                line_col = '#67f5db' if (self._gain_drag and self._gain_drag['clip_id'] == c.id) else '#2DD4BF'
-                p.setPen(QPen(QColor(line_col), 1.6 if self._gain_drag and self._gain_drag['clip_id'] == c.id else 1.1))
-                p.drawLine(self._point(r.left() + 6, gy), self._point(r.right() - 6, gy))
+                if len(akfs) >= 2 and not (self._gain_drag and self._gain_drag['clip_id'] == c.id):
+                    fps_e = max(1.0, float(self.project.fps))
+                    poly_pts = []
+                    for k in sorted(akfs, key=lambda item: item.sample):
+                        kx = max(r.left() + 4.0, min(r.right() - 4.0, r.left() + (k.sample * fps_e / 48000.0) * self.scale))
+                        ky = self._gain_line_y(c, r, override_db=eff_db + float(k.offset_db))
+                        poly_pts.append(self._point(kx, ky))
+                    p.setPen(QPen(QColor('#34D399'), 1.8))
+                    for pi in range(len(poly_pts) - 1):
+                        p.drawLine(poly_pts[pi], poly_pts[pi + 1])
+                    p.setBrush(QColor('#10B981'))
+                    p.setPen(QPen(QColor('#FFFFFF'), 0.9))
+                    for pt_k in poly_pts:
+                        p.drawEllipse(pt_k, 3.0, 3.0)
+                else:
+                    gy = self._gain_line_y(c, r, override_db=eff_db)
+                    line_col = '#67f5db' if (self._gain_drag and self._gain_drag['clip_id'] == c.id) else '#2DD4BF'
+                    p.setPen(QPen(QColor(line_col), 1.6 if self._gain_drag and self._gain_drag['clip_id'] == c.id else 1.1))
+                    p.drawLine(self._point(r.left() + 6, gy), self._point(r.right() - 6, gy))
                 p.restore()
             self.paint_group_badge(p, c, r)
             if is_vid:
                 self.paint_clip_feature_badges(p, c, r)
+                fx_stk = getattr(c, 'live_fx_stack', None)
+                if fx_stk is not None and fx_stk.has_active_nodes() and r.width() >= 48:
+                    n_fx = sum(1 for nd in fx_stk.nodes if nd.enabled and nd.opacity > 1e-3)
+                    badge_txt = f'FX×{n_fx}'
+                    bw = p.fontMetrics().horizontalAdvance(badge_txt) + 10
+                    bx = r.right() - bw - 5
+                    by = r.top() + 3
+                    p.save()
+                    p.setPen(QPen(QColor('#C4B5FD'), 0.8))
+                    p.setBrush(QColor(124, 92, 255, 215))
+                    p.drawRoundedRect(QRectF(bx, by, bw, 15), 4, 4)
+                    p.setPen(QColor('#FFFFFF'))
+                    p.drawText(QRectF(bx, by, bw, 15), Qt.AlignmentFlag.AlignCenter, badge_txt)
+                    p.restore()
             # Visual diamond keyframe markers painted directly on timeline clips (Motion / Mask / Audio Gain)
             if r.width() >= 18:
                 kf_sets = []
@@ -4803,6 +4833,21 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         pro_color_row2.addWidget(self.cinema_optics_button, 1)
         colorlayout.addLayout(pro_color_row2)
 
+        pro_color_row3 = QHBoxLayout(); pro_color_row3.setContentsMargins(0, 0, 0, 0); pro_color_row3.setSpacing(4)
+        self.inline_live_fx_button = self._button(tr('Live FX Stack…'), self.open_live_fx_stack_dialog)
+        self.inline_live_fx_button.setObjectName('soundCatChip')
+        self.inline_live_fx_button.setMinimumWidth(0)
+        self.inline_live_fx_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.inline_live_fx_button.setToolTip(tr('Manage non-destructive real-time FX nodes and keyframes directly on the selected timeline clip.'))
+        self.inline_cst_button = self._button(tr('Camera CST…'), lambda: self.open_optics_cst_studio_dialog(1))
+        self.inline_cst_button.setObjectName('soundCatChip')
+        self.inline_cst_button.setMinimumWidth(0)
+        self.inline_cst_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.inline_cst_button.setToolTip(tr('Open Offline Color Space Transform (Camera Log to Rec.709 & 3D LUT Bake).'))
+        pro_color_row3.addWidget(self.inline_live_fx_button, 1)
+        pro_color_row3.addWidget(self.inline_cst_button, 1)
+        colorlayout.addLayout(pro_color_row3)
+
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
         self.color_node_strip.nodeActivated.connect(
@@ -5391,6 +5436,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Smart Delivery & Watch-Folder (Target-MB / Podcast / Vinyl FX)…'), lambda: self.open_audio_fx_delivery_dialog(2))
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Post-Production Finishing Toolbox (Subtitles / Slate / Loudness / Contact Sheet)…'), self.open_finishing_toolbox_dialog)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Pro Audio Envelope, 5.1 Surround, Voice Isolation & HTML Client Review…'), lambda: self.open_audio_review_wave13_dialog(3))
+        menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Project Template Hub (12 Blueprints) & CinemaDNG RAW Lab…'), lambda: self.open_wave14_pro_lab_dialog(4))
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5424,6 +5470,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Motion VFX, Callouts & Watermark Studio (Camera Shake / Glitch / Loupe / Watermark)…'), self.open_vfx_callout_studio_dialog)
         fx_menu.addAction(tr('Live Non-Destructive Clip FX Stack & Portrait Digital Makeup…'), self.open_live_fx_stack_dialog)
         fx_menu.addAction(tr('Creator Motion & Auto-Speaker Multicam (Charts / Travel Maps / Kinetic Text)…'), self.open_creator_motion_wave13_dialog)
+        fx_menu.addAction(tr('Wave 14 Pro Lab (Object Remover / Beat VFX / CinemaDNG RAW / Super Slow-Mo)…'), self.open_wave14_pro_lab_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -7089,6 +7136,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_audio_review_wave13_dialog(self, initial_tab: int = 0):
         from .ui_audio_review_wave13 import open_audio_review_wave13_dialog
         open_audio_review_wave13_dialog(self, initial_tab=initial_tab)
+
+    def open_wave14_pro_lab_dialog(self, initial_tab: int = 0):
+        from .ui_wave14_pro_lab import open_wave14_pro_lab_dialog
+        open_wave14_pro_lab_dialog(self, initial_tab=initial_tab)
 
     def open_cinema_optics_dialog(self):
         from .ui_cinema_optics import open_cinema_optics_dialog

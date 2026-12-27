@@ -246,6 +246,11 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('5.1 Cinema Surround Sound Panner & Multi-Channel Master…'), '5.1 surround sound panner lfe ac3 cinema 环绕声 多声道 低音炮', lambda: window.open_audio_review_wave13_dialog(1)),
         (tr('One-Click Studio Voice Isolation & Adaptive Speech Cleaner…'), 'voice isolation neural speech clean street noise 人声隔离 降噪 语音净化', lambda: window.open_audio_review_wave13_dialog(2)),
         (tr('Self-Contained Interactive HTML Client Review Package…'), 'html client review package timecode feedback csv 审片 批注 协作 网页审片', lambda: window.open_audio_review_wave13_dialog(3)),
+        (tr('Tracked Video Object, Watermark & Passerby Remover…'), 'object remove watermark passerby inpaint erase 去水印 去路人 消除 擦除', lambda: window.open_wave14_pro_lab_dialog(0)),
+        (tr('Audio Beat-Reactive Dynamic Video VFX (Zoom / Flash / RGB)…'), 'beat reactive music zoom punch flash strobe amv 鼓点 音乐卡点 闪白 缩放脉冲', lambda: window.open_wave14_pro_lab_dialog(1)),
+        (tr('CinemaDNG & 16-bit Linear RAW Sequence Develop Lab…'), 'cinemadng raw debayer iso kelvin develop 电影机 raw 解码 调色', lambda: window.open_wave14_pro_lab_dialog(2)),
+        (tr('Optical-Flow Super Slow-Motion (2x / 4x / 8x) & Dialogue Patch…'), 'super slow motion optical flow interpolation voice patch 慢动作 补帧 错字补录', lambda: window.open_wave14_pro_lab_dialog(3)),
+        (tr('Curated Offline Project Template Hub (12 Production Blueprints)…'), 'project template hub vlog podcast shorts cinema 模板中心 一键套用 工程模板', lambda: window.open_wave14_pro_lab_dialog(4)),
     ]
 
 

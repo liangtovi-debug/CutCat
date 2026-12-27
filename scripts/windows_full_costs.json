@@ -783,6 +783,7 @@
     "tests/test_wave11_vr_compositor_delivery.py": 25.0,
     "tests/test_wave12_optics_cst_vfx_finishing.py": 25.0,
     "tests/test_routeA_and_wave13_studio.py": 30.0,
+    "tests/test_wave14_and_ui_deep_integration.py": 30.0,
     "tests/test_waveform_edit_mapping.py": 12.0,
     "tests/test_web_delivery.py": 12.0,
     "tests/test_white_balance_independent.py": 76.0,

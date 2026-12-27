@@ -64,12 +64,13 @@ def default_params_for_kind(kind: str) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class LiveFxNode:
-    """One non-destructive effect node inside a Clip's LiveFxStack."""
+    """One non-destructive effect node inside a Clip's LiveFxStack (supports per-node parameter keyframes)."""
     kind: str
     id: str = field(default_factory=lambda: uuid4().hex[:8])
     enabled: bool = True
     opacity: float = 1.0
     params: dict[str, Any] = field(default_factory=dict)
+    keyframes: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self):
         if self.kind not in _VALID_KINDS:
@@ -79,15 +80,28 @@ class LiveFxNode:
             merged.update(self.params)
         object.__setattr__(self, 'params', merged)
         object.__setattr__(self, 'opacity', float(np.clip(float(self.opacity), 0.0, 1.0)))
+        norm_kfs: list[dict[str, Any]] = []
+        for kf in (self.keyframes or ()):
+            if isinstance(kf, dict) and 'frame' in kf and isinstance(kf.get('params'), dict):
+                norm_kfs.append({
+                    'frame': max(0, int(kf['frame'])),
+                    'params': dict(kf['params']),
+                    'easing': str(kf.get('easing') or 'ease_in_out'),
+                })
+        norm_kfs.sort(key=lambda item: item['frame'])
+        object.__setattr__(self, 'keyframes', tuple(norm_kfs))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             'id': self.id,
             'kind': self.kind,
             'enabled': bool(self.enabled),
             'opacity': round(float(self.opacity), 4),
             'params': dict(self.params),
         }
+        if self.keyframes:
+            out['keyframes'] = [dict(k, params=dict(k['params'])) for k in self.keyframes]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'LiveFxNode':
@@ -97,7 +111,51 @@ class LiveFxNode:
             enabled=bool(data.get('enabled', True)),
             opacity=float(data.get('opacity', 1.0)),
             params=dict(data.get('params') or {}),
+            keyframes=tuple(data.get('keyframes') or ()),
         )
+
+
+def _ease_weight(u: float, mode: str) -> float:
+    t = max(0.0, min(1.0, float(u)))
+    if mode == 'linear':
+        return t
+    if mode == 'ease_in':
+        return t * t
+    if mode == 'ease_out':
+        return 1.0 - (1.0 - t) * (1.0 - t)
+    # ease_in_out smoothstep
+    return t * t * (3.0 - 2.0 * t)
+
+
+def evaluate_node_params(node: LiveFxNode, frame_idx: int) -> dict[str, Any]:
+    """Interpolate keyframed numeric parameters for ``node`` at clip-local ``frame_idx``."""
+    base = dict(node.params)
+    kfs = node.keyframes
+    if not kfs:
+        return base
+    f = max(0, int(frame_idx))
+    if f <= kfs[0]['frame']:
+        base.update(kfs[0]['params'])
+        return base
+    if f >= kfs[-1]['frame']:
+        base.update(kfs[-1]['params'])
+        return base
+    for i in range(len(kfs) - 1):
+        k0, k1 = kfs[i], kfs[i + 1]
+        if k0['frame'] <= f <= k1['frame']:
+            span = max(1, k1['frame'] - k0['frame'])
+            w = _ease_weight((f - k0['frame']) / float(span), k1.get('easing', 'ease_in_out'))
+            p0, p1 = k0['params'], k1['params']
+            keys = set(p0.keys()) | set(p1.keys())
+            for k in keys:
+                v0 = p0.get(k, base.get(k))
+                v1 = p1.get(k, base.get(k))
+                if isinstance(v0, (int, float)) and not isinstance(v0, bool) and isinstance(v1, (int, float)) and not isinstance(v1, bool):
+                    base[k] = float(v0) + (float(v1) - float(v0)) * w
+                else:
+                    base[k] = v1 if w >= 0.5 else v0
+            return base
+    return base
 
 
 @dataclass(frozen=True)
@@ -132,6 +190,7 @@ class LiveFxStack:
                     enabled=bool(changes.get('enabled', n.enabled)),
                     opacity=float(changes.get('opacity', n.opacity)),
                     params=new_params,
+                    keyframes=tuple(changes['keyframes']) if 'keyframes' in changes else n.keyframes,
                 ))
         return LiveFxStack(nodes=tuple(updated))
 
@@ -219,7 +278,7 @@ def apply_single_live_fx_node_rgb(
     """Evaluate one LiveFxNode non-destructively on an RGB uint8 frame."""
     if not node.enabled or node.opacity <= 1e-3:
         return rgb_u8
-    p = node.params
+    p = evaluate_node_params(node, frame_idx)
     h, w = rgb_u8.shape[:2]
 
     if node.kind == 'cst_transform':

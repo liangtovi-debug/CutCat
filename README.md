@@ -6,7 +6,7 @@
 
 **免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 4K 原画实时预览 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置多模态剪辑 Agent 与 18 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.9-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.10-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
@@ -16,7 +16,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.9 影院全栈大升级](#-v090-beta9-影院全栈能力大升级与-ai-生态立场声明) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.10 非破坏实时引擎与全栈收官大升级](#-v090-beta10-非破坏实时引擎与全栈能力大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -44,6 +44,23 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.10 非破坏实时引擎与全栈能力大升级
+
+1. **时间线非破坏实时效果栈（Live FX Stack）· 节点关键帧曲线 · 主画布直接操控**
+   - 全新 **`Clip.live_fx_stack` 非破坏实时效果栈**（零临时 MP4 中间文件，贯通实时播放、高清暂停预览、工程存档/撤销与最终导出），支持离线 CST（编译级 C 3D LUT **16.4× 加速**，640×360 预览 `4.4 ms` / 全 4K `165 ms`）、镜头畸变校正、程序化镜头抖动、RGB/VHS/CRT 故障、动态放大镜/聚光灯、4K 9× 加速 SIMD 景深散景、水印与数字彩妆自由堆叠与**逐节点参数关键帧动画（拉焦 / 跟随放大镜 / 渐强抖动）**。
+   - **主监视器直接拖拽控制点 & 空间运动路径**：直接在主画面拖拽放大镜/聚光灯/景深焦点十字靶与半径手柄，自动绘制空间贝塞尔运动轨迹与关键帧编号；主时间线音频片段直接绘制翡翠绿 **Rubber-Band 音量包络折线**，视频片段直接显示 **`FX×N`** 实时角标，右侧检查器一键直达。
+2. **光学、离线 CST 灰片还原、CinemaDNG RAW 显影与 4K 人像时序优化**
+   - 新增 **镜头径向畸变去鱼眼与电影变形宽银幕还原（1.33×–2.0×）**、**离线数学色彩空间转换 CST**（Sony S-Log3/S-Log2、Canon Log 3、Panasonic V-Log、DJI D-Log、Fujifilm F-Log2、Apple Log、ARRI LogC3 直转 Rec.709/P3/Rec.2020 并一键烘焙 `33³ .cube` LUT）、**CinemaDNG / 16-bit 线性 RAW 序列解拜耳与元数据显影（ISO EV / 色温 Kelvin / 高光找回）**。
+   - 升级 **人像逆光补光时序限幅与镜头硬切瞬时重置**（消除闪烁呼吸感）、**人脸占比感知自适应调色**、**大侧脸远侧五官渐隐保护**，并将 **4K 景深散景加速 9.0×（`63 ms`）**。
+3. **动态特效、包装、延时、超级慢动作与物体消除**
+   - 新增 **视频动态追踪物体 / 去水印 / 去路人消除器**（静态/追踪框选 + 时序背景融合与 Telea/PDE 修复）、**双向光流超级慢动作（2× / 4× / 8×）**、**音乐鼓点自动驱动画面缩放脉冲 / 闪白 / RGB 冲击**、**程序化手持抖动 / 地震 / 冲击合成器**、**RGB 故障 / 90 年代 VHS 录像带 / CRT 扫描线**、**动态 2×–4× 局部放大镜与聚光灯标注**、**台标与斜向防泄密平铺水印**，以及 **动态模糊大范围延时与照片序列防闪烁延时摄影**。
+   - 新增 **动态数据图表（排名柱状 / 折线）与旅行地图大圆航线动画**、**6 套动能文字动画与 JSON 参数模板**、**离线人像数字彩妆（三质地口红 / 腮红 / 眼影 / 眼神光 / 发色）** 与 **12 套一键套用离线精选工程模板中心（`.cctpl.json`）**。
+4. **播客自动切机位、5.1 环绕声、人声隔离、口播错字补录与 HTML 审片协作**
+   - 新增 **播客 / 访谈按说话人自动切机位**、**时间线波形直绘音量包络编辑器**、**5.1 影院环绕声二维空间声像与六声道母带（`.wav`/`.ac3`/`.mp4`）**、**一键录音棚语音隔离（5 级自适应谱减 + 可选本地 RNNoise 加速）** 与 **口播错字无缝补录接缝替换（自动匹配响度与环境底噪）**。
+   - 新增 **专业字幕工具箱（SRT / WebVTT / ASS / TXT 互转、平移、帧率校正与 CPS 质检修复）**、**广电 SMPTE 彩条 / 数字场记板 2-Pop 同步片头与批量响度审计校准**、**智能最清晰关键帧提取与 MediaInfo 缩略图墙**，以及 **零服务器自包含交互式 HTML5 客户审片协作包**。
 
 ---
 
@@ -223,7 +240,7 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载 Windows 测试版安装包（免配 Python 环境）
 
-前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.8 瘦身版约 165 MB，内置 OpenCV / PySide6 / FriBidi / MODNet / YuNet）：
+前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.10 瘦身版约 166 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
 1. 解压压缩包到本地目录；
 2. 双击 `LumenEdit-Draft.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
 

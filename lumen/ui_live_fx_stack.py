@@ -125,11 +125,15 @@ class LiveFxStackStudioDialog(QDialog):
         btn_up.clicked.connect(lambda: self._move_node(-1))
         btn_dn = QPushButton(tr('Move Down'))
         btn_dn.clicked.connect(lambda: self._move_node(1))
+        btn_kf = QPushButton(tr('Add Start -> End Keyframe Sweep'))
+        btn_kf.clicked.connect(self._add_node_keyframe_sweep)
+        btn_kf_clr = QPushButton(tr('Clear Node Keyframes'))
+        btn_kf_clr.clicked.connect(self._clear_node_keyframes)
         btn_rm = QPushButton(tr('Remove Selected Node'))
         btn_rm.clicked.connect(self._remove_node)
         btn_clr = QPushButton(tr('Clear All Live FX'))
         btn_clr.clicked.connect(self._clear_stack)
-        for b in (btn_up, btn_dn, btn_rm, btn_clr):
+        for b in (btn_up, btn_dn, btn_kf, btn_kf_clr, btn_rm, btn_clr):
             ctl_box.addWidget(b)
         ctl_box.addStretch(1)
         mid.addLayout(ctl_box, 1)
@@ -145,7 +149,8 @@ class LiveFxStackStudioDialog(QDialog):
         label_map = dict(LIVE_FX_KINDS)
         for idx, node in enumerate(self._stack.nodes, 1):
             state = 'ON' if node.enabled else 'OFF'
-            item = QListWidgetItem(f'{idx}. [{state}] {tr(label_map.get(node.kind, node.kind))} ({int(node.opacity * 100)}%)')
+            kf_tag = f' · {len(node.keyframes)} KF' if node.keyframes else ''
+            item = QListWidgetItem(f'{idx}. [{state}] {tr(label_map.get(node.kind, node.kind))} ({int(node.opacity * 100)}%{kf_tag})')
             item.setData(Qt.ItemDataRole.UserRole, node.id)
             self.node_list.addItem(item)
         if self.node_list.count() > 0:
@@ -186,6 +191,46 @@ class LiveFxStackStudioDialog(QDialog):
         if not nid:
             return
         self._stack = self._stack.with_moved(nid, delta)
+        self._reload_stack_list()
+        self._refresh_stack_preview()
+
+    def _add_node_keyframe_sweep(self):
+        nid = self._selected_node_id()
+        node = next((n for n in self._stack.nodes if n.id == nid), None)
+        if node is None:
+            return
+        dur = max(24, int(getattr(self._clip, 'duration', 90) or 90))
+        if node.kind == 'callout_loupe':
+            kfs = (
+                {'frame': 0, 'params': {'target_x': 0.30, 'target_y': 0.45, 'zoom_factor': 2.0}, 'easing': 'ease_in_out'},
+                {'frame': dur, 'params': {'target_x': 0.70, 'target_y': 0.50, 'zoom_factor': 3.2}, 'easing': 'ease_in_out'},
+            )
+        elif node.kind == 'bokeh_tilt_shift':
+            kfs = (
+                {'frame': 0, 'params': {'focus_x': 0.25, 'focus_radius': 0.22, 'blur_radius': 22.0}, 'easing': 'ease_in_out'},
+                {'frame': dur, 'params': {'focus_x': 0.75, 'focus_radius': 0.34, 'blur_radius': 14.0}, 'easing': 'ease_in_out'},
+            )
+        elif node.kind in ('camera_shake', 'retro_glitch'):
+            kfs = (
+                {'frame': 0, 'params': {'intensity': 0.15}, 'easing': 'ease_in'},
+                {'frame': dur // 2, 'params': {'intensity': 0.90}, 'easing': 'ease_out'},
+                {'frame': dur, 'params': {'intensity': 0.20}, 'easing': 'ease_in_out'},
+            )
+        else:
+            kfs = (
+                {'frame': 0, 'params': {'exposure_ev': -0.35}, 'easing': 'ease_in_out'},
+                {'frame': dur, 'params': {'exposure_ev': 0.35}, 'easing': 'ease_in_out'},
+            )
+        self._stack = self._stack.with_updated(node.id, keyframes=kfs)
+        self._reload_stack_list()
+        self._refresh_stack_preview()
+        self.status_lbl.setText(tr('Added animated keyframe sweep ({n} keyframes) to selected Live FX node.', n=len(kfs)))
+
+    def _clear_node_keyframes(self):
+        nid = self._selected_node_id()
+        if not nid:
+            return
+        self._stack = self._stack.with_updated(nid, keyframes=())
         self._reload_stack_list()
         self._refresh_stack_preview()
 

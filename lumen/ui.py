@@ -5389,6 +5389,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Motion & Delivery Studio (Multi-Aspect / Cue Sheet / Visualizer / Slideshow)…'), lambda: self.open_delivery_motion_studio_dialog(2))
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('QC Auditor, Rough-Cut Assembly & WebP/APNG Stickers…'), self.open_qc_assembly_dialog)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Smart Delivery & Watch-Folder (Target-MB / Podcast / Vinyl FX)…'), lambda: self.open_audio_fx_delivery_dialog(2))
+        menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Post-Production Finishing Toolbox (Subtitles / Slate / Loudness / Contact Sheet)…'), self.open_finishing_toolbox_dialog)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5419,6 +5420,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Broadcast Finishing (Deinterlace / Denoise / Grain / Audio Master / Boomerang)…'), self.open_broadcast_finishing_dialog)
         fx_menu.addAction(tr('Creative VFX & Motion Lab (Particles / Anime / Color Splash / Lower-Thirds / Timer)…'), lambda: self.open_creative_motion_lab_dialog(1))
         fx_menu.addAction(tr('VR & VFX Compositor (360° Reframe / 4-Point Screen Replace / Ghost Clones)…'), self.open_vr_compositor_dialog)
+        fx_menu.addAction(tr('Motion VFX, Callouts & Watermark Studio (Camera Shake / Glitch / Loupe / Watermark)…'), self.open_vfx_callout_studio_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -5460,6 +5462,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Master Lab (CIE 1931 Scope / PowerGrade Album / 3D LUT Lab)…'), self.open_color_master_lab_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Auto Skin-Tone I-Line Aligner & Gray-World Auto WB…'), lambda: self.open_creative_motion_lab_dialog(0))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color QA & Movie Credits (Batch Shot Match / Color-Blindness / 4-Up Sheet / Credits)…'), self.open_color_qa_credits_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Optics, CST & Time-Lapse Studio (Lens Undistort / Camera Log CST / Hyperlapse)…'), lambda: self.open_optics_cst_studio_dialog(1))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('HDR10 / HLG 10-bit Master & Nit Scope…'), self.open_hdr_master_dialog)
         from .ui_ocio_lut import open_ocio
         self.ocio_lut_action = color_menu.addAction(tr('OCIO · source and 3D LUT'), lambda: open_ocio(self))
@@ -7046,6 +7049,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_audio_fx_delivery_dialog(self, initial_tab: int = 0):
         from .ui_audio_fx_and_delivery import open_audio_fx_delivery_dialog
         open_audio_fx_delivery_dialog(self, initial_tab=initial_tab)
+
+    def open_optics_cst_studio_dialog(self, initial_tab: int = 0):
+        from .ui_optics_cst_studio import open_optics_cst_studio_dialog
+        open_optics_cst_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_vfx_callout_studio_dialog(self, initial_tab: int = 0):
+        from .ui_vfx_callout_studio import open_vfx_callout_studio_dialog
+        open_vfx_callout_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_finishing_toolbox_dialog(self, initial_tab: int = 0):
+        from .ui_finishing_toolbox import open_finishing_toolbox_dialog
+        open_finishing_toolbox_dialog(self, initial_tab=initial_tab)
 
     def open_cinema_optics_dialog(self):
         from .ui_cinema_optics import open_cinema_optics_dialog

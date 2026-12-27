@@ -227,6 +227,16 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('One-Click Broadcast Podcast Auto-Mix Master…'), 'podcast automix voice leveler ducking lufs 播客 一键混音 口播', lambda: window.open_audio_fx_delivery_dialog(1)),
         (tr('Smart Target File-Size 2-Pass Video Compressor (MB)…'), 'target mb size compress two pass shrink 压缩 目标大小 二次编码', lambda: window.open_audio_fx_delivery_dialog(2)),
         (tr('Automated Watch-Folder Ingest & Transcode Queue…'), 'watch folder auto ingest transcode 监控文件夹 自动转码 导入', lambda: window.open_audio_fx_delivery_dialog(3)),
+        (tr('Lens Distortion Undistort & Cinema Anamorphic Desqueeze…'), 'lens distortion fisheye defish anamorphic desqueeze 镜头畸变 鱼眼 变形宽银幕', lambda: window.open_optics_cst_studio_dialog(0)),
+        (tr('Offline Color Space Transform (CST) & 33³ .cube LUT Bake…'), 'cst color space transform slog3 vlog clog3 dlog flog2 lut 色彩空间转换 灰片还原', lambda: window.open_optics_cst_studio_dialog(1)),
+        (tr('Motion-Blurred Hyperlapse & Photo Time-Lapse Compiler…'), 'timelapse hyperlapse deflicker photo sequence 延时摄影 大范围延时 去闪烁', lambda: window.open_optics_cst_studio_dialog(2)),
+        (tr('Procedural Handheld Camera Shake & Impact Synthesizer…'), 'camera shake handheld earthquake impact whip beat 镜头抖动 手持 震动 冲击', lambda: window.open_vfx_callout_studio_dialog(0)),
+        (tr('RGB Chromatic Glitch, 1990s VHS Tape & CRT Scanlines…'), 'rgb glitch vhs crt retro scanline bad tv 故障风 复古 录像带 扫描线', lambda: window.open_vfx_callout_studio_dialog(1)),
+        (tr('Dynamic Magnifier Zoom Loupe, Spotlight & Arrow Callout…'), 'magnifier loupe zoom spotlight callout arrow 放大镜 聚光灯 箭头标注 教程', lambda: window.open_vfx_callout_studio_dialog(2)),
+        (tr('Visual Watermark, Corner Logo Bug & Anti-Leak Proofing…'), 'watermark logo bug draft confidential anti leak 水印 防泄密 角标 审片', lambda: window.open_vfx_callout_studio_dialog(3)),
+        (tr('Subtitle Pro Toolbox (SRT / VTT / ASS / Shift / FPS / QC)…'), 'subtitle srt vtt ass shift fps retime qc 字幕 转换 平移 帧率 质检', lambda: window.open_finishing_toolbox_dialog(0)),
+        (tr('Broadcast SMPTE Color Bars, Film Slate & Batch Loudness QC…'), 'smpte color bars slate clapper 2-pop lufs loudness 彩条 场记板 响度 质检', lambda: window.open_finishing_toolbox_dialog(1)),
+        (tr('Smart Sharpest-Keyframe Extractor & MediaInfo Contact Sheet…'), 'keyframe sharpest still contact sheet mediainfo 选帧 缩略图墙 封面', lambda: window.open_finishing_toolbox_dialog(2)),
     ]
 
 

@@ -101,10 +101,12 @@ def render_super_slowmo_video(
     slow_factor: int = 2,
     preserve_audio: bool = False,
     max_source_frames: int = 240,
+    use_neural_onnx: bool = True,
+    neural_model_path: str | Path | None = None,
     cancel=None,
     progress=None,
 ) -> SuperSlowMoResult:
-    """Render smooth 2x / 4x / 8x bidirectional optical-flow slow-motion MP4."""
+    """Render smooth 2x / 4x / 8x slow-motion MP4 (DirectML/ONNX RIFE if installed, else Optical Flow)."""
     src = Path(source_video)
     factor = 8 if slow_factor >= 6 else (4 if slow_factor >= 3 else 2)
     cap = cv2.VideoCapture(str(src))
@@ -114,6 +116,27 @@ def render_super_slowmo_video(
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     total = min(int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or max_source_frames), int(max_source_frames))
+
+    # Optional DirectML / ONNX RIFE neural frame interpolation (zero-error fallback to Optical Flow)
+    onnx_session = None
+    engine_used = 'bidirectional_optical_flow'
+    if use_neural_onnx:
+        try:
+            from .neural_onnx_bridge import (
+                detect_onnx_runtime_status, discover_neural_models, load_onnx_session, run_rife_onnx_interp,
+            )
+            rt = detect_onnx_runtime_status()
+            if rt.available:
+                mpath = Path(neural_model_path) if neural_model_path else None
+                if mpath is None or not mpath.is_file():
+                    rec = discover_neural_models().get('rife')
+                    mpath = rec.path if rec is not None else None
+                if mpath is not None and mpath.is_file():
+                    onnx_session = load_onnx_session(mpath)
+                    engine_used = 'onnx_directml_rife' if rt.gpu_accelerated else 'onnx_cpu_rife'
+        except Exception:
+            onnx_session = None
+            engine_used = 'bidirectional_optical_flow'
 
     out_path = Path(output_mp4).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -140,9 +163,22 @@ def render_super_slowmo_video(
                 cur_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                 src_frames += 1
                 if prev_rgb is not None:
-                    fwd, bwd = compute_bidirectional_flow(prev_rgb, cur_rgb)
+                    fwd = bwd = None
                     for step in range(1, factor):
-                        interp = interpolate_frame_pair_optical_flow(prev_rgb, cur_rgb, step / float(factor), flow_fwd=fwd, flow_bwd=bwd)
+                        u = step / float(factor)
+                        interp = None
+                        if onnx_session is not None:
+                            try:
+                                from .neural_onnx_bridge import run_rife_onnx_interp
+                                interp = run_rife_onnx_interp(onnx_session, prev_rgb, cur_rgb, u)
+                            except Exception:
+                                onnx_session = None
+                                engine_used = 'bidirectional_optical_flow'
+                                interp = None
+                        if interp is None:
+                            if fwd is None or bwd is None:
+                                fwd, bwd = compute_bidirectional_flow(prev_rgb, cur_rgb)
+                            interp = interpolate_frame_pair_optical_flow(prev_rgb, cur_rgb, u, flow_fwd=fwd, flow_bwd=bwd)
                         proc.stdin.write(np.ascontiguousarray(interp).tobytes())
                         out_frames += 1
                 proc.stdin.write(np.ascontiguousarray(cur_rgb).tobytes())
@@ -150,7 +186,6 @@ def render_super_slowmo_video(
                 prev_rgb = cur_rgb
                 if progress and total > 0:
                     progress(0.85 * src_frames / total)
-            proc.stdin.close()
             _, err = proc.communicate(timeout=240)
             if proc.returncode != 0 or out_frames == 0:
                 raise RuntimeError(f'Slow-motion encode failed: {err.decode("utf-8", "replace")[:200]}')
@@ -178,7 +213,7 @@ def render_super_slowmo_video(
         progress(1.0)
     return SuperSlowMoResult(
         output_mp4=out_path,
-        engine_used='bidirectional_optical_flow',
+        engine_used=engine_used,
         source_frames=src_frames,
         output_frames=out_frames,
         slow_factor=factor,

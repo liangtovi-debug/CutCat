@@ -50,6 +50,7 @@ def remove_object_frame_rgb(
     *,
     box_px: tuple[int, int, int, int] | None = None,
     clean_bg_rgb: np.ndarray | None = None,
+    lama_session=None,
 ) -> np.ndarray:
     """Remove boxed object/watermark from a single RGB uint8 frame using ROI-accelerated inpainting."""
     img = np.ascontiguousarray(rgb_u8, dtype=np.uint8)
@@ -71,7 +72,19 @@ def remove_object_frame_rgb(
         mask = cv2.dilate(mask, np.ones((dil * 2 + 1, dil * 2 + 1), np.uint8), iterations=1)
 
     rad = max(2, min(18, int(cfg.inpaint_radius)))
-    if cfg.method == 'temporal_hybrid' and clean_bg_rgb is not None and clean_bg_rgb.shape == img.shape:
+    roi_out = None
+    if lama_session is not None:
+        try:
+            from .neural_onnx_bridge import run_lama_onnx_inpaint
+            repaired = run_lama_onnx_inpaint(lama_session, roi, mask)
+            fmask = cv2.GaussianBlur(mask.astype(np.float32) * np.float32(1.0 / 255.0), (0, 0), sigmaX=max(1.2, float(cfg.feather_px) * 0.6))
+            blended = roi.astype(np.float32) * (1.0 - fmask[:, :, None]) + repaired.astype(np.float32) * fmask[:, :, None]
+            roi_out = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
+        except Exception:
+            roi_out = None
+    if roi_out is not None:
+        pass
+    elif cfg.method == 'temporal_hybrid' and clean_bg_rgb is not None and clean_bg_rgb.shape == img.shape:
         bg_roi = clean_bg_rgb[ry0:ry1, rx0:rx1]
         inpainted = bg_roi.copy()
         # Soft feather boundary blend into live frame
@@ -101,6 +114,8 @@ def render_object_removed_video(
     cfg: ObjectRemoveConfig,
     *,
     max_frames: int = 450,
+    use_neural_onnx: bool = True,
+    neural_model_path: str | Path | None = None,
     cancel=None,
     progress=None,
 ) -> Path:
@@ -113,6 +128,20 @@ def render_object_removed_video(
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     total = min(int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or max_frames), int(max_frames))
+
+    lama_session = None
+    if use_neural_onnx:
+        try:
+            from .neural_onnx_bridge import detect_onnx_runtime_status, discover_neural_models, load_onnx_session
+            if detect_onnx_runtime_status().available:
+                mpath = Path(neural_model_path) if neural_model_path else None
+                if mpath is None or not mpath.is_file():
+                    rec = discover_neural_models().get('lama')
+                    mpath = rec.path if rec is not None else None
+                if mpath is not None and mpath.is_file():
+                    lama_session = load_onnx_session(mpath)
+        except Exception:
+            lama_session = None
 
     # For temporal_hybrid + tracked_moving, compute fast median clean background from sampled frames
     clean_bg = None
@@ -168,12 +197,11 @@ def render_object_removed_video(
                                 nx = int(round(x0 * 0.35 + (sx0 + max_loc[0]) * 0.65))
                                 ny = int(round(y0 * 0.35 + (sy0 + max_loc[1]) * 0.65))
                                 cur_box = (max(0, min(w - pw, nx)), max(0, min(h - ph, ny)), pw, ph)
-                cleaned = remove_object_frame_rgb(rgb, cfg, box_px=cur_box, clean_bg_rgb=clean_bg)
+                cleaned = remove_object_frame_rgb(rgb, cfg, box_px=cur_box, clean_bg_rgb=clean_bg, lama_session=lama_session)
                 proc.stdin.write(cleaned.tobytes())
                 idx += 1
                 if progress and total > 0:
                     progress(0.85 * idx / total)
-            proc.stdin.close()
             _, err = proc.communicate(timeout=180)
             if proc.returncode != 0:
                 raise RuntimeError(f'Object removal encode failed: {err.decode("utf-8", "replace")[:200]}')

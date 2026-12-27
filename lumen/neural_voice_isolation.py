@@ -43,8 +43,16 @@ def build_voice_isolation_filter_chain(
     filters.append(f'highpass=f={hp_hz}:poles=2')
     filters.append(f'lowpass=f={lp_hz}:poles=2')
 
-    # Stage 2: Neural RNNoise model when available locally, otherwise adaptive spectral noise suppressor
+    # Stage 2: Neural RNNoise model when available locally (explicit or auto-discovered), otherwise adaptive spectral noise suppressor
     model_p = Path(rnnoise_model_path).expanduser() if rnnoise_model_path else None
+    if model_p is None:
+        try:
+            from .neural_onnx_bridge import discover_neural_models
+            rec = discover_neural_models().get('voice_denoise')
+            if rec is not None and rec.format == 'rnnn' and rec.path.is_file():
+                model_p = rec.path
+        except Exception:
+            model_p = None
     if model_p is not None and model_p.is_file():
         esc = str(model_p).replace('\\', '/').replace(':', '\\:')
         filters.append(f"arnndn=m='{esc}':mix={s:.2f}")

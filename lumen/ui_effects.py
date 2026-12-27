@@ -320,6 +320,7 @@ class EffectsPanelMixin:
         self.effect_search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.effect_search.setAccessibleName(tr('Search effects, transitions or FX plugins…'))
         self.effect_search.textChanged.connect(self._populate_effect_gallery)
+        self.effect_search.textChanged.connect(self._populate_live_fx_gallery)
         fx_top.addWidget(fx_heading)
         fx_top.addWidget(self.effect_search, 1)
         outer.addLayout(fx_top)
@@ -328,6 +329,7 @@ class EffectsPanelMixin:
         self._effect_category = 'all'
         self._effect_cat_specs = (
             ('all', 'All', None),
+            ('live_fx', 'Live FX', set()),
             ('video_fx', 'Video FX', {
                 'blur', 'vignette', 'film_grain', 'rgb_split', 'directional_blur',
                 'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic',
@@ -370,7 +372,35 @@ class EffectsPanelMixin:
         self.effects_clip_label.hide()
         layout.addWidget(self.effects_clip_label)
 
-        # Inline CapCut Transitions view (visible when 'Transitions' category is active)
+        # Inline Live FX direct-mount panel (visible when 'Live FX' category is active)
+        self.live_fx_panel = QWidget()
+        lfx_vbox = QVBoxLayout(self.live_fx_panel)
+        lfx_vbox.setContentsMargins(0, 0, 0, 0)
+        lfx_vbox.setSpacing(5)
+        self.live_fx_gallery = AssetGallery('liveFxGallery', min_cell_w=88, max_rows=3)
+        self.live_fx_gallery.setAccessibleName(tr('Live FX'))
+        self.live_fx_gallery.addRequested.connect(self._apply_selected_live_fx_node)
+        self.live_fx_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_live_fx_node())
+        lfx_vbox.addWidget(self.live_fx_gallery)
+        lfx_cta_row = QHBoxLayout()
+        lfx_cta_row.setContentsMargins(0, 0, 0, 0)
+        lfx_cta_row.setSpacing(4)
+        self.live_fx_apply_button = self._button(tr('Mount Live FX to clip'), self._apply_selected_live_fx_node, True)
+        self.live_fx_apply_button.setMinimumWidth(0)
+        self.live_fx_apply_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.live_fx_studio_button = self._button(tr('Live FX Studio…'), lambda: self.open_live_fx_stack_dialog(0))
+        self.live_fx_studio_button.setObjectName('soundCatChip')
+        self.live_fx_studio_button.setMinimumWidth(0)
+        self.live_fx_studio_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lfx_cta_row.addWidget(self.live_fx_apply_button, 1)
+        lfx_cta_row.addWidget(self.live_fx_studio_button, 1)
+        lfx_vbox.addLayout(lfx_cta_row)
+        self._populate_live_fx_gallery()
+        locale_events.changed.connect(self._populate_live_fx_gallery)
+        self.live_fx_panel.hide()
+        layout.addWidget(self.live_fx_panel)
+
+        # Inline Transitions gallery view (visible when 'Transitions' category is active)
         self.effects_transitions_panel = QWidget()
         tr_vbox = QVBoxLayout(self.effects_transitions_panel)
         tr_vbox.setContentsMargins(0, 0, 0, 0)
@@ -686,22 +716,89 @@ class EffectsPanelMixin:
             pill.blockSignals(True)
             pill.setChecked(cat_key == key)
             pill.blockSignals(False)
+        is_lfx = key == 'live_fx'
         is_tr = key == 'transitions'
         is_ae = key == 'ae_plugins'
+        if hasattr(self, 'live_fx_panel'):
+            self.live_fx_panel.setVisible(is_lfx)
         if hasattr(self, 'effects_transitions_panel'):
             self.effects_transitions_panel.setVisible(is_tr)
         if hasattr(self, 'ae_plugins_panel'):
             self.ae_plugins_panel.setVisible(is_ae)
         if hasattr(self, 'effects_controls'):
-            self.effects_controls.setVisible(not is_tr and not is_ae)
+            self.effects_controls.setVisible(not is_lfx and not is_tr and not is_ae)
         if hasattr(self, 'effect_cta_bar'):
-            self.effect_cta_bar.setVisible(not is_tr and not is_ae)
-        if is_tr:
+            self.effect_cta_bar.setVisible(not is_lfx and not is_tr and not is_ae)
+        if is_lfx:
+            self._populate_live_fx_gallery()
+        elif is_tr:
             self._populate_inline_transition_gallery()
         elif is_ae:
             self._populate_ae_plugin_gallery()
         else:
             self._populate_effect_gallery()
+
+    def _populate_live_fx_gallery(self, *_):
+        if not hasattr(self, 'live_fx_gallery'):
+            return
+        from .live_fx_stack import LIVE_FX_KINDS
+        from .ui_inline_live_fx import node_short_label
+        icon_map = {
+            'cst_transform': 'saturation_boost',
+            'lens_undistort': 'fisheye_lens',
+            'camera_shake': 'directional_blur',
+            'retro_glitch': 'vhs_retro',
+            'callout_loupe': 'sharpen',
+            'bokeh_tilt_shift': 'dream_glow',
+            'watermark': 'vignette',
+            'portrait_makeup': 'portrait_glow',
+        }
+        cur = ''
+        cur_item = self.live_fx_gallery.currentItem()
+        if cur_item is not None:
+            cur = str(cur_item.data(Qt.ItemDataRole.UserRole) or '')
+        query = (self.effect_search.text().strip().casefold() if hasattr(self, 'effect_search') else '')
+        self.live_fx_gallery.blockSignals(True)
+        self.live_fx_gallery.clear()
+        for idx, (kind, full_desc) in enumerate(LIVE_FX_KINDS):
+            short = node_short_label(kind)
+            if query and query not in short.casefold() and query not in full_desc.casefold() and query not in kind.casefold():
+                continue
+            item = QListWidgetItem(effect_card_icon(icon_map.get(kind, 'dream_glow')), short)
+            item.setData(Qt.ItemDataRole.UserRole, kind)
+            item.setToolTip(f'{tr(full_desc)}\n{tr("Double-click or click + to mount non-destructive Live FX onto selected clip")}')
+            self.live_fx_gallery.addItem(item)
+            if kind == cur:
+                self.live_fx_gallery.setCurrentRow(self.live_fx_gallery.count() - 1)
+        if self.live_fx_gallery.currentRow() < 0 and self.live_fx_gallery.count():
+            self.live_fx_gallery.setCurrentRow(0)
+        self.live_fx_gallery.blockSignals(False)
+        self.live_fx_gallery.reflow()
+
+    def _apply_selected_live_fx_node(self, *_):
+        item = self.live_fx_gallery.currentItem() if hasattr(self, 'live_fx_gallery') else None
+        if item is None:
+            return
+        kind = str(item.data(Qt.ItemDataRole.UserRole) or '')
+        if not kind:
+            return
+        clip = self.selected_parameter_clip()
+        media = next((m for m in self.project.media if clip and m.id == clip.media_id), None)
+        if clip is None or media is None or not media.has_video or not self.project.is_video_track(clip.track):
+            self.statusBar().showMessage(tr('Select a picture clip on the timeline.'), 5000)
+            return
+        from .live_fx_stack import LiveFxNode, LiveFxStack
+        from .ui_inline_live_fx import node_short_label
+        cur_stack = getattr(clip, 'live_fx_stack', None)
+        base = cur_stack if isinstance(cur_stack, LiveFxStack) else LiveFxStack()
+        new_stack = base.with_added(LiveFxNode(kind=kind))
+        self.edit(lambda: self.editor.update_clip(clip.id, live_fx_stack=new_stack))
+        if hasattr(self, '_refresh_canvas_fx_overlay'):
+            self._refresh_canvas_fx_overlay()
+        self.statusBar().showMessage(
+            tr('Mounted Live FX "{name}" onto clip (1 Undo).', name=node_short_label(kind)),
+            4500,
+        )
 
     def _populate_inline_transition_gallery(self, *_):
         if not hasattr(self, 'effects_transition_gallery'):

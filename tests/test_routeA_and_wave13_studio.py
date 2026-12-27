@@ -206,6 +206,16 @@ def test_wave13_animated_charts_and_travel_map(tmp_path: Path):
 
     mp4 = render_animated_chart_mp4('travel_map', 'Asia Flight', rows, tmp_path / 'map.mp4', width=320, height=180, fps=20.0, duration_sec=1.0)
     assert probe(mp4).has_video
+    # Verify the encoder received the last frame before EOF, including its hold.
+    decoded = subprocess.check_output([
+        ffmpeg_binary(), '-v', 'error', '-nostdin', '-i', str(mp4),
+        '-map', '0:v:0', '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+    ], timeout=30)
+    frames = np.frombuffer(decoded, np.uint8).reshape(20, 180, 320, 3)
+    for index, progress in ((0, 0.0), (19, 1.0)):
+        expected = render_animated_chart_frame_rgb(
+            'travel_map', 'Asia Flight', rows, progress, width=320, height=180)
+        assert np.mean(np.abs(frames[index].astype(np.float32) - expected)) < 6.0
 
 
 # --- Wave 13.3: Kinetic Typography & Parametric JSON Templates ---
@@ -264,7 +274,12 @@ def test_wave13_waveform_rubberband_envelope():
     w.set_points(pts)
     w.resize(420, 150)
     pix = w.grab()
-    assert pix.width() == 420 and pix.height() == 150
+    # Cocoa captures physical pixels, while the editor is sized in logical pixels.
+    assert (w.width(), w.height()) == (420, 150)
+    assert pix.devicePixelRatio() == w.devicePixelRatioF()
+    assert (pix.width(), pix.height()) == (
+        round(420 * w.devicePixelRatioF()), round(150 * w.devicePixelRatioF())
+    )
 
 
 # --- Wave 13.6: 5.1 Cinema Surround Sound Panner & 6-Channel Master ---

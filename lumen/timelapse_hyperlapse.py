@@ -142,7 +142,6 @@ def render_video_hyperlapse(
             written += 1
             if progress and total_src > 0:
                 progress(min(0.95, src_read / float(total_src)))
-        proc.stdin.close()
         _, err = proc.communicate(timeout=180)
         if proc.returncode != 0 or written == 0:
             raise RuntimeError(f'Hyperlapse encode failed: {err.decode("utf-8", "replace")[:200]}')
@@ -235,7 +234,6 @@ def render_photo_timelapse(
             written += 1
             if progress:
                 progress(0.95 * (idx + 1) / total)
-        proc.stdin.close()
         _, err = proc.communicate(timeout=180)
         if proc.returncode != 0 or written == 0:
             raise RuntimeError(f'Photo time-lapse encode failed: {err.decode("utf-8", "replace")[:200]}')

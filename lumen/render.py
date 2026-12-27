@@ -1,7 +1,7 @@
 """One FFmpeg timeline compiler for playback, still previews, and delivery."""
 from __future__ import annotations
 from .audio_components import clip_emits_source_audio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from dataclasses import asdict, replace
 from fractions import Fraction
@@ -1408,20 +1408,32 @@ class RenderEngine:
                         '-r', rate, '-i', 'pipe:0',
                         '-c:v', 'ffv1', '-level', '1', str(tmp),
                     ]
-                    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                    check_cancel = _cancel_check(cancel)
+                    check_cancel()
                     try:
-                        assert proc.stdin is not None
-                        for frame_idx in range(local_start, local_end):
-                            if cancel is not None and cancel():
-                                proc.kill()
-                                raise RenderCancelled('Render cancelled.')
-                            alpha = rasterize_bezier_mask(mask, width, height, local_frame=frame_idx)
-                            gray = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
-                            proc.stdin.write(gray.tobytes())
-                        proc.stdin.close()
-                        _, err = proc.communicate(timeout=max(30, self.timeout))
-                        if proc.returncode != 0:
-                            raise RenderError(f'Failed to encode animated Bezier mask: {err.decode("utf-8", "replace")[:200]}')
+                        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                        try:
+                            with subprocess.EncoderJob() as job:
+                                job.watch(proc)
+                                assert proc.stdin is not None
+                                for frame_idx in range(local_start, local_end):
+                                    check_cancel()
+                                    alpha = rasterize_bezier_mask(mask, width, height, local_frame=frame_idx)
+                                    check_cancel()
+                                    gray = np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)
+                                    proc.stdin.write(gray.tobytes())
+                                _, err = proc.communicate(timeout=max(30, self.timeout))
+                                check_cancel()
+                                if proc.returncode != 0:
+                                    raise RenderError(f'Failed to encode animated Bezier mask: {err.decode("utf-8", "replace")[:200]}')
+                        finally:
+                            # On cancellation the job has reaped FFmpeg. Do not let a
+                            # pending buffered write mask the original exception.
+                            if proc.stderr is not None:
+                                proc.stderr.close()
+                            if proc.stdin is not None and not proc.stdin.closed:
+                                with suppress(BrokenPipeError):
+                                    proc.stdin.close()
                         os.replace(tmp, target)
                     finally:
                         if tmp.exists():

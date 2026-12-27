@@ -189,7 +189,6 @@ def render_kinetic_typography_mp4(spec: KineticTemplateSpec, output_mp4: str | P
     assert proc.stdin is not None
     for idx in range(total):
         proc.stdin.write(np.ascontiguousarray(render_kinetic_frame_rgb(spec_n, idx)).tobytes())
-    proc.stdin.close()
     _, err = proc.communicate(timeout=180)
     if proc.returncode != 0:
         raise RuntimeError(f'Kinetic typography encode failed: {err.decode("utf-8", "replace")[:200]}')

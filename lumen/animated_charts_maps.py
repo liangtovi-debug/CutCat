@@ -263,7 +263,6 @@ def render_animated_chart_mp4(
             travel_preset=travel_preset, accent_hex=accent_hex,
         )
         proc.stdin.write(np.ascontiguousarray(frame).tobytes())
-    proc.stdin.close()
     _, err = proc.communicate(timeout=180)
     if proc.returncode != 0:
         raise RuntimeError(f'Animated chart/map encode failed: {err.decode("utf-8", "replace")[:200]}')

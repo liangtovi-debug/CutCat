@@ -27,7 +27,7 @@ def find_iscc() -> str | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--source-dir', type=Path, default=ROOT / 'dist' / 'CutCat Studio')
-    ap.add_argument('--version', default='0.9.0-beta.10')
+    ap.add_argument('--version', default='0.9.0-beta.11')
     args = ap.parse_args()
     if sys.platform != 'win32':
         ap.error('Windows installer builder must be run on Windows.')

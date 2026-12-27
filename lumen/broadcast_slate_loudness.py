@@ -203,7 +203,6 @@ def render_broadcast_slate_mp4(cfg: BroadcastSlateConfig, output_mp4: str | Path
         for idx in range(total_frames):
             frame = static_bars if static_bars is not None else render_clapperboard_frame_rgb(cfg_n, frame_idx=idx)
             proc.stdin.write(np.ascontiguousarray(frame).tobytes())
-        proc.stdin.close()
         _, err = proc.communicate(timeout=120)
         if proc.returncode != 0:
             raise RuntimeError(f'Slate encode failed: {err.decode("utf-8", "replace")[:200]}')

@@ -252,7 +252,8 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Optical-Flow Super Slow-Motion (2x / 4x / 8x) & Dialogue Patch…'), 'super slow motion optical flow interpolation voice patch 慢动作 补帧 错字补录', lambda: window.open_wave14_pro_lab_dialog(3)),
         (tr('Curated Offline Project Template Hub (12 Production Blueprints)…'), 'project template hub vlog podcast shorts cinema 模板中心 一键套用 工程模板', lambda: window.open_wave14_pro_lab_dialog(4)),
         (tr('Smart Background Render Cache Manager (Red / Blue Bar)…'), 'smart render cache background pre-render red blue bar 智能 后台 预渲染 缓存 红蓝条', lambda: window.open_neural_cache_hub_dialog(0)),
-        (tr('DirectML / ONNX Neural GPU Acceleration Hub (RIFE / LaMa / RNNoise)…'), 'directml onnx neural gpu rife lama rnnoise acceleration 神经网络 显卡加速 模型', lambda: window.open_neural_cache_hub_dialog(1)),
+        (tr('DirectML / ONNX Neural GPU Acceleration Hub (RIFE / LaMa / RNNoise)…'), 'directml onnx neural gpu rife lama esrgan rnnoise acceleration benchmark 神经网络 显卡加速 模型 测速', lambda: window.open_neural_cache_hub_dialog(1)),
+        (tr('One-Click Multi-Platform Publish Kit (MP4 + 16:9 & 9:16 Covers + SRT + Chapters)…'), 'publish kit cover thumbnail 16:9 9:16 srt chapters bundle 发布包 封面 章节 字幕 打包', window.open_publish_kit_dialog),
     ]
 
 

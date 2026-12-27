@@ -329,19 +329,20 @@ class EffectsPanelMixin:
         self._effect_category = 'all'
         self._effect_cat_specs = (
             ('all', 'All', None),
+            ('favorites', '★', None),
             ('live_fx', 'Live FX', set()),
-            ('video_fx', 'Video FX', {
+            ('video_fx', 'FX Video', {
                 'blur', 'vignette', 'film_grain', 'rgb_split', 'directional_blur',
                 'dream_glow', 'vhs_retro', 'neon_edge', 'pixel_mosaic',
                 'fisheye_lens', 'ghost_trail', 'mirror_split',
                 'sepia_tone', 'monochrome', 'sharpen', 'saturation_boost', 'negative',
             }),
-            ('portrait_fx', 'Portrait FX', {
+            ('portrait_fx', 'FX Portrait', {
                 'chroma_key_green', 'chroma_key_blue', 'chroma_key:#00b140',
                 'portrait_glow', 'portrait_silhouette', 'portrait_cutout',
             }),
             ('transitions', 'Transitions', set()),
-            ('ae_plugins', 'FX Plugins', set()),
+            ('ae_plugins', 'FX Plug', set()),
         )
         cat_row = QHBoxLayout()
         cat_row.setContentsMargins(0, 0, 0, 0)
@@ -352,11 +353,15 @@ class EffectsPanelMixin:
             pill.setObjectName('soundCatChip')
             pill.setCheckable(True)
             pill.setChecked(key == 'all')
-            pill.setMinimumWidth(0)
-            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            if key == 'favorites':
+                pill.setFixedWidth(26)
+                pill.setToolTip(tr('★ Favorites & Recently Used'))
+            else:
+                pill.setMinimumWidth(0)
+                pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             pill.setCursor(Qt.CursorShape.PointingHandCursor)
             pill.clicked.connect(lambda _=False, k=key: self._select_effect_category(k))
-            cat_row.addWidget(pill, 1)
+            cat_row.addWidget(pill, 0 if key == 'favorites' else 1)
             self.effect_cat_buttons[key] = pill
         outer.addLayout(cat_row)
 
@@ -381,6 +386,8 @@ class EffectsPanelMixin:
         self.live_fx_gallery.setAccessibleName(tr('Live FX'))
         self.live_fx_gallery.addRequested.connect(self._apply_selected_live_fx_node)
         self.live_fx_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_live_fx_node())
+        self.live_fx_gallery.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.live_fx_gallery.customContextMenuRequested.connect(lambda pt: self._open_fx_favorite_menu(self.live_fx_gallery, 'live_fx', pt))
         lfx_vbox.addWidget(self.live_fx_gallery)
         lfx_cta_row = QHBoxLayout()
         lfx_cta_row.setContentsMargins(0, 0, 0, 0)
@@ -527,6 +534,8 @@ class EffectsPanelMixin:
         self.effect_gallery = AssetGallery('effectGallery', min_cell_w=80, max_cols=3, outer_scroll=scroll)
         self.effect_gallery.setAccessibleName(tr('Effect library'))
         self.effect_gallery.addRequested.connect(self.add_clip_effect)
+        self.effect_gallery.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.effect_gallery.customContextMenuRequested.connect(lambda pt: self._open_fx_favorite_menu(self.effect_gallery, 'effects', pt))
         self._populate_effect_gallery()
         self.effect_gallery.currentRowChanged.connect(self._on_effect_gallery_selected)
         self.effect_gallery.itemDoubleClicked.connect(lambda *_: self.add_clip_effect())
@@ -760,11 +769,14 @@ class EffectsPanelMixin:
         query = (self.effect_search.text().strip().casefold() if hasattr(self, 'effect_search') else '')
         self.live_fx_gallery.blockSignals(True)
         self.live_fx_gallery.clear()
+        from .asset_favorites import default_favorites_store
+        fav_store = default_favorites_store()
         for idx, (kind, full_desc) in enumerate(LIVE_FX_KINDS):
             short = node_short_label(kind)
             if query and query not in short.casefold() and query not in full_desc.casefold() and query not in kind.casefold():
                 continue
-            item = QListWidgetItem(effect_card_icon(icon_map.get(kind, 'dream_glow')), short)
+            label = f'★ {short}' if fav_store.is_favorite('live_fx', kind) else short
+            item = QListWidgetItem(effect_card_icon(icon_map.get(kind, 'dream_glow')), label)
             item.setData(Qt.ItemDataRole.UserRole, kind)
             item.setToolTip(f'{tr(full_desc)}\n{tr("Double-click or click + to mount non-destructive Live FX onto selected clip")}')
             self.live_fx_gallery.addItem(item)
@@ -774,6 +786,23 @@ class EffectsPanelMixin:
             self.live_fx_gallery.setCurrentRow(0)
         self.live_fx_gallery.blockSignals(False)
         self.live_fx_gallery.reflow()
+
+    def _open_fx_favorite_menu(self, gallery, bucket: str, pt):
+        item = gallery.itemAt(pt)
+        if item is None:
+            return
+        key = str(item.data(Qt.ItemDataRole.UserRole) or '')
+        if not key:
+            return
+        from .asset_favorites import default_favorites_store
+        store = default_favorites_store()
+        starred = store.is_favorite(bucket, key)
+        menu = QtWidgets.QMenu(gallery)
+        act = menu.addAction(tr('Remove from ★ Favorites') if starred else tr('Add to ★ Favorites'))
+        if menu.exec(gallery.viewport().mapToGlobal(pt)) is act:
+            store.toggle_favorite(bucket, key)
+            self._populate_effect_gallery()
+            self._populate_live_fx_gallery()
 
     def _apply_selected_live_fx_node(self, *_):
         item = self.live_fx_gallery.currentItem() if hasattr(self, 'live_fx_gallery') else None
@@ -787,8 +816,10 @@ class EffectsPanelMixin:
         if clip is None or media is None or not media.has_video or not self.project.is_video_track(clip.track):
             self.statusBar().showMessage(tr('Select a picture clip on the timeline.'), 5000)
             return
+        from .asset_favorites import default_favorites_store
         from .live_fx_stack import LiveFxNode, LiveFxStack
         from .ui_inline_live_fx import node_short_label
+        default_favorites_store().record_recent('live_fx', kind)
         cur_stack = getattr(clip, 'live_fx_stack', None)
         base = cur_stack if isinstance(cur_stack, LiveFxStack) else LiveFxStack()
         new_stack = base.with_added(LiveFxNode(kind=kind))
@@ -1077,20 +1108,32 @@ class EffectsPanelMixin:
                 break
         cur_kind = self.effect_kind.currentData() or ''
         query = (self.effect_search.text().strip().casefold() if hasattr(self, 'effect_search') else '')
+        from .asset_favorites import default_favorites_store
+        fav_store = default_favorites_store()
+        fav_only = getattr(self, '_effect_category', 'all') == 'favorites'
+        fav_set = set(fav_store.list_favorites('effects'))
+        rec_set = set(fav_store.list_recent('effects'))
         self.effect_gallery.blockSignals(True)
         self.effect_gallery.clear()
         matched_row = -1
         for i in range(self.effect_kind.count()):
             full = self.effect_kind.itemText(i)
             kind = self.effect_kind.itemData(i) or ''
-            if allowed is not None and kind not in allowed:
+            if fav_only:
+                if fav_set:
+                    if kind not in fav_set:
+                        continue
+                elif rec_set and kind not in rec_set:
+                    continue
+            elif allowed is not None and kind not in allowed:
                 continue
             short = self._card_label(kind)
             if query and query not in str(short).casefold() and query not in str(full).casefold() and query not in kind.casefold():
                 continue
-            item = QListWidgetItem(effect_card_icon(kind), short)
+            card_title = f'★ {short}' if kind in fav_set else short
+            item = QListWidgetItem(effect_card_icon(kind), card_title)
             item.setData(Qt.ItemDataRole.UserRole, kind)
-            item.setToolTip(f'{full}\n{tr("Double-click to add to selected clip")}')
+            item.setToolTip(f'{full}\n{tr("Double-click to add to selected clip · Right-click to ★ Favorite")}')
             self.effect_gallery.addItem(item)
             if kind == cur_kind:
                 matched_row = self.effect_gallery.count() - 1
@@ -1673,6 +1716,9 @@ class EffectsPanelMixin:
             'saturation_boost': 0.45, 'negative': 1.0,
         }
         amount = 0.35 if parse_chroma_key_color(kind) is not None else defaults.get(kind, 0.4)
+        from .asset_favorites import default_favorites_store
+        if kind:
+            default_favorites_store().record_recent('effects', str(kind))
         effect = ClipEffect(id=uuid4().hex, kind=kind, amount=amount, enabled=True)
         revision = self.revision
         self.edit(lambda: self.editor.add_effect(clip.id, effect))

@@ -20,6 +20,39 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 DEFAULT_SMART_CACHE_DIR = Path.home() / '.cutcat' / 'render_cache'
 
+_ACTIVE_CACHE_LOCK = threading.Lock()
+_ACTIVE_CACHE_MANAGER: 'SmartRenderCacheManager | None' = None
+
+
+def register_active_cache_manager(manager: 'SmartRenderCacheManager | None') -> None:
+    """Register the active workspace SmartRenderCacheManager so live playback bypasses heavy FX on Blue clips."""
+    global _ACTIVE_CACHE_MANAGER
+    with _ACTIVE_CACHE_LOCK:
+        _ACTIVE_CACHE_MANAGER = manager
+
+
+def active_cache_manager() -> 'SmartRenderCacheManager | None':
+    with _ACTIVE_CACHE_LOCK:
+        return _ACTIVE_CACHE_MANAGER
+
+
+def resolve_cached_segment_for_clip(
+    project: Any,
+    clip: Any,
+    media: Any,
+    manager: 'SmartRenderCacheManager | None' = None,
+) -> Path | None:
+    """Return the fingerprint-verified cached MP4 for a Blue heavy clip, or None if not cached/disabled."""
+    mgr = manager if manager is not None else active_cache_manager()
+    if mgr is None or not mgr.enabled or clip is None or media is None:
+        return None
+    if not clip_needs_smart_cache(clip):
+        return None
+    fp = clip_cache_fingerprint(clip, media, project, max_height=mgr.max_height)
+    if mgr.has_valid_cache(fp):
+        return mgr.cache_path_for(fp)
+    return None
+
 CACHE_STATE_CLEAN = 'clean'
 CACHE_STATE_NEEDS = 'needs_cache'
 CACHE_STATE_RENDERING = 'rendering'
@@ -398,6 +431,7 @@ class SmartRenderCacheController(QObject):
     def __init__(self, manager: SmartRenderCacheManager | None = None, *, idle_ms: int = 2000, parent=None):
         super().__init__(parent)
         self.manager = manager or SmartRenderCacheManager()
+        register_active_cache_manager(self.manager)
         self._project = None
         self._worker: _SmartCacheWorker | None = None
         self._spans: list[SmartRenderSpan] = []

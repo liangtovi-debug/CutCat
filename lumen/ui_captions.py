@@ -386,24 +386,19 @@ class CaptionPanelMixin:
         layout.addWidget(self.caption_quick_tools)
 
         from .ui_studio_widgets import CollapsibleDrawer
-        from .title_templates import TITLE_TEMPLATES
-        from PySide6.QtWidgets import QGridLayout
-        self.title_templates_drawer = CollapsibleDrawer(tr('Title & Lower-Third Templates (12)'), expanded=False)
-        tpl_grid = QGridLayout()
-        tpl_grid.setContentsMargins(0, 2, 0, 2)
-        tpl_grid.setSpacing(4)
-        for idx, tpl in enumerate(TITLE_TEMPLATES):
-            btn = QPushButton(tr(tpl.name))
-            btn.setObjectName('soundCatChip')
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            btn.setStyleSheet(
-                f'QPushButton {{ border-left: 3px solid {tpl.badge_color}; text-align: left; padding: 4px 6px; font-size: 8pt; }}'
-            )
-            btn.setToolTip(tr('Insert "{name}" title template at playhead', name=tr(tpl.name)))
-            btn.clicked.connect(lambda _c=False, t=tpl: self.insert_title_template(t))
-            tpl_grid.addWidget(btn, idx // 2, idx % 2)
-        self.title_templates_drawer.body_layout.addLayout(tpl_grid)
+        from .fancy_title_cards import ALL_FANCY_TITLE_STYLES, render_title_style_icon
+        self.title_templates_drawer = CollapsibleDrawer(tr('Fancy Title & Subtitle Styles (24)'), expanded=True)
+        self.fancy_title_gallery = AssetGallery('fancyTitleGallery', min_cell_w=92, max_rows=3)
+        self.fancy_title_gallery.setAccessibleName(tr('Fancy Title & Subtitle Styles (24)'))
+        self._fancy_title_map = {tpl.key: tpl for tpl in ALL_FANCY_TITLE_STYLES}
+        for tpl in ALL_FANCY_TITLE_STYLES:
+            item = QListWidgetItem(render_title_style_icon(tpl), tr(tpl.name))
+            item.setData(Qt.ItemDataRole.UserRole, tpl.key)
+            item.setToolTip(tr('Insert "{name}" title template at playhead', name=tr(tpl.name)))
+            self.fancy_title_gallery.addItem(item)
+        self.fancy_title_gallery.addRequested.connect(self._insert_selected_fancy_title)
+        self.fancy_title_gallery.itemDoubleClicked.connect(lambda *_: self._insert_selected_fancy_title())
+        self.title_templates_drawer.body_layout.addWidget(self.fancy_title_gallery)
         layout.addWidget(self.title_templates_drawer)
         find_row = QHBoxLayout()
         self.caption_find = _CaptionFindLineEdit()
@@ -1886,20 +1881,37 @@ class CaptionPanelMixin:
                 self.tts_status.setText(tr('Inserted full voice ({duration:.6f}s): {path}', duration=media.duration, path=media.path))
         self.update_playback_controls()
 
+    def _insert_selected_fancy_title(self, *_):
+        item = self.fancy_title_gallery.currentItem() if hasattr(self, 'fancy_title_gallery') else None
+        if item is None:
+            return
+        tpl = getattr(self, '_fancy_title_map', {}).get(str(item.data(Qt.ItemDataRole.UserRole) or ''))
+        if tpl is not None:
+            self.insert_title_template(tpl)
+
     def insert_title_template(self, tpl):
         """Insert a styled Title Card / Lower-Third template at the current playhead in 1 Undo."""
+        from dataclasses import fields
         from .i18n import get_locale
+        from .model import CaptionStyle
         fps = max(1, int(round(float(self.project.fps))))
         start = max(0, int(self.timeline.playhead))
         dur = max(1, int(round(tpl.duration_sec * fps)))
         is_zh = str(get_locale()).lower().startswith('zh')
         text = tpl.sample_zh if is_zh else tpl.sample_en
         lang = 'zh' if is_zh else 'en'
-        style_kwargs = dict(tpl.style_overrides)
+        valid_fields = {f.name for f in fields(CaptionStyle)}
+        raw_ov = dict(tpl.style_overrides)
+        if 'outline' in raw_ov and 'outline_width' not in raw_ov:
+            raw_ov['outline_width'] = raw_ov.pop('outline')
+        if raw_ov.get('animation') == 'pop':
+            raw_ov['animation'] = 'pop_in'
+        style_kwargs = {k: v for k, v in raw_ov.items() if k in valid_fields}
 
         def _commit():
             cap = self.editor.add_caption(start, dur, text, language=lang)
-            self.editor.set_caption_style(**style_kwargs)
+            if style_kwargs:
+                self.editor.update_caption_style(**style_kwargs)
             return cap
 
         cap = self.edit(_commit)

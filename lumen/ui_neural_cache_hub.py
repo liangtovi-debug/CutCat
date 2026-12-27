@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from .i18n import tr
 from .neural_onnx_bridge import (
     DEFAULT_NEURAL_MODEL_DIR, NEURAL_MODEL_SLOTS, detect_onnx_runtime_status,
-    discover_neural_models, import_neural_model,
+    discover_neural_models, import_neural_model, run_neural_hardware_benchmark,
 )
 from .smart_render_cache import (
     CACHE_STATE_CACHED, CACHE_STATE_CLEAN, CACHE_STATE_COLORS,
@@ -239,15 +239,32 @@ class NeuralCacheHubDialog(QDialog):
         layout.addWidget(self.neural_table, 1)
 
         row_b = QHBoxLayout()
+        btn_bench = QPushButton(tr('Run Live Hardware Benchmark'))
+        btn_bench.clicked.connect(self._run_hardware_benchmark)
         btn_rescan = QPushButton(tr('Rescan Model Folder'))
         btn_rescan.clicked.connect(self._refresh_neural_panel)
         btn_open_dir = QPushButton(tr('Open Models Folder'))
         btn_open_dir.clicked.connect(self._open_models_dir)
+        row_b.addWidget(btn_bench)
         row_b.addWidget(btn_rescan)
         row_b.addWidget(btn_open_dir)
         row_b.addStretch(1)
         layout.addLayout(row_b)
+
+        self.bench_lbl = QLabel(tr('Click "Run Live Hardware Benchmark" to measure 1080p Live CST, Optical Flow & DirectML GPU latency.'))
+        self.bench_lbl.setWordWrap(True)
+        self.bench_lbl.setStyleSheet('color: #A7F3D0; font-family: Consolas, monospace; font-size: 8pt; padding: 4px 2px;')
+        layout.addWidget(self.bench_lbl)
         return tab
+
+    def _run_hardware_benchmark(self):
+        self.bench_lbl.setText(tr('Running live 1080p CST / Optical Flow / ONNX benchmark…'))
+        try:
+            res = run_neural_hardware_benchmark()
+            self.bench_lbl.setText(res.summary_text)
+            self.status_lbl.setText(tr('Hardware benchmark complete: 1080p Live CST {ms:.1f} ms ({fps:.1f} fps).', ms=res.lut_1080p_ms, fps=res.lut_1080p_fps))
+        except Exception as exc:
+            self.bench_lbl.setText(str(exc))
 
     def _refresh_neural_panel(self):
         rt = detect_onnx_runtime_status()

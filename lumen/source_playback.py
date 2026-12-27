@@ -1154,6 +1154,18 @@ def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, be
                 pixels = _apply_live_beauty_rgb24(pixels, width, height, active_beauty)
             except Exception:
                 pass
+        active_fx_stack = getattr(span.clip, 'live_fx_stack', None)
+        if active_fx_stack is not None and active_fx_stack.has_active_nodes():
+            try:
+                from .live_fx_stack import apply_live_fx_stack_rgb24
+                pixels = apply_live_fx_stack_rgb24(
+                    pixels, width, height, active_fx_stack,
+                    frame_idx=max(0, int(frame) - span.clip.start),
+                    fps=float(project.fps),
+                    total_frames=max(1, span.clip.duration),
+                )
+            except Exception:
+                pass
         if not span.clip.transform.is_identity():
             try:
                 pixels = _apply_live_transform_rgb24(pixels, width, height, span.clip.transform, project.width, project.height)
@@ -1235,6 +1247,18 @@ def capture_crisp_still_frame(
         if active_beauty is not None and active_beauty.is_active():
             try:
                 pixels = _apply_live_beauty_rgb24(pixels, width, height, active_beauty)
+            except Exception:
+                pass
+        active_fx_stack = getattr(span.clip, 'live_fx_stack', None)
+        if active_fx_stack is not None and active_fx_stack.has_active_nodes():
+            try:
+                from .live_fx_stack import apply_live_fx_stack_rgb24
+                pixels = apply_live_fx_stack_rgb24(
+                    pixels, width, height, active_fx_stack,
+                    frame_idx=max(0, int(frame) - span.clip.start),
+                    fps=float(project.fps),
+                    total_frames=max(1, span.clip.duration),
+                )
             except Exception:
                 pass
         if not span.clip.transform.is_identity():

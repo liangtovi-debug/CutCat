@@ -237,6 +237,15 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Subtitle Pro Toolbox (SRT / VTT / ASS / Shift / FPS / QC)…'), 'subtitle srt vtt ass shift fps retime qc 字幕 转换 平移 帧率 质检', lambda: window.open_finishing_toolbox_dialog(0)),
         (tr('Broadcast SMPTE Color Bars, Film Slate & Batch Loudness QC…'), 'smpte color bars slate clapper 2-pop lufs loudness 彩条 场记板 响度 质检', lambda: window.open_finishing_toolbox_dialog(1)),
         (tr('Smart Sharpest-Keyframe Extractor & MediaInfo Contact Sheet…'), 'keyframe sharpest still contact sheet mediainfo 选帧 缩略图墙 封面', lambda: window.open_finishing_toolbox_dialog(2)),
+        (tr('Live Non-Destructive Timeline Clip FX Stack (Real-Time Nodes)…'), 'live fx stack non destructive timeline real time nodes 非破坏 实时特效栈', lambda: window.open_live_fx_stack_dialog(0)),
+        (tr('Portrait Digital Makeup, Hair Tint & Eye Catchlight Studio…'), 'portrait makeup lipstick blush eyeshadow hair tint catchlight 彩妆 口红 腮红 发色 眼神光', lambda: window.open_live_fx_stack_dialog(1)),
+        (tr('Auto-Speaker Podcast / Interview Multicam Switcher…'), 'auto speaker podcast interview multicam switch 播客 多机位 自动切机位 说话人', lambda: window.open_creator_motion_wave13_dialog(0)),
+        (tr('Animated Data Charts & Travel Map Flight Route Generator…'), 'animated chart bar race line graph travel map route 数据图表 柱状图 折线图 地图轨迹', lambda: window.open_creator_motion_wave13_dialog(1)),
+        (tr('Kinetic Typography & Reusable Motion Title Templates…'), 'kinetic typography elastic typewriter wave template 动能文字 动态标题 模板', lambda: window.open_creator_motion_wave13_dialog(2)),
+        (tr('Interactive Waveform Rubber-Band Volume Envelope Editor…'), 'waveform volume envelope rubber band automation 波形 音量包络 折线 自动化', lambda: window.open_audio_review_wave13_dialog(0)),
+        (tr('5.1 Cinema Surround Sound Panner & Multi-Channel Master…'), '5.1 surround sound panner lfe ac3 cinema 环绕声 多声道 低音炮', lambda: window.open_audio_review_wave13_dialog(1)),
+        (tr('One-Click Studio Voice Isolation & Adaptive Speech Cleaner…'), 'voice isolation neural speech clean street noise 人声隔离 降噪 语音净化', lambda: window.open_audio_review_wave13_dialog(2)),
+        (tr('Self-Contained Interactive HTML Client Review Package…'), 'html client review package timecode feedback csv 审片 批注 协作 网页审片', lambda: window.open_audio_review_wave13_dialog(3)),
     ]
 
 

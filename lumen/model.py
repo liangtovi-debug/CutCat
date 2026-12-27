@@ -497,6 +497,7 @@ class Clip:
     enabled: bool = field(default=True, kw_only=True)
     color_label: str = field(default="", kw_only=True)
     optics: Any = field(default=None, kw_only=True)
+    live_fx_stack: Any = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         validate_audio_gain_keyframes(self.audio_gain_keyframes)
@@ -509,6 +510,9 @@ class Clip:
         if isinstance(self.optics, dict):
             from .cinema_optics import CinemaOpticsSettings
             self.optics = CinemaOpticsSettings.from_dict(self.optics)
+        if isinstance(self.live_fx_stack, dict):
+            from .live_fx_stack import LiveFxStack
+            self.live_fx_stack = LiveFxStack.from_dict(self.live_fx_stack)
         if self.time_map is not None:
             validate_time_map(self.time_map)
             self.source_in = self.time_map.source_in
@@ -1311,6 +1315,9 @@ class Project:
             if clip.optics is not None:
                 from .cinema_optics import validate_cinema_optics
                 validate_cinema_optics(clip.optics)
+            if clip.live_fx_stack is not None:
+                from .live_fx_stack import validate_live_fx_stack
+                validate_live_fx_stack(clip.live_fx_stack)
             tracks[clip.track].append(clip)
         for clips in tracks.values():
             ordered = sorted(clips, key=lambda c: c.start)
@@ -1451,6 +1458,10 @@ class Project:
                 serialized.pop("optics", None)
             else:
                 serialized["optics"] = clip.optics.to_dict()
+            if clip.live_fx_stack is None or clip.live_fx_stack.is_default():
+                serialized.pop("live_fx_stack", None)
+            else:
+                serialized["live_fx_stack"] = clip.live_fx_stack.to_dict()
             ser_grade = serialized["grade"]
             if not clip.grade.lut_before_grade:
                 ser_grade.pop('lut_before_grade', None)
@@ -1786,6 +1797,9 @@ class Project:
                 if "optics" in item and item["optics"] is not None:
                     from .cinema_optics import CinemaOpticsSettings
                     item["optics"] = CinemaOpticsSettings.from_dict(item["optics"])
+                if "live_fx_stack" in item and item["live_fx_stack"] is not None:
+                    from .live_fx_stack import LiveFxStack
+                    item["live_fx_stack"] = LiveFxStack.from_dict(item["live_fx_stack"])
                 clip_obj = Clip(**item)
                 clips.append(clip_obj)
             data["clips"] = clips
@@ -4587,7 +4601,7 @@ class Editor:
             "audio_gain_keyframes", "transform", "composite",
             "gain_db", "fade_in", "fade_out",
             "beauty", "frame_interpolation", "mask", "spatial_key",
-            "enabled", "color_label", "optics", "motion_blur_shutter", "audio_fx_rack",
+            "enabled", "color_label", "optics", "live_fx_stack", "motion_blur_shutter", "audio_fx_rack",
         }
         if not updates:
             return []
@@ -4864,6 +4878,9 @@ class Editor:
                 if key == "optics" and isinstance(value, dict):
                     from .cinema_optics import CinemaOpticsSettings
                     value = CinemaOpticsSettings.from_dict(value)
+                if key == "live_fx_stack" and isinstance(value, dict):
+                    from .live_fx_stack import LiveFxStack
+                    value = LiveFxStack.from_dict(value)
                 if key == "motion_keyframes" and isinstance(value, list):
                     value = [ClipMotionKeyframe.from_dict(item) if isinstance(item, dict) else item
                              for item in value]

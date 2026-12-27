@@ -404,12 +404,17 @@ class RenderEngine:
         from .cinema_optics import apply_cinema_optics_rgb, CinemaOpticsSettings
         optics_spec = getattr(clip, 'optics', None)
         optics_spatial = isinstance(optics_spec, CinemaOpticsSettings) and optics_spec.has_spatial_effect()
+        from .live_fx_stack import LiveFxStack, apply_live_fx_stack_rgb
+        live_fx_spec = getattr(clip, 'live_fx_stack', None)
+        live_fx_active = isinstance(live_fx_spec, LiveFxStack) and live_fx_spec.has_active_nodes()
         from .foreground_matting import cutout_spans
         cutouts = cutout_spans(project, clip)
         if beauty_active:
             fingerprint.append((BEAUTY_ALGORITHM, clip.beauty.to_dict()))
         if optics_spatial:
             fingerprint.append(('cinema-optics-v1', optics_spec.to_dict()))
+        if live_fx_active:
+            fingerprint.append(('live-fx-stack-v1', live_fx_spec.to_dict()))
         if cutouts:
             from .foreground_matting import model_path
             model = model_path()
@@ -556,6 +561,23 @@ class RenderEngine:
                         res = _prev(frame_rgb) if _prev is not None else frame_rgb
                         return apply_cinema_optics_rgb(res, _opt)
                     bridge_options['post_grade_transform'] = _with_optics
+                if live_fx_active:
+                    prev_post2 = bridge_options.get('post_grade_transform')
+                    fx_copy = deepcopy(live_fx_spec)
+                    fx_fps = float(project.fps_num / max(1, project.fps_den))
+                    fx_tot = max(1, int(clip.duration))
+                    fx_counter = [0]
+                    def _with_live_fx(frame_rgb, _prev=prev_post2, _stk=fx_copy, _fps=fx_fps, _tot=fx_tot, _cnt=fx_counter):
+                        import numpy as _np
+                        res = _prev(frame_rgb) if _prev is not None else frame_rgb
+                        idx = _cnt[0]
+                        _cnt[0] = idx + 1
+                        if res.dtype != _np.uint8:
+                            u8 = _np.clip(_np.rint(res * _np.float32(255.0)), 0.0, 255.0).astype(_np.uint8)
+                            out_u8 = apply_live_fx_stack_rgb(u8, _stk, frame_idx=idx, fps=_fps, total_frames=_tot)
+                            return out_u8.astype(_np.float32) * _np.float32(1.0 / 255.0)
+                        return apply_live_fx_stack_rgb(res, _stk, frame_idx=idx, fps=_fps, total_frames=_tot)
+                    bridge_options['post_grade_transform'] = _with_live_fx
                 if cutouts:
                     from .foreground_matting import portrait_alpha_transform
                     bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)

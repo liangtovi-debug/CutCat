@@ -64,12 +64,12 @@ def finish_caption_bundle(dist: Path, *, windowed: bool):
     from lumen.caption_runtime import runtime_directory, verify_macos_payload
     origin = runtime_directory().resolve()
     verify_macos_payload(origin)
-    app = dist / 'Cut Cat Studio.app'
+    app = dist / 'LumenEdit-Draft.app'
     if windowed:
         frameworks = app / 'Contents/Frameworks'
         resources = app / 'Contents/Resources/CutCatFriBidi'
     else:
-        frameworks = dist / 'Cut Cat Studio/_internal'
+        frameworks = dist / 'LumenEdit-Draft/_internal'
         resources = frameworks.parent / 'Resources/CutCatFriBidi'
     library = frameworks / 'libfribidi.dylib'
     if library.exists() or library.is_symlink():
@@ -169,8 +169,9 @@ def main() -> int:
     launcher = generated / "lumen_launcher.py"
     launcher.write_text("from lumen.main import main\n\nif __name__ == '__main__':\n    raise SystemExit(main())\n", encoding="utf-8")
     bundler = 'scripts.macos_bundle_inputs' if sys.platform == 'darwin' else 'PyInstaller'
+    bundle_name = "LumenEdit-Draft" if sys.platform == "darwin" else "CutCat Studio"
     command = [sys.executable, "-m", bundler, "--noconfirm", "--clean", "--onedir", "--noupx",
-               "--name", "Cut Cat Studio", "--icon", str(icon), "--paths", str(ROOT),
+               "--name", bundle_name, "--icon", str(icon), "--paths", str(ROOT),
                "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build" / "pyinstaller"),
                "--specpath", str(generated), "--exclude-module", "PyQt5", "--exclude-module", "PyQt6",
                "--exclude-module", "sherpa_onnx", "--exclude-module", "sherpa_onnx_core",
@@ -206,10 +207,10 @@ def main() -> int:
         command.extend(['--add-data', assets + separator + 'lumen/assets', str(launcher)])
         subprocess.run(command, cwd=ROOT, check=True)
     if os.environ.get("CUTCAT_BUNDLE_DML") == "1":
-        verify_dml_payload(ROOT / 'dist' / 'Cut Cat Studio' / '_internal')
+        verify_dml_payload(ROOT / 'dist' / bundle_name / '_internal')
         print("DirectML included for local Windows QA. Review the bundled license and privacy notices before distribution.")
     if os.environ.get("CUTCAT_BUNDLE_PYAV") == "1":
-        verify_pyav_payload(ROOT / 'dist' / 'Cut Cat Studio' / '_internal')
+        verify_pyav_payload(ROOT / 'dist' / bundle_name / '_internal')
         print("PyAV decoder QA only. Do not distribute this build.")
     if validate_source_provenance(capture_source_provenance(ROOT)) != source:
         raise RuntimeError('Source changed while PyInstaller was running; this draft is not verified')

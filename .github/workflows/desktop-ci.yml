@@ -87,11 +87,11 @@ jobs:
       - name: Run packaged runtime smoke (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 12
-        run: python scripts/run_native_smoke.py --executable "build/archived-package/Cut Cat Studio/Cut Cat Studio.exe" --archive dist/CutCat-Studio-Windows.zip --timeout 600
+        run: python scripts/run_native_smoke.py --executable "build/archived-package/CutCat Studio/CutCat Studio.exe" --archive dist/CutCat-Studio-Windows.zip --timeout 600
       - name: Run packaged runtime smoke (macOS)
         if: runner.os == 'macOS'
         timeout-minutes: 12
-        run: python scripts/run_native_smoke.py --executable "build/archived-package/Cut Cat Studio.app/Contents/MacOS/Cut Cat Studio" --archive dist/CutCat-Studio-macOS.tar.gz --timeout 600
+        run: python scripts/run_native_smoke.py --executable build/archived-package/LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft --archive dist/LumenEdit-Draft-macOS.tar.gz --timeout 600
       - name: Capture dependency manifest
         shell: bash
         run: python -m pip freeze > dist/python-dependencies.txt
@@ -102,7 +102,7 @@ jobs:
         with:
           name: lumen-edit-unsigned-draft-${{ matrix.os }}
           path: |
-            dist/CutCat-Studio-macOS.tar.gz
+            dist/LumenEdit-Draft-macOS.tar.gz
             dist/CutCat-Studio-Windows.zip
             dist/python-dependencies.txt
             dist/native-manifest.json

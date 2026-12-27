@@ -130,4 +130,4 @@ def test_invalid_archive_fails_before_app_launch(tmp_path, monkeypatch, missing_
 def test_native_workflow_supplies_each_exact_archive():
     workflow = (Path(__file__).parents[1] / '.github/workflows/desktop-ci.yml').read_text()
     assert '--archive dist/CutCat-Studio-Windows.zip --timeout 600' in workflow
-    assert '--archive dist/CutCat-Studio-macOS.tar.gz --timeout 600' in workflow
+    assert '--archive dist/LumenEdit-Draft-macOS.tar.gz --timeout 600' in workflow

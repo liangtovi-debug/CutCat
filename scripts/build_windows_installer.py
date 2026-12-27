@@ -26,13 +26,13 @@ def find_iscc() -> str | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--source-dir', type=Path, default=ROOT / 'dist' / 'Cut Cat Studio')
+    ap.add_argument('--source-dir', type=Path, default=ROOT / 'dist' / 'CutCat Studio')
     ap.add_argument('--version', default='0.9.0-beta.10')
     args = ap.parse_args()
     if sys.platform != 'win32':
         ap.error('Windows installer builder must be run on Windows.')
     src = args.source_dir.resolve()
-    if not (src / 'Cut Cat Studio.exe').is_file():
+    if not (src / 'CutCat Studio.exe').is_file():
         ap.error(f'Missing frozen app directory: {src}')
     iscc = find_iscc()
     if not iscc:

@@ -192,7 +192,8 @@ def test_native_acceptance_gates_and_budget_not_shortened():
                     'python scripts/write_native_manifest.py'):
         assert command in SOURCE
     assert SOURCE.count('run: python scripts/run_native_smoke.py') == 2
-    assert SOURCE.count('--archive dist/CutCat-Studio-') == 2
+    assert '--archive dist/CutCat-Studio-Windows.zip' in SOURCE
+    assert '--archive dist/LumenEdit-Draft-macOS.tar.gz' in SOURCE
     assert 'python -m pip install -e ".[test,build]"' in SOURCE
 
 

@@ -197,7 +197,7 @@ def test_native_build_selects_platform_icon_without_renaming_app(tmp_path, monke
     assert len(calls) == 1
     command, kwargs = calls[0]
     assert command[command.index('--icon') + 1] == str(icon)
-    assert command[command.index('--name') + 1] == 'Cut Cat Studio'
+    assert command[command.index('--name') + 1] == ('LumenEdit-Draft' if platform == 'darwin' else 'CutCat Studio')
     if platform == 'darwin':
         assert command[command.index('--target-arch') + 1] == 'arm64'
     else:

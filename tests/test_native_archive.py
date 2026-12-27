@@ -13,31 +13,31 @@ spec.loader.exec_module(module)
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS archive modes require POSIX executable bits")
 def test_mac_archive_keeps_executable_and_symlink(tmp_path):
-    app = tmp_path / "LumenEdit-Draft.app"
-    exe = app / "Contents" / "MacOS" / "LumenEdit-Draft"
+    app = tmp_path / "Cut Cat Studio.app"
+    exe = app / "Contents" / "MacOS" / "Cut Cat Studio"
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b"fixture executable")
     exe.chmod(0o755)
     link = app / "Contents" / "runtime-link"
     try:
-        link.symlink_to("MacOS/LumenEdit-Draft")
+        link.symlink_to("MacOS/Cut Cat Studio")
     except OSError:
         pytest.skip("Test host cannot create symlinks")
     target = module.archive_native(tmp_path, "darwin")
     with tarfile.open(target) as archive:
-        assert archive.getmember("LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft").mode & 0o111
-        assert archive.getmember("LumenEdit-Draft.app/Contents/runtime-link").issym()
+        assert archive.getmember("Cut Cat Studio.app/Contents/MacOS/Cut Cat Studio").mode & 0o111
+        assert archive.getmember("Cut Cat Studio.app/Contents/runtime-link").issym()
         archive.extractall(tmp_path / 'unpacked', filter='data')
     extracted = tmp_path / 'unpacked' / app.name / 'Contents' / 'runtime-link'
-    assert extracted.readlink() == Path('MacOS/LumenEdit-Draft')
+    assert extracted.readlink() == Path('MacOS/Cut Cat Studio')
     assert os.access(extracted, os.X_OK) and extracted.read_bytes() == exe.read_bytes()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS archive modes require POSIX executable bits")
 @pytest.mark.parametrize('bad_link', ['absolute', 'outside', 'dangling'])
 def test_mac_archive_requires_relocatable_links(tmp_path, bad_link):
-    contents = tmp_path / 'LumenEdit-Draft.app' / 'Contents'
-    exe = contents / 'MacOS' / 'LumenEdit-Draft'
+    contents = tmp_path / 'Cut Cat Studio.app' / 'Contents'
+    exe = contents / 'MacOS' / 'Cut Cat Studio'
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b'fixture executable')
     exe.chmod(0o755)
@@ -55,22 +55,22 @@ def test_mac_archive_requires_relocatable_links(tmp_path, bad_link):
 
 
 def test_windows_archive_rejects_private_decoder_qa(tmp_path):
-    source = tmp_path / "LumenEdit-Draft"
+    source = tmp_path / "Cut Cat Studio"
     (source / "_internal").mkdir(parents=True)
-    (source / "LumenEdit-Draft.exe").write_bytes(b"fixture")
+    (source / "Cut Cat Studio.exe").write_bytes(b"fixture")
     (source / "_internal" / "PYAV-QA-ONLY.txt").write_bytes(b"test fixture")
     with pytest.raises(ValueError, match="PyAV QA"):
         module.archive_native(tmp_path, "win32")
-    assert not (tmp_path / "LumenEdit-Draft-Windows.zip").exists()
+    assert not (tmp_path / "CutCat-Studio-Windows.zip").exists()
 
 
 def test_windows_archive_roundtrip(tmp_path):
-    source = tmp_path / "LumenEdit-Draft"
+    source = tmp_path / "Cut Cat Studio"
     source.mkdir()
-    (source / "LumenEdit-Draft.exe").write_bytes(b"synthetic fixture")
+    (source / "Cut Cat Studio.exe").write_bytes(b"synthetic fixture")
     target = module.archive_native(tmp_path, "win32")
     with zipfile.ZipFile(target) as archive:
-        assert archive.read("LumenEdit-Draft/LumenEdit-Draft.exe") == b"synthetic fixture"
+        assert archive.read("Cut Cat Studio/Cut Cat Studio.exe") == b"synthetic fixture"
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
@@ -81,8 +81,8 @@ def test_archive_rejects_missing_or_unsupported(tmp_path, platform):
 
 @pytest.mark.skipif(os.name != "posix", reason="macOS archive modes require POSIX executable bits")
 def test_mac_archive_rejects_sidecar_without_replacing_existing_archive(tmp_path):
-    app = tmp_path / 'LumenEdit-Draft.app'
-    exe = app / 'Contents' / 'MacOS' / 'LumenEdit-Draft'
+    app = tmp_path / 'Cut Cat Studio.app'
+    exe = app / 'Contents' / 'MacOS' / 'Cut Cat Studio'
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b'fixture executable')
     exe.chmod(0o755)

@@ -140,7 +140,7 @@ def test_malformed_frozen_tree_fails_checks(wheel, tmp_path, defect):
 @pytest.mark.parametrize('enabled', [False, True])
 def test_build_app_preserves_default_and_rechecks_qa_build(native_build, wheel, monkeypatch, enabled):
     site, _ = wheel
-    internal = native_build/'dist/LumenEdit-Draft/_internal'
+    internal = native_build/'dist/Cut Cat Studio/_internal'
     monkeypatch.setenv('CUTCAT_BUNDLE_PYAV','1' if enabled else '0')
     monkeypatch.delenv('CUTCAT_BUNDLE_OCIO', raising=False)
     monkeypatch.delenv('CUTCAT_BUNDLE_DML', raising=False)

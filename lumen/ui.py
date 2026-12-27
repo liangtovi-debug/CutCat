@@ -467,6 +467,7 @@ class Timeline(QWidget):
     compound_open_requested = Signal(str)
     fade_drag_committed = Signal(str, str, int)
     gain_drag_committed = Signal(str, float)
+    audio_envelope_committed = Signal(str, object)
     roll_tool_committed = Signal(str, int)
     slip_tool_committed = Signal(str, int)
     slide_tool_committed = Signal(str, int)
@@ -480,7 +481,10 @@ class Timeline(QWidget):
         self._move_generation = 0
         self._fade_drag = None
         self._gain_drag = None
+        self._env_drag = None
         self._pro_edit_drag = None
+        self._smart_cache_spans = []
+        self.show_smart_render_bar = True
         self._selected_clip_ids = ()
         # MainWindow supplies its live editor and UI revision. Standalone
         # timelines use a disposable Editor solely for validated previews.
@@ -847,14 +851,23 @@ class Timeline(QWidget):
             self._fx_drag = None
             self.unsetCursor()
             self.update()
-        if self._fade_drag is not None or self._gain_drag is not None or self._pro_edit_drag is not None:
+        if self._fade_drag is not None or self._gain_drag is not None or self._env_drag is not None or self._pro_edit_drag is not None:
             self._fade_drag = None
             self._gain_drag = None
+            self._env_drag = None
             self._pro_edit_drag = None
             self.unsetCursor()
             self.update()
         self.cancel_trim()
         self.cancel_move()
+
+    def set_smart_cache_spans(self, spans):
+        self._smart_cache_spans = list(spans or ())
+        self.update()
+
+    def set_show_smart_render_bar(self, show: bool):
+        self.show_smart_render_bar = bool(show)
+        self.update()
 
     def _edit_token(self):
         editor, revision = self.edit_context()
@@ -1331,6 +1344,22 @@ class Timeline(QWidget):
         # Sleek Studio 2.0 ruler header band
         p.fillRect(0, 0, self.width(), 33, QColor('#0F1219'))
         p.setPen(QColor('#1E222E')); p.drawLine(0, 33, self.width(), 33)
+        # Smart Background Render Cache status bar (Red = needs cache, Amber = rendering, Blue = cached)
+        if self.show_smart_render_bar and self._smart_cache_spans:
+            from .smart_render_cache import CACHE_STATE_COLORS
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            for span in self._smart_cache_spans:
+                col_hex = CACHE_STATE_COLORS.get(getattr(span, 'state', 'clean'))
+                if not col_hex:
+                    continue
+                sx = 88.0 + float(span.start_frame) * self.scale
+                sw = max(4.0, float(span.end_frame - span.start_frame) * self.scale)
+                bar_r = QRectF(sx, 0.5, sw, 3.5)
+                if dirty.intersects(bar_r.toAlignedRect()):
+                    p.setBrush(QColor(col_hex))
+                    p.drawRoundedRect(bar_r, 1.5, 1.5)
+            p.restore()
         # Dedicated FX adjustment tracks above video tracks (when present)
         fx_count = self.fx_track_count()
         vtop = self.video_tracks_top()
@@ -1534,9 +1563,31 @@ class Timeline(QWidget):
                 eff_db = (self._gain_drag['gain_db']
                           if self._gain_drag and self._gain_drag['clip_id'] == c.id
                           else float(c.gain_db))
+                env_active = self._env_drag is not None and self._env_drag['clip_id'] == c.id
                 akfs = getattr(c, 'audio_gain_keyframes', ())
                 p.save()
-                if len(akfs) >= 2 and not (self._gain_drag and self._gain_drag['clip_id'] == c.id):
+                if env_active:
+                    fps_e = max(1.0, float(self.project.fps))
+                    pts_src = self._env_drag['points']
+                    active_idx = self._env_drag['index']
+                    poly_pts = []
+                    for s_i, db_i in pts_src:
+                        kx = max(r.left() + 4.0, min(r.right() - 4.0, r.left() + (s_i * fps_e / 48000.0) * self.scale))
+                        ky = self._gain_line_y(c, r, override_db=eff_db + float(db_i))
+                        poly_pts.append(self._point(kx, ky))
+                    p.setPen(QPen(QColor('#6EE7B7'), 2.0))
+                    for pi in range(len(poly_pts) - 1):
+                        p.drawLine(poly_pts[pi], poly_pts[pi + 1])
+                    for pi, pt_k in enumerate(poly_pts):
+                        if pi == active_idx:
+                            p.setBrush(QColor('#34D399'))
+                            p.setPen(QPen(QColor('#FFFFFF'), 1.5))
+                            p.drawEllipse(pt_k, 4.8, 4.8)
+                        else:
+                            p.setBrush(QColor('#10B981'))
+                            p.setPen(QPen(QColor('#FFFFFF'), 0.9))
+                            p.drawEllipse(pt_k, 3.2, 3.2)
+                elif len(akfs) >= 2 and not (self._gain_drag and self._gain_drag['clip_id'] == c.id):
                     fps_e = max(1.0, float(self.project.fps))
                     poly_pts = []
                     for k in sorted(akfs, key=lambda item: item.sample):
@@ -1549,7 +1600,7 @@ class Timeline(QWidget):
                     p.setBrush(QColor('#10B981'))
                     p.setPen(QPen(QColor('#FFFFFF'), 0.9))
                     for pt_k in poly_pts:
-                        p.drawEllipse(pt_k, 3.0, 3.0)
+                        p.drawEllipse(pt_k, 3.2, 3.2)
                 else:
                     gy = self._gain_line_y(c, r, override_db=eff_db)
                     line_col = '#67f5db' if (self._gain_drag and self._gain_drag['clip_id'] == c.id) else '#2DD4BF'
@@ -1762,6 +1813,24 @@ class Timeline(QWidget):
                 pill = QRectF(gr.center().x() - 36, gr.top() + 3, 72, 20)
                 p.fillRect(pill, QColor('#102426')); p.setPen(QColor('#67f5db'))
                 p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+        if self._env_drag is not None:
+            ec = next((x for x in self.project.clips if x.id == self._env_drag['clip_id']), None)
+            if ec is not None and 0 <= self._env_drag['index'] < len(self._env_drag['points']):
+                er = self.rect_for(ec)
+                s_cur, db_cur = self._env_drag['points'][self._env_drag['index']]
+                pt_cur = self._env_kf_pos(ec, er, s_cur, db_cur)
+                tag = f'{db_cur:+.1f} dB' if db_cur != 0 else '0.0 dB'
+                pw = max(66.0, p.fontMetrics().horizontalAdvance(tag) + 14)
+                px = max(er.left() + 2.0, min(er.right() - pw - 2.0, pt_cur.x() - pw * 0.5))
+                py = max(er.top() + 2.0, pt_cur.y() - 24.0)
+                pill = QRectF(px, py, pw, 19)
+                p.save()
+                p.setBrush(QColor('#0B2620'))
+                p.setPen(QPen(QColor('#34D399'), 1.1))
+                p.drawRoundedRect(pill, 4, 4)
+                p.setPen(QColor('#A7F3D0'))
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+                p.restore()
         if self._pro_edit_drag is not None:
             pc = next((x for x in self.project.clips if x.id == self._pro_edit_drag['clip_id']), None)
             if pc is not None:
@@ -1929,6 +1998,113 @@ class Timeline(QWidget):
             return 0.0
         return round(db, 1)
 
+    def _clip_total_samples(self, clip) -> int:
+        fps_e = max(1.0, float(self.project.fps))
+        return max(4800, int(round((clip.duration / fps_e) * 48000.0)))
+
+    def _env_kf_pos(self, clip, r: QRectF, sample: int, offset_db: float):
+        fps_e = max(1.0, float(self.project.fps))
+        kx = max(r.left() + 4.0, min(r.right() - 4.0, r.left() + (sample * fps_e / 48000.0) * self.scale))
+        ky = self._gain_line_y(clip, r, override_db=float(clip.gain_db) + float(offset_db))
+        return self._point(kx, ky)
+
+    def _pos_to_env_sample_db(self, clip, r: QRectF, pos) -> tuple[int, float]:
+        fps_e = max(1.0, float(self.project.fps))
+        total_s = self._clip_total_samples(clip)
+        local_f = max(0.0, min(float(clip.duration), (pos.x() - r.left()) / max(0.001, self.scale)))
+        sample = max(0, min(total_s, int(round((local_f / fps_e) * 48000.0))))
+        abs_db = self._y_to_gain_db(r, pos.y())
+        offset_db = round(max(-24.0, min(12.0, abs_db - float(clip.gain_db))), 1)
+        if abs(offset_db) <= 0.5:
+            offset_db = 0.0
+        return sample, offset_db
+
+    def _env_point_at(self, clip, pos) -> int | None:
+        if not self.project.is_audio_track(clip.track) or self.project.is_track_edit_locked(clip.track):
+            return None
+        akfs = sorted(getattr(clip, 'audio_gain_keyframes', ()), key=lambda item: item.sample)
+        if not akfs:
+            return None
+        r = self.rect_for(clip)
+        if r.width() < 36 or r.height() < 30:
+            return None
+        best_idx = None
+        best_dist = 8.0
+        for idx, k in enumerate(akfs):
+            pt = self._env_kf_pos(clip, r, k.sample, k.offset_db)
+            dist = math.hypot(pos.x() - pt.x(), pos.y() - pt.y())
+            if dist <= best_dist:
+                best_dist = dist
+                best_idx = idx
+        return best_idx
+
+    def _env_curve_at(self, clip, pos) -> bool:
+        if not self.project.is_audio_track(clip.track) or self.project.is_track_edit_locked(clip.track):
+            return False
+        r = self.rect_for(clip)
+        if r.width() < 36 or r.height() < 30:
+            return False
+        if not (r.left() + 4.0 <= pos.x() <= r.right() - 4.0):
+            return False
+        akfs = sorted(getattr(clip, 'audio_gain_keyframes', ()), key=lambda item: item.sample)
+        if len(akfs) < 2:
+            return abs(pos.y() - self._gain_line_y(clip, r)) <= 8.0
+        pts = [self._env_kf_pos(clip, r, k.sample, k.offset_db) for k in akfs]
+        if pos.x() <= pts[0].x():
+            return abs(pos.y() - pts[0].y()) <= 8.0
+        if pos.x() >= pts[-1].x():
+            return abs(pos.y() - pts[-1].y()) <= 8.0
+        for i in range(len(pts) - 1):
+            p0, p1 = pts[i], pts[i + 1]
+            if p0.x() <= pos.x() <= p1.x():
+                t = (pos.x() - p0.x()) / max(1e-4, p1.x() - p0.x())
+                ly = p0.y() + (p1.y() - p0.y()) * t
+                return abs(pos.y() - ly) <= 8.0
+        return False
+
+    def _points_to_audio_keyframes(self, points: list[tuple[int, float]]) -> list:
+        from .audio_gain import AudioGainKeyframe, MAX_AUDIO_GAIN_KEYFRAMES
+        ordered = sorted(points, key=lambda item: int(item[0]))
+        dedup: list[tuple[int, float]] = []
+        for s, db in ordered:
+            s_i = max(0, int(s))
+            db_f = round(max(-24.0, min(12.0, float(db))), 1)
+            if dedup and abs(dedup[-1][0] - s_i) < 120:
+                dedup[-1] = (s_i, db_f)
+            else:
+                dedup.append((s_i, db_f))
+        return [
+            AudioGainKeyframe(sample=s, offset_db=db, interpolation='linear')
+            for s, db in dedup[:MAX_AUDIO_GAIN_KEYFRAMES]
+        ]
+
+    def _insert_env_point_for_clip(self, clip, pos, *, start_drag: bool) -> bool:
+        if not self.project.is_audio_track(clip.track) or self.project.is_track_edit_locked(clip.track):
+            return False
+        r = self.rect_for(clip)
+        if r.width() < 36 or r.height() < 30:
+            return False
+        sample, offset_db = self._pos_to_env_sample_db(clip, r, pos)
+        total_s = self._clip_total_samples(clip)
+        existing = [(k.sample, float(k.offset_db)) for k in sorted(getattr(clip, 'audio_gain_keyframes', ()), key=lambda item: item.sample)]
+        if len(existing) == 0:
+            # Seed clean start/end anchors so inserting one point draws an immediate rubber-band curve
+            pts = [(0, 0.0), (sample, offset_db), (total_s, 0.0)]
+            pts.sort(key=lambda item: item[0])
+        else:
+            pts = list(existing)
+            pts.append((sample, offset_db))
+            pts.sort(key=lambda item: item[0])
+        # Find inserted index
+        ins_idx = min(range(len(pts)), key=lambda i: abs(pts[i][0] - sample))
+        if start_drag:
+            self._env_drag = {'clip_id': clip.id, 'index': ins_idx, 'points': pts}
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+            self.update()
+        else:
+            self.audio_envelope_committed.emit(clip.id, self._points_to_audio_keyframes(pts))
+        return True
+
     def mousePressEvent(self, event):
         pos = event.position()
         if event.button() != Qt.MouseButton.LeftButton: return
@@ -2025,6 +2201,22 @@ class Timeline(QWidget):
                     self.setCursor(Qt.CursorShape.SizeHorCursor)
                     self.update()
                     return
+                env_idx = self._env_point_at(c, pos)
+                if env_idx is not None:
+                    self.selection = c.id
+                    self.selected_clip_ids = (c.id,)
+                    self.selected.emit(c.id)
+                    pts = [(k.sample, float(k.offset_db)) for k in sorted(getattr(c, 'audio_gain_keyframes', ()), key=lambda item: item.sample)]
+                    self._env_drag = {'clip_id': c.id, 'index': env_idx, 'points': pts}
+                    self.setCursor(Qt.CursorShape.SizeAllCursor)
+                    self.update()
+                    return
+                if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and self.project.is_audio_track(c.track):
+                    self.selection = c.id
+                    self.selected_clip_ids = (c.id,)
+                    self.selected.emit(c.id)
+                    if self._insert_env_point_for_clip(c, pos, start_drag=True):
+                        return
                 if self._gain_line_at(c, pos):
                     self.selection = c.id
                     self.selected_clip_ids = (c.id,)
@@ -2211,6 +2403,15 @@ class Timeline(QWidget):
                 return
         for c in reversed(self.project.clips):
             if self.rect_for(c).contains(pos):
+                if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                    env_idx = self._env_point_at(c, pos)
+                    if env_idx is not None:
+                        pts = [(k.sample, float(k.offset_db)) for k in sorted(getattr(c, 'audio_gain_keyframes', ()), key=lambda item: item.sample)]
+                        pts.pop(env_idx)
+                        kfs = self._points_to_audio_keyframes(pts) if len(pts) >= 2 else []
+                        self.audio_envelope_committed.emit(c.id, kfs)
+                        event.accept()
+                        return
                 clicked_id = c.id
                 if c.id not in self.selected_clip_ids:
                     self.selection = c.id
@@ -2241,6 +2442,14 @@ class Timeline(QWidget):
             media = {m.id: m for m in self.project.media}
             for c in reversed(self.project.clips):
                 if self.rect_for(c).contains(event.position()):
+                    if self._env_curve_at(c, event.position()):
+                        self.cancel_gestures()
+                        self.selection = c.id
+                        self.selected_clip_ids = (c.id,)
+                        self.selected.emit(c.id)
+                        self._insert_env_point_for_clip(c, event.position(), start_drag=False)
+                        event.accept()
+                        return
                     src = media.get(c.media_id)
                     if src is not None and getattr(src, 'compound_id', ''):
                         self.cancel_gestures()
@@ -2325,6 +2534,21 @@ class Timeline(QWidget):
                 self._gain_drag['gain_db'] = self._y_to_gain_db(self.rect_for(gc), event.position().y())
                 self.update()
             return
+        if self._env_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._env_drag = None; self.unsetCursor(); self.update(); return
+            ec = next((x for x in self.project.clips if x.id == self._env_drag['clip_id']), None)
+            if ec is not None:
+                pts = self._env_drag['points']
+                idx = self._env_drag['index']
+                if 0 <= idx < len(pts):
+                    sample, offset_db = self._pos_to_env_sample_db(ec, self.rect_for(ec), event.position())
+                    lo = (pts[idx - 1][0] + 240) if idx > 0 else 0
+                    hi = (pts[idx + 1][0] - 240) if idx + 1 < len(pts) else self._clip_total_samples(ec)
+                    sample = max(lo, min(max(lo, hi), sample))
+                    pts[idx] = (sample, offset_db)
+                    self.update()
+            return
         if self._pro_edit_drag is not None:
             if not (event.buttons() & Qt.MouseButton.LeftButton):
                 self._pro_edit_drag = None; self.unsetCursor(); self.update(); return
@@ -2406,8 +2630,13 @@ class Timeline(QWidget):
             if self._fade_handle_at(clip, event.position()) is not None:
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
                 return
+            if self._env_point_at(clip, event.position()) is not None:
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+                self.setToolTip(tr('Drag volume keyframe (time / dB) · Alt+Right-Click to delete'))
+                return
             if self._gain_line_at(clip, event.position()):
                 self.setCursor(Qt.CursorShape.SizeVerCursor)
+                self.setToolTip(tr('Drag for clip gain · Alt+Click or Double-Click to add volume keyframe'))
                 return
             if (not self.project.is_track_edit_locked(clip.track)
                     and clip_group(self.project, clip.id) is None
@@ -2436,6 +2665,13 @@ class Timeline(QWidget):
             self.unsetCursor()
             self.update()
             self.gain_drag_committed.emit(gd['clip_id'], float(gd['gain_db']))
+            return
+        if self._env_drag is not None:
+            ed = self._env_drag
+            self._env_drag = None
+            self.unsetCursor()
+            self.update()
+            self.audio_envelope_committed.emit(ed['clip_id'], self._points_to_audio_keyframes(ed['points']))
             return
         if self._pro_edit_drag is not None:
             pd = self._pro_edit_drag
@@ -3199,6 +3435,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.compound_open_requested.connect(self.open_compound_clip_tab)
         self.timeline.fade_drag_committed.connect(self.on_timeline_fade_drag)
         self.timeline.gain_drag_committed.connect(self.on_timeline_gain_drag)
+        self.timeline.audio_envelope_committed.connect(self.on_timeline_audio_envelope_committed)
+        from .smart_render_cache import SmartRenderCacheController
+        self.smart_cache_controller = SmartRenderCacheController(parent=self)
+        self.smart_cache_controller.spans_changed.connect(self.timeline.set_smart_cache_spans)
         self.timeline.roll_tool_committed.connect(self.on_timeline_roll_tool)
         self.timeline.slip_tool_committed.connect(self.on_timeline_slip_tool)
         self.timeline.slide_tool_committed.connect(self.on_timeline_slide_tool)
@@ -4848,6 +5088,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         pro_color_row3.addWidget(self.inline_cst_button, 1)
         colorlayout.addLayout(pro_color_row3)
 
+        from .ui_inline_live_fx import InlineLiveFxPanel
+        self.inline_live_fx_panel = InlineLiveFxPanel(self)
+        colorlayout.addWidget(self.inline_live_fx_panel)
+
         self.color_tabs = QTabWidget()
         self.color_tabs.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
         self.color_node_strip.nodeActivated.connect(
@@ -5496,6 +5740,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.magnetic_action.toggled.connect(self._toggle_magnetic)
         tracks_menu.addSeparator()
         tracks_menu.addAction(_ui_icon('icon-zoom-in.svg'), tr('Fit timeline to window'), self.fit_timeline_to_window)
+        menus['Timeline'].addSeparator()
+        self.smart_cache_bar_action = menus['Timeline'].addAction(tr('Smart Background Render Cache Bar (Red / Blue)'))
+        self.smart_cache_bar_action.setCheckable(True)
+        self.smart_cache_bar_action.setChecked(True)
+        self.smart_cache_bar_action.toggled.connect(self.toggle_smart_render_cache)
+        menus['Timeline'].addAction(_ui_icon('icon-tab-effects.svg'), tr('Smart Render Cache & Neural GPU Hub…'), lambda: self.open_neural_cache_hub_dialog(0))
 
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Auto Balance'), self.auto_balance_selected_clip)
         color_menu.addAction(_ui_icon('icon-still.svg'), tr('Shot Match'), self.shot_match_to_reference)
@@ -5558,6 +5808,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.brand_kit_action = menus['Settings'].addAction(tr('Offline Brand Kit & Templates…'), lambda: open_brand_kit_dialog(self))
         from .ui_model_hub import open_model_hub
         self.model_hub_action = menus['Settings'].addAction(tr('Open-Source Model Manager…'), lambda: open_model_hub(self))
+        self.neural_cache_hub_action = menus['Settings'].addAction(tr('DirectML / ONNX Neural Acceleration & Smart Cache…'), lambda: self.open_neural_cache_hub_dialog(1))
         from .ui_local_ai_models import TITLE, open_local_ai_models
         self.local_ai_models_action = menus["Settings"].addAction(
             tr(TITLE), lambda: open_local_ai_models(self))
@@ -6600,6 +6851,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             refresh_audio_polish_controls(self, c_cur, m_cur)
         self._refresh_clip_quick_tools()
         if self.audio_gain_dialog is not None: self.audio_gain_dialog.check_current()
+        if hasattr(self, 'inline_live_fx_panel'):
+            self.inline_live_fx_panel.sync_clip(self.selected_parameter_clip(), getattr(self.timeline, 'playhead', 0))
         if hasattr(self, "shortcuts"): self.shortcuts.update_enabled()
         if hasattr(self, "update_tts_controls"): self.update_tts_controls()
         if hasattr(self, "sound_audition"): self.update_sound_controls()
@@ -6616,6 +6869,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         message = self._unrendered_preview_hint()
         self.preview_label.setText(tr(message))
         self.refresh()
+        if hasattr(self, 'smart_cache_controller') and self.smart_cache_controller is not None:
+            self.smart_cache_controller.on_project_changed(self.project)
         self._update_timecode_label()
         if not self.quick_monitor.refresh_live_frame() and self.project.clips and self.isVisible():
             self.quick_monitor.seek(self.timeline.playhead, moved=True)
@@ -6823,6 +7078,24 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if clip is None or abs(float(clip.gain_db) - float(gain_db)) < 0.05:
             return
         self.edit(lambda: self.editor.update_clip(cid, gain_db=round(float(gain_db), 1)))
+
+    def on_timeline_audio_envelope_committed(self, cid: str, keyframes):
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None:
+            return
+        self.edit(lambda: self.editor.update_clip(cid, audio_gain_keyframes=list(keyframes)))
+
+    def toggle_smart_render_cache(self, enabled: bool):
+        if hasattr(self, 'timeline'):
+            self.timeline.set_show_smart_render_bar(bool(enabled))
+        if hasattr(self, 'smart_cache_controller') and self.smart_cache_controller is not None:
+            self.smart_cache_controller.set_enabled(bool(enabled))
+            if enabled:
+                self.smart_cache_controller.on_project_changed(self.project)
+
+    def open_neural_cache_hub_dialog(self, initial_tab: int = 0):
+        from .ui_neural_cache_hub import open_neural_cache_hub_dialog
+        open_neural_cache_hub_dialog(self, initial_tab=initial_tab)
 
     def on_timeline_roll_tool(self, cid: str, delta: int):
         from .timeline_edit_tools import roll_adjacent_cut
@@ -8191,6 +8464,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if self.linked_av_split_dialog is not None: self.linked_av_split_dialog.check_current()
         self.refresh_split_control()
         self.scrub.blockSignals(True); self.scrub.setValue(frame); self.scrub.blockSignals(False)
+        if hasattr(self, 'inline_live_fx_panel'):
+            self.inline_live_fx_panel.sync_clip(self.selected_parameter_clip(), frame)
         if hasattr(self, 'video') and self.quick_monitor.live is None:
             self.video.update()
 
@@ -9279,6 +9554,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.quick_monitor.close()
         if hasattr(self, 'audio_scrubber') and self.audio_scrubber is not None:
             self.audio_scrubber.stop()
+        if hasattr(self, 'smart_cache_controller') and self.smart_cache_controller is not None:
+            self.smart_cache_controller.shutdown()
         if hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None:
             self.docked_source_monitor.stop()
         if hasattr(self, '_mcp_invoker') and self._mcp_invoker is not None:

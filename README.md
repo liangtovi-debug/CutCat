@@ -6,7 +6,7 @@
 
 **免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 4K 原画实时预览 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置多模态剪辑 Agent 与 18 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.10-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.11-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
@@ -16,7 +16,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.10 非破坏实时引擎与全栈收官大升级](#-v090-beta10-非破坏实时引擎与全栈能力大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.11 顺手体验打磨、红蓝智能缓存与 DirectML/ONNX 加速](#-v090-beta11-主工作台顺手打磨智能后台预渲染缓存与-directmlonnx-加速) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -44,6 +44,22 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.11 主工作台顺手打磨、智能后台预渲染缓存与 DirectML/ONNX 加速
+
+1. **主工作台零弹窗高效交互闭环（左侧直挂 · 右侧内联 · 时间线直拖）**
+   - **左侧特效库新增「实时特效（Live FX）」独立分类**：8 套非破坏实时特效节点（相机色彩还原 CST / 镜头去畸变 / 手持镜头抖动 / 故障 VHS / 局部放大镜 / 景深移轴虚化 / 防泄密水印 / 人像数字彩妆）直接以可视化卡片呈现，双击或点击 `+` 一键挂载到当前片段（单步撤销），立即联动主监视器可拖拽手柄与右侧检视器。
+   - **右侧检视器内置可折叠「实时特效栈（Inline Live FX）」卡片**：无需打开二级弹窗即可直接开关节点、调节混合不透明度与主参数、上下重排/移除节点，并内置**播放头自由关键帧菱形按钮（`◆`）**，在任意播放头帧一键打点/删点并实时评估关键帧插值。
+   - **时间线鼠标直拖翡翠绿 Rubber-Band 音频音量包络**：音频片段上支持 `Alt + 左键` 或**双击音量线**原地新增关键帧、**左键直接拖拽关键帧点**实时联动调节时间与增益（`-24 dB ~ +12 dB`，`0.0 dB` 柔和吸附 + 实时 dB 浮标，单步撤销），以及 **`Alt + 右键` 快速删除关键帧**。
+2. **时间线红 / 黄 / 蓝智能后台预渲染缓存（Smart Background Render Cache）**
+   - 自动识别携带重特效（Live FX / 美颜 / 光学 / 空间抠像 / 蒙版 / 防抖 / 3D LUT）的片段，并在时间线标尺顶部绘制 **红（待预渲染）/ 琥珀（后台渲染中）/ 蓝（已命中指纹缓存）** 状态条。
+   - 编辑停顿 2 秒后后台静默预渲染，任意编辑操作立即取消过期任务并采用**严格片段级 SHA-256 指纹局部失效**（修改单个片段仅将当前片段由蓝变红，其余已缓存片段继续保持蓝色就绪），支持在时间线菜单随时开关或管理磁盘缓存。
+3. **可选 DirectML / CoreML / ONNX 神经网络显卡加速中心（零臃肿瘦身架构）**
+   - 保持 Windows 基础安装包瘦身轻量化（约 166 MB，零捆绑数百 MB 权重），自动探测本机 `onnxruntime` 算力提供器（`DmlExecutionProvider` / `CoreMLExecutionProvider` / `CUDAExecutionProvider` / `CPUExecutionProvider`）与 `~/.cutcat/models/neural/` 本地已校验模型。
+   - 导入本地 `rife*.onnx`、`lama*.onnx` 或 `deepfilternet*.onnx` / `*.rnnn`（完整 SHA-256 校验）后，**超级慢动作补帧**、**视频物体/水印擦除**与**人声隔离**自动切换至神经推理加速；未导入时无缝回退至内置双向光流 / 时空融合 / 频谱隔离引擎。
+   - 统一封装 **`CutCat Studio.exe`** 原生启动器，并同步更新内置版本号至 `v0.9.0-beta.11`。
 
 ---
 
@@ -240,7 +256,7 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载 Windows 测试版安装包（免配 Python 环境）
 
-前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.10 瘦身版约 166 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
+前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.11 瘦身版约 166 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
 1. 解压压缩包到本地目录；
 2. 双击 `CutCat Studio.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
 

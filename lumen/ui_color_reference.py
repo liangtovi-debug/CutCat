@@ -336,6 +336,13 @@ class VideoViewer(QWidget):
         self._gizmo_snap_guides = ()
         self._gizmo_hover_handle = None
         self._gizmo_hid_gpu = False
+        self._fx_overlay_stack = None
+        self._fx_overlay_live_stack = None
+        self._fx_overlay_motion_keys = ()
+        self._fx_overlay_project_size = (1280, 720)
+        self._fx_overlay_drag_handle = None
+        self._fx_overlay_on_preview = None
+        self._fx_overlay_on_commit = None
         self._beauty_face_boxes: tuple = ()
         self._beauty_face_click_cb = None
         self._canvas_items_controller = None
@@ -349,6 +356,25 @@ class VideoViewer(QWidget):
 
     def set_canvas_items_controller(self, controller) -> None:
         self._canvas_items_controller = controller
+        self.update()
+
+    def configure_fx_canvas_overlay(
+        self,
+        *,
+        stack=None,
+        motion_keyframes=(),
+        project_size: tuple[int, int] = (1280, 720),
+        on_preview=None,
+        on_commit=None,
+    ) -> None:
+        """Bind active clip's spatial LiveFxStack handles and motion-path spline for direct canvas dragging."""
+        self._fx_overlay_stack = stack
+        self._fx_overlay_live_stack = None
+        self._fx_overlay_drag_handle = None
+        self._fx_overlay_motion_keys = tuple(motion_keyframes or ())
+        self._fx_overlay_project_size = (max(1, int(project_size[0])), max(1, int(project_size[1])))
+        self._fx_overlay_on_preview = on_preview
+        self._fx_overlay_on_commit = on_commit
         self.update()
 
     def set_portrait_safe_zone(self, enabled: bool) -> None:
@@ -841,6 +867,19 @@ class VideoViewer(QWidget):
                         event.accept()
                         return
         comparing = self.reference is not None and self.comparison_mode != 'off'
+        if (event.button() == Qt.MouseButton.LeftButton and not comparing
+                and self._fx_overlay_stack is not None and self._fx_overlay_stack.has_active_nodes()):
+            img_rect = self._active_gizmo_rect()
+            from .ui_fx_canvas_overlay import hit_test_fx_canvas_handle
+            fx_h = hit_test_fx_canvas_handle(event.position(), self._fx_overlay_stack, img_rect)
+            if fx_h is not None:
+                self._fx_overlay_drag_handle = fx_h
+                self._fx_overlay_live_stack = self._fx_overlay_stack
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+                self.update()
+                event.accept()
+                return
         if self._canvas_items_controller is not None and not comparing:
             img_rect = self._active_gizmo_rect()
             if self._canvas_items_controller.handle_press(event, img_rect):
@@ -903,6 +942,16 @@ class VideoViewer(QWidget):
             event.accept()
             return
         comparing = self.reference is not None and self.comparison_mode != 'off'
+        if self._fx_overlay_drag_handle is not None and self._fx_overlay_stack is not None:
+            from .ui_fx_canvas_overlay import apply_fx_handle_drag
+            img_rect = self._active_gizmo_rect()
+            updated = apply_fx_handle_drag(self._fx_overlay_live_stack or self._fx_overlay_stack, self._fx_overlay_drag_handle, event.position(), img_rect)
+            self._fx_overlay_live_stack = updated
+            if callable(self._fx_overlay_on_preview):
+                self._fx_overlay_on_preview(updated)
+            self.update()
+            event.accept()
+            return
         if self._canvas_items_controller is not None and not comparing and not self.is_color_picking():
             img_rect = self._active_gizmo_rect()
             if self._canvas_items_controller.handle_move(event, img_rect):
@@ -939,6 +988,19 @@ class VideoViewer(QWidget):
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
             elif not self.is_color_picking():
                 self.unsetCursor()
+            event.accept()
+            return
+        if self._fx_overlay_drag_handle is not None and event.button() == Qt.MouseButton.LeftButton:
+            live_stk = self._fx_overlay_live_stack
+            orig_stk = self._fx_overlay_stack
+            on_commit = self._fx_overlay_on_commit
+            self._fx_overlay_drag_handle = None
+            self._fx_overlay_live_stack = None
+            if not self.is_color_picking():
+                self.unsetCursor()
+            if live_stk is not None and live_stk != orig_stk and callable(on_commit):
+                on_commit(live_stk)
+            self.update()
             event.accept()
             return
         if self._canvas_items_controller is not None and self._canvas_items_controller.is_dragging():
@@ -1271,6 +1333,16 @@ class VideoViewer(QWidget):
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     def _paint_gizmo_overlay(self, painter):
+        img_rect = self._active_gizmo_rect()
+        active_fx_stk = self._fx_overlay_live_stack or self._fx_overlay_stack
+        if (active_fx_stk is not None and active_fx_stk.has_active_nodes()) or len(self._fx_overlay_motion_keys) >= 2:
+            from .ui_fx_canvas_overlay import paint_fx_canvas_overlay
+            paint_fx_canvas_overlay(
+                painter, active_fx_stk, img_rect,
+                motion_keyframes=list(self._fx_overlay_motion_keys),
+                project_size=self._fx_overlay_project_size,
+                active_handle=self._fx_overlay_drag_handle,
+            )
         geom = self._gizmo_geometry()
         if geom is None:
             return

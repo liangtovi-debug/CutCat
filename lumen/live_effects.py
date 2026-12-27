@@ -517,7 +517,17 @@ class EffectStage:
 
     def clip_effects(self, clip, frame, rgba, cancel):
         src = self._input(frame, rgba, cancel)
-        return self._chain(clip.effects, frame - clip.start, ('clip', clip.id, clip.start), src, cancel)
+        out = self._chain(clip.effects, frame - clip.start, ('clip', clip.id, clip.start), src, cancel)
+        fx_stack = getattr(clip, 'live_fx_stack', None)
+        if fx_stack is not None and fx_stack.has_active_nodes():
+            self._check(cancel)
+            from .live_fx_stack import apply_live_fx_stack_rgb
+            rgb = cv2.cvtColor(out, cv2.COLOR_RGBA2RGB)
+            alpha = cv2.extractChannel(out, 3)
+            fps = float(getattr(self, '_fps', 30.0) or 30.0)
+            rgb = apply_live_fx_stack_rgb(rgb, fx_stack, frame_idx=max(0, frame - clip.start), fps=fps, total_frames=max(1, clip.duration))
+            out = _rgb_with_alpha(rgb, alpha)
+        return out
 
     def track_effects(self, frame, rgba, cancel):
         result = self._input(frame, rgba, cancel)

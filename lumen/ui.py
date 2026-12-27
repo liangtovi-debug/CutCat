@@ -5390,6 +5390,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('QC Auditor, Rough-Cut Assembly & WebP/APNG Stickers…'), self.open_qc_assembly_dialog)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Smart Delivery & Watch-Folder (Target-MB / Podcast / Vinyl FX)…'), lambda: self.open_audio_fx_delivery_dialog(2))
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Post-Production Finishing Toolbox (Subtitles / Slate / Loudness / Contact Sheet)…'), self.open_finishing_toolbox_dialog)
+        menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Pro Audio Envelope, 5.1 Surround, Voice Isolation & HTML Client Review…'), lambda: self.open_audio_review_wave13_dialog(3))
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5421,6 +5422,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Creative VFX & Motion Lab (Particles / Anime / Color Splash / Lower-Thirds / Timer)…'), lambda: self.open_creative_motion_lab_dialog(1))
         fx_menu.addAction(tr('VR & VFX Compositor (360° Reframe / 4-Point Screen Replace / Ghost Clones)…'), self.open_vr_compositor_dialog)
         fx_menu.addAction(tr('Motion VFX, Callouts & Watermark Studio (Camera Shake / Glitch / Loupe / Watermark)…'), self.open_vfx_callout_studio_dialog)
+        fx_menu.addAction(tr('Live Non-Destructive Clip FX Stack & Portrait Digital Makeup…'), self.open_live_fx_stack_dialog)
+        fx_menu.addAction(tr('Creator Motion & Auto-Speaker Multicam (Charts / Travel Maps / Kinetic Text)…'), self.open_creator_motion_wave13_dialog)
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -6164,6 +6167,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if hasattr(self, 'clip_quick_tools'):
             self.clip_quick_tools.playing_id = 'gizmo' if (enabled and c is not None) else ''
             self.clip_quick_tools.viewport().update()
+        if hasattr(self.video, 'configure_fx_canvas_overlay'):
+            sel_c = c
+            fx_stk = getattr(sel_c, 'live_fx_stack', None) if sel_c is not None else None
+            mkeys = getattr(sel_c, 'motion_keyframes', ()) if sel_c is not None else ()
+            def _commit_fx_stack(new_stk, _cid=sel_c.id if sel_c is not None else None):
+                if _cid is not None:
+                    self.edit(lambda: self.editor.update_clip(_cid, live_fx_stack=new_stk))
+            self.video.configure_fx_canvas_overlay(
+                stack=fx_stk,
+                motion_keyframes=mkeys,
+                project_size=(self.project.width, self.project.height),
+                on_commit=_commit_fx_stack,
+            )
         if not enabled or c is None:
             self.video.configure_transform_gizmo(enabled=False)
             return
@@ -7061,6 +7077,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_finishing_toolbox_dialog(self, initial_tab: int = 0):
         from .ui_finishing_toolbox import open_finishing_toolbox_dialog
         open_finishing_toolbox_dialog(self, initial_tab=initial_tab)
+
+    def open_live_fx_stack_dialog(self, initial_tab: int = 0):
+        from .ui_live_fx_stack import open_live_fx_stack_dialog
+        open_live_fx_stack_dialog(self, initial_tab=initial_tab)
+
+    def open_creator_motion_wave13_dialog(self, initial_tab: int = 0):
+        from .ui_creator_motion_wave13 import open_creator_motion_wave13_dialog
+        open_creator_motion_wave13_dialog(self, initial_tab=initial_tab)
+
+    def open_audio_review_wave13_dialog(self, initial_tab: int = 0):
+        from .ui_audio_review_wave13 import open_audio_review_wave13_dialog
+        open_audio_review_wave13_dialog(self, initial_tab=initial_tab)
 
     def open_cinema_optics_dialog(self):
         from .ui_cinema_optics import open_cinema_optics_dialog

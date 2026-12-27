@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--app', type=Path, default=ROOT / 'dist' / 'LumenEdit-Draft.app')
+    ap.add_argument('--app', type=Path, default=ROOT / 'dist' / 'Cut Cat Studio.app')
     ap.add_argument('--output', type=Path, default=ROOT / 'dist' / 'CutCat-Studio-macOS.dmg')
     ap.add_argument('--codesign-identity', default='')
     args = ap.parse_args()

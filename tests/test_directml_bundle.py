@@ -132,7 +132,7 @@ def test_native_build_selects_one_runtime_and_checks_frozen_tree(native_build, p
     monkeypatch.setenv('CUTCAT_BUNDLE_DML', '1' if enabled else '0')
     monkeypatch.delenv('CUTCAT_BUNDLE_OCIO', raising=False)
     monkeypatch.setattr(build_app, 'capture_source_provenance', lambda root: identity())
-    internal = native_build / 'dist/LumenEdit-Draft/_internal'
+    internal = native_build / 'dist/Cut Cat Studio/_internal'
     staged = []
 
     def package(command, **kwargs):

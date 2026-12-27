@@ -14,7 +14,7 @@ def alter(root,name,changes):
     value=json.loads((root/name).read_text());value.update(changes);write(root,name,value)
 
 def fixture(root,system='win32',machine='AMD64'):
-    for name in ('dist/LumenEdit-Draft-Windows.zip','dist/LumenEdit-Draft-macOS.tar.gz','dist/python-dependencies.txt','build/ffmpeg-provenance.json','build/test-font-provenance.json'):
+    for name in ('dist/CutCat-Studio-Windows.zip','dist/CutCat-Studio-macOS.tar.gz','dist/python-dependencies.txt','build/ffmpeg-provenance.json','build/test-font-provenance.json'):
         p=root/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'synthetic evidence')
     nodes=['tests/test_fixture.py::test_a','tests/test_fixture.py::test_b']
     digest=hashlib.sha256(json.dumps(nodes,ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
@@ -33,8 +33,8 @@ def fixture(root,system='win32',machine='AMD64'):
     caption={'raqm':'0.11.0','fribidi':'1.0.18','harfbuzz':'14.5.0'}
     write(root,'build/caption-runtime.json',{'status':'passed','after':caption})
     write(root,'build/native-smoke/result.json',{'caption_shaping':caption,'passed':True,'frozen':True,'platform':system,'machine':machine,'built_source':SOURCE,'color_pipeline_runtime_checks':color})
-    archive=root/'dist'/('LumenEdit-Draft-Windows.zip' if system=='win32' else 'LumenEdit-Draft-macOS.tar.gz')
-    exe=root/'build/archived-package'/('LumenEdit-Draft/LumenEdit-Draft.exe' if system=='win32' else 'LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft')
+    archive=root/'dist'/('CutCat-Studio-Windows.zip' if system=='win32' else 'CutCat-Studio-macOS.tar.gz')
+    exe=root/'build/archived-package'/('Cut Cat Studio/Cut Cat Studio.exe' if system=='win32' else 'Cut Cat Studio.app/Contents/MacOS/Cut Cat Studio')
     exe.parent.mkdir(parents=True,exist_ok=True);exe.write_bytes(b'synthetic executable')
     write(root,'build/native-smoke-launch/process-result.json',{'schema':1,'success':True,'returncode':0,'timed_out':False,'platform':system,'archive':fingerprint(archive),'archive_path':str(archive.resolve()),'executable':str(exe.resolve()),'executable_fingerprint':fingerprint(exe),'result_path':str((root/'build/native-smoke/result.json').resolve())})
     return root
@@ -62,7 +62,7 @@ def test_wrong_commit_and_unsupported_target_rejected(tmp_path,commit,system,mac
     fixture(tmp_path)
     with pytest.raises(ValueError):make_manifest(tmp_path,dict(SOURCE,commit=commit),system,machine)
 
-@pytest.mark.parametrize('name',['dist/LumenEdit-Draft-Windows.zip','dist/python-dependencies.txt','build/ffmpeg-provenance.json','build/test-font-provenance.json','build/native-smoke/result.json','build/test-shards/summary.json','build/test-shards/plan.json','build/test-shards/collection/receipt.json','build/test-shards/shard-000/receipt.json','build/test-shards/shard-000/status.json','build/test-shards/shard-000/results.xml','build/test-shards/results.xml'])
+@pytest.mark.parametrize('name',['dist/CutCat-Studio-Windows.zip','dist/python-dependencies.txt','build/ffmpeg-provenance.json','build/test-font-provenance.json','build/native-smoke/result.json','build/test-shards/summary.json','build/test-shards/plan.json','build/test-shards/collection/receipt.json','build/test-shards/shard-000/receipt.json','build/test-shards/shard-000/status.json','build/test-shards/shard-000/results.xml','build/test-shards/results.xml'])
 def test_missing_evidence_never_certified(tmp_path,name):
     fixture(tmp_path);(tmp_path/name).unlink()
     with pytest.raises((ValueError,OSError)):make_manifest(tmp_path,SOURCE,'win32','AMD64')
@@ -99,7 +99,7 @@ def test_stale_empty_color_evidence_rejected(tmp_path):
     with pytest.raises(ValueError):make_manifest(root,SOURCE,'win32','AMD64')
 
 
-@pytest.mark.parametrize('name',['dist/LumenEdit-Draft-Windows.zip','build/archived-package/LumenEdit-Draft/LumenEdit-Draft.exe'])
+@pytest.mark.parametrize('name',['dist/CutCat-Studio-Windows.zip','build/archived-package/Cut Cat Studio/Cut Cat Studio.exe'])
 def test_replaced_archive_or_executable_cannot_reuse_smoke(tmp_path,name):
     root=fixture(tmp_path);(root/name).write_bytes(b'changed after smoke')
     with pytest.raises(ValueError):make_manifest(root,SOURCE,'win32','AMD64')

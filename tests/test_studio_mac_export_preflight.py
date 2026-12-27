@@ -53,8 +53,9 @@ def test_preflight_does_not_run_for_other_platforms_or_internal_preview(engine, 
     monkeypatch.setattr(render, 'sys', SimpleNamespace(platform=platform), raising=False)
     monkeypatch.setattr(render, 'os', SimpleNamespace(link=fail('no destination probe')))
     monkeypatch.setattr(render, 'ffmpeg_available', lambda: False)
-    with pytest.raises(render.RenderError, match='Install FFmpeg'):
+    with pytest.raises(render.RenderError) as error:
         engine.render(Project(width=64, height=48), tmp_path / 'movie.mp4', preview=preview)
+    assert str(error.value) == 'Check FFmpeg and ffprobe in Help → FFmpeg Environment & Guided Setup.'
     assert list(tmp_path.iterdir()) == []
 
 

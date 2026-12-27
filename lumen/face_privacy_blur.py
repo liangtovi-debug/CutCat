@@ -156,7 +156,6 @@ def render_auto_face_privacy_video(
                 frames_done += 1
                 if progress and total > 0:
                     progress(0.85 * frames_done / total)
-            proc.stdin.close()
             _, err = proc.communicate(timeout=120)
             if proc.returncode != 0:
                 raise RuntimeError(f'Privacy encode failed: {err.decode("utf-8", "replace")[:200]}')

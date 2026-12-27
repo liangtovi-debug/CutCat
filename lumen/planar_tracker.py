@@ -169,7 +169,6 @@ def render_planar_corner_pin_composite(
                 proc.stdin.write(np.clip(comp, 0, 255).astype(np.uint8).tobytes())
                 if progress:
                     progress((idx + 1) / total)
-            proc.stdin.close()
             _, stderr = proc.communicate(timeout=120)
             if proc.returncode != 0 or not out.is_file():
                 raise RuntimeError(f'Planar composite encode failed: {stderr.decode(errors="replace")[-240:]}')

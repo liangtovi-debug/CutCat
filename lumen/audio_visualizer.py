@@ -209,7 +209,6 @@ def render_audio_visualizer_video(
             proc.stdin.write(frame.tobytes())
             if progress:
                 progress(0.85 * (f_idx + 1) / total_frames)
-        proc.stdin.close()
         _, err = proc.communicate(timeout=180)
         if proc.returncode != 0:
             raise RuntimeError(f'Visualizer encode failed: {err.decode("utf-8", "replace")[:220]}')

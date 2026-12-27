@@ -348,6 +348,28 @@ def _finder_tool_receipt():
     return dict(path=os.environ['PATH'], overrides=False, saved=False, private=True, tools=tools)
 
 
+def _mac_chart_export(folder):
+    """Exercise a streamed RGB export and decode its entire output in the bundle."""
+    import numpy as np
+    from .animated_charts_maps import parse_chart_rows, render_animated_chart_mp4
+    from .branding import APP_VERSION
+    from .media import ffmpeg_binary
+
+    movie = render_animated_chart_mp4(
+        'travel_map', 'CutCat', parse_chart_rows('A: 30\nB: 80\nC: 55'),
+        folder / 'map.mp4', width=320, height=180, fps=20.0, duration_sec=1.0)
+    decoded = subprocess.run(
+        [ffmpeg_binary(), '-v', 'error', '-nostdin', '-i', str(movie), '-map', '0:v:0',
+         '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'],
+        check=True, capture_output=True, timeout=30)
+    frames = np.frombuffer(decoded.stdout, dtype=np.uint8).reshape(20, 180, 320, 3)
+    change = float(np.mean(np.abs(frames[0].astype(np.float32) - frames[-1])))
+    if change <= 1.0:
+        raise RuntimeError('The exported travel map did not animate.')
+    return dict(version=APP_VERSION, frames=len(frames), first_last_mae=change,
+                file=movie.name, sha256=hashlib.sha256(movie.read_bytes()).hexdigest())
+
+
 def _run(folder):
     tools = _finder_tool_receipt() if os.environ.get('CUTCAT_REQUIRE_TOOL_SMOKE') == '1' else None
     from .caption_runtime import require_capability
@@ -460,6 +482,7 @@ def _run(folder):
     try:
         output = engine.render(project, folder / 'output.mp4')
         if tools is not None:
+            chart = _mac_chart_export(folder)
             hd = engine.render(project, folder / 'finder-hd.mp4', output_size=(1920, 1080))
         # A real frozen retime render, separate from the screenshot baseline.
         from fractions import Fraction
@@ -674,6 +697,7 @@ def _run(folder):
             result['ocio'] = runtime_smoke()
         if tools is not None:
             from .stabilization_smoke import run_log_axis_smoke, run_log_stabilization_smoke
+            result['mac_chart_export'] = chart
             result['apple_log_stabilization'] = run_log_stabilization_smoke(engine, folder)
             result['apple_log_axis'] = run_log_axis_smoke(engine, folder)
             if _finder_tool_receipt() != tools:

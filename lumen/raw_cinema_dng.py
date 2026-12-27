@@ -171,7 +171,6 @@ def render_raw_sequence_to_mp4(
             rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
         proc.stdin.write(np.ascontiguousarray(rgb).tobytes())
         written += 1
-    proc.stdin.close()
     _, err = proc.communicate(timeout=240)
     if proc.returncode != 0 or written == 0:
         raise RuntimeError(f'CinemaDNG RAW encode failed: {err.decode("utf-8", "replace")[:200]}')

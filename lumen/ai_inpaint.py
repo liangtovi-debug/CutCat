@@ -97,7 +97,6 @@ def inpaint_video_region(
                 proc.stdin.write(cleaned.tobytes())
                 if progress:
                     progress((idx + 1) / total)
-            proc.stdin.close()
             _, stderr = proc.communicate(timeout=180)
             if proc.returncode != 0 or not out.is_file():
                 raise RuntimeError(f'Object removal encode failed: {stderr.decode(errors="replace")[-240:]}')

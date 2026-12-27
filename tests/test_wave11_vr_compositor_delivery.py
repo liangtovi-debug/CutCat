@@ -78,7 +78,6 @@ def _make_moving_subject_clip(path: Path, *, width: int = 240, height: int = 160
         y0 = height // 2 - 20
         frame[y0:y0 + 40, x0:x0 + 36] = (245, 195, 60)
         proc.stdin.write(frame.tobytes())
-    proc.stdin.close()
     _, err = proc.communicate(timeout=60)
     assert proc.returncode == 0 and path.is_file(), err.decode('utf-8', 'replace')
     return path

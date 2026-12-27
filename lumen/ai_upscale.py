@@ -103,7 +103,6 @@ def upscale_video_clip(
                 proc.stdin.write(up.tobytes())
                 if progress:
                     progress((idx + 1) / total)
-            proc.stdin.close()
             _, stderr = proc.communicate(timeout=240)
             if proc.returncode != 0 or not out.is_file():
                 raise RuntimeError(f'Super-resolution encode failed: {stderr.decode(errors="replace")[-240:]}')

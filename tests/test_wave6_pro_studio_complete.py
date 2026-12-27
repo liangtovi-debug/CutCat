@@ -179,7 +179,11 @@ def test_live_composite_cache_multi_track_mask_and_grade(tmp_path):
 
 # ── Wave B (P1): Bezier Mask Render, Planar Tracker, Color Node Graph ──
 
-def test_bezier_mask_serialization_rotoscope_and_ffmpeg_render(tmp_path):
+@pytest.mark.parametrize('job', ['direct', 'preview', 'export', 'cancel'])
+def test_bezier_mask_serialization_rotoscope_and_ffmpeg_render(tmp_path, monkeypatch, job):
+    import threading
+    from lumen import bezier_mask
+    from lumen.render import ExportCancellation, RenderCancelled
     bg = _make_video(tmp_path / 'bg.mp4', color='0x10b030', duration=0.8)
     fg = _make_video(tmp_path / 'fg.mp4', color='0xd02020', duration=0.8)
     ed = Editor(Project(width=160, height=90, fps_num=30, fps_den=1))
@@ -216,7 +220,38 @@ def test_bezier_mask_serialization_rotoscope_and_ffmpeg_render(tmp_path):
 
     # Real FFmpeg render with animated rotoscope Bezier mask
     out_mp4 = tmp_path / 'bezier_out.mp4'
-    RenderEngine().render(reloaded, out_mp4)
+    engine = RenderEngine()
+    cancel = None if job == 'direct' else threading.Event() if job == 'preview' else ExportCancellation()
+    try:
+        if job == 'cancel':
+            children = []
+            spawn = subprocess.Popen
+            rasterize = bezier_mask.rasterize_bezier_mask
+
+            def record_child(command, *args, **kwargs):
+                child = spawn(command, *args, **kwargs)
+                if 'ffv1' in command and 'gray' in command and 'pipe:0' in command:
+                    children.append(child)
+                return child
+
+            def interrupt(*args, **kwargs):
+                frame = rasterize(*args, **kwargs)
+                if kwargs.get('local_frame') == 2:
+                    cancel.set()
+                return frame
+
+            monkeypatch.setattr(subprocess, 'Popen', record_child)
+            monkeypatch.setattr(bezier_mask, 'rasterize_bezier_mask', interrupt)
+            with pytest.raises(RenderCancelled):
+                engine.render(reloaded, out_mp4, cancel=cancel)
+            assert len(children) == 1 and children[0].returncode is not None
+            assert children[0].stdin.closed and children[0].stderr.closed
+            assert not list(Path(engine._cache_dir.name).glob('bmask_*'))
+            assert not out_mp4.exists()
+            return
+        engine.render(reloaded, out_mp4, cancel=cancel, preview=(job == 'preview'))
+    finally:
+        engine.close()
     assert out_mp4.is_file() and out_mp4.stat().st_size > 1000
     cap = cv2.VideoCapture(str(out_mp4))
     ok, bgr0 = cap.read()

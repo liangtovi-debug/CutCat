@@ -181,7 +181,6 @@ def render_lower_third_overlay_video(
                 idx += 1
                 if progress and total > 0:
                     progress(0.85 * idx / total)
-            proc.stdin.close()
             _, err = proc.communicate(timeout=120)
             if proc.returncode != 0:
                 raise RuntimeError(f'Lower-third encode failed: {err.decode("utf-8", "replace")[:200]}')

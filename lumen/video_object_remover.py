@@ -173,7 +173,6 @@ def render_object_removed_video(
                 idx += 1
                 if progress and total > 0:
                     progress(0.85 * idx / total)
-            proc.stdin.close()
             _, err = proc.communicate(timeout=180)
             if proc.returncode != 0:
                 raise RuntimeError(f'Object removal encode failed: {err.decode("utf-8", "replace")[:200]}')

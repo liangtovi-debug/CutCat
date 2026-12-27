@@ -150,7 +150,6 @@ def render_super_slowmo_video(
                 prev_rgb = cur_rgb
                 if progress and total > 0:
                     progress(0.85 * src_frames / total)
-            proc.stdin.close()
             _, err = proc.communicate(timeout=240)
             if proc.returncode != 0 or out_frames == 0:
                 raise RuntimeError(f'Slow-motion encode failed: {err.decode("utf-8", "replace")[:200]}')

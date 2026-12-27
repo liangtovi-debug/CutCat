@@ -106,7 +106,7 @@ def validate_full_tests(root: Path, source: dict) -> tuple[dict, dict]:
 def make_manifest(root: Path, source: dict, system: str, machine: str) -> dict:
     source = validate_source_provenance(source)
     targets = {'win32': ('CutCat-Studio-Windows.zip', {'amd64', 'x86_64'}),
-               'darwin': ('CutCat-Studio-macOS.tar.gz', {'arm64'})}
+               'darwin': ('LumenEdit-Draft-macOS.tar.gz', {'arm64'})}
     if system not in targets or machine.lower() not in targets[system][1]:
         raise ValueError('Native validation currently targets Windows x64 or macOS arm64 only')
     summary, evidence = validate_full_tests(root, source)
@@ -136,8 +136,8 @@ def make_manifest(root: Path, source: dict, system: str, machine: str) -> dict:
         raise ValueError(f'Successful current schema-{PROJECT_VERSION} color-pipeline smoke evidence is missing')
     archive_path = root / 'dist' / targets[system][0]
     archive_identity = fingerprint(archive_path)
-    executable_path = (root / 'build/archived-package' / 'Cut Cat Studio/Cut Cat Studio.exe'
-                       if system == 'win32' else root / 'build/archived-package/Cut Cat Studio.app/Contents/MacOS/Cut Cat Studio')
+    executable_path = (root / 'build/archived-package' / 'CutCat Studio/CutCat Studio.exe'
+                       if system == 'win32' else root / 'build/archived-package/LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft')
     launch_path = root / 'build/native-smoke-launch/process-result.json'
     launch = read_object(launch_path)
     if (launch.get('schema') != 1 or launch.get('success') is not True

@@ -23,12 +23,12 @@ def check_mac_member(entry: tarfile.TarInfo) -> tarfile.TarInfo:
 def archive_native(dist: Path, platform: str) -> Path:
     dist = dist.resolve()
     if platform == "darwin":
-        source = dist / "Cut Cat Studio.app"
-        executable = source / "Contents" / "MacOS" / "Cut Cat Studio"
+        source = dist / "LumenEdit-Draft.app"
+        executable = source / "Contents" / "MacOS" / "LumenEdit-Draft"
         if (source.is_symlink() or executable.is_symlink()
                 or not executable.is_file() or not executable.stat().st_mode & 0o111):
             raise ValueError("macOS application executable is missing or not executable")
-        target = dist / "CutCat-Studio-macOS.tar.gz"
+        target = dist / "LumenEdit-Draft-macOS.tar.gz"
         with tempfile.TemporaryDirectory(prefix='.native-archive-', dir=dist) as staging:
             staged = Path(staging) / target.name
             with tarfile.open(staged, "w:gz", dereference=False) as archive:
@@ -45,13 +45,13 @@ def archive_native(dist: Path, platform: str) -> Path:
                             raise ValueError(f'Broken macOS bundle link: {entry.name}') from error
                         if PurePosixPath(entry.linkname).is_absolute() or not resolved.is_relative_to(source):
                             raise ValueError(f'Non-relocatable macOS bundle link: {entry.name}')
-                entry = archive.getmember("Cut Cat Studio.app/Contents/MacOS/Cut Cat Studio")
+                entry = archive.getmember("LumenEdit-Draft.app/Contents/MacOS/LumenEdit-Draft")
                 if not entry.isfile() or not entry.mode & 0o111:
                     raise ValueError("Archive lost application executable permissions")
             staged.replace(target)
     elif platform == "win32":
-        source = dist / "Cut Cat Studio"
-        if not (source / "Cut Cat Studio.exe").is_file():
+        source = dist / "CutCat Studio"
+        if not (source / "CutCat Studio.exe").is_file():
             raise ValueError("Windows application executable is missing")
         if (source / '_internal' / 'PYAV-QA-ONLY.txt').exists():
             raise ValueError("PyAV QA builds cannot be archived for distribution")

@@ -297,13 +297,35 @@ class LiveFxStackStudioDialog(QDialog):
         r_hair.addWidget(QLabel(tr('Tint Strength'))); r_hair.addWidget(self.mk_hair)
         r_hair.addWidget(QLabel(tr('Hair Color Hex'))); r_hair.addWidget(self.mk_hair_hex)
         form.addRow(tr('Hair Color Tint'), r_hair)
+
+        r_ext1 = QHBoxLayout()
+        self.mk_brow = QDoubleSpinBox(); self.mk_brow.setRange(0.0, 1.0); self.mk_brow.setSingleStep(0.1); self.mk_brow.setValue(0.0)
+        self.mk_liner = QDoubleSpinBox(); self.mk_liner.setRange(0.0, 1.0); self.mk_liner.setSingleStep(0.1); self.mk_liner.setValue(0.0)
+        self.mk_contacts = QDoubleSpinBox(); self.mk_contacts.setRange(0.0, 1.0); self.mk_contacts.setSingleStep(0.1); self.mk_contacts.setValue(0.0)
+        self.mk_contacts_hex = QLineEdit('#4F83B8')
+        self.mk_contacts_hex.setMaximumWidth(78)
+        r_ext1.addWidget(QLabel(tr('Eyebrow'))); r_ext1.addWidget(self.mk_brow)
+        r_ext1.addWidget(QLabel(tr('Eyeliner'))); r_ext1.addWidget(self.mk_liner)
+        r_ext1.addWidget(QLabel(tr('Contacts'))); r_ext1.addWidget(self.mk_contacts); r_ext1.addWidget(self.mk_contacts_hex)
+        form.addRow(tr('Brow / Liner / Contacts'), r_ext1)
+
+        r_ext2 = QHBoxLayout()
+        self.mk_contour = QDoubleSpinBox(); self.mk_contour.setRange(0.0, 1.0); self.mk_contour.setSingleStep(0.1); self.mk_contour.setValue(0.0)
+        self.mk_aegyo = QDoubleSpinBox(); self.mk_aegyo.setRange(0.0, 1.0); self.mk_aegyo.setSingleStep(0.1); self.mk_aegyo.setValue(0.0)
+        self.mk_found = QDoubleSpinBox(); self.mk_found.setRange(0.0, 1.0); self.mk_found.setSingleStep(0.1); self.mk_found.setValue(0.0)
+        r_ext2.addWidget(QLabel(tr('Contour'))); r_ext2.addWidget(self.mk_contour)
+        r_ext2.addWidget(QLabel(tr('Aegyo-Sal'))); r_ext2.addWidget(self.mk_aegyo)
+        r_ext2.addWidget(QLabel(tr('Foundation'))); r_ext2.addWidget(self.mk_found)
+        form.addRow(tr('Sculpt & Complexion'), r_ext2)
         layout.addLayout(form)
 
-        for w in (self.mk_lip, self.mk_blush, self.mk_shadow, self.mk_catch, self.mk_hair):
+        for w in (self.mk_lip, self.mk_blush, self.mk_shadow, self.mk_catch, self.mk_hair,
+                  self.mk_brow, self.mk_liner, self.mk_contacts, self.mk_contour, self.mk_aegyo, self.mk_found):
             w.valueChanged.connect(self._refresh_makeup_preview)
         self.mk_lip_fin.currentIndexChanged.connect(self._refresh_makeup_preview)
         self.mk_lip_hex.textChanged.connect(self._refresh_makeup_preview)
         self.mk_hair_hex.textChanged.connect(self._refresh_makeup_preview)
+        self.mk_contacts_hex.textChanged.connect(self._refresh_makeup_preview)
 
         act = QHBoxLayout()
         btn_live = QPushButton(tr('Attach Makeup as Live Non-Destructive Clip FX'))
@@ -325,6 +347,13 @@ class LiveFxStackStudioDialog(QDialog):
             catchlight=self.mk_catch.value(),
             hair_tint=self.mk_hair.value(),
             hair_hex=self.mk_hair_hex.text().strip() or '#5E3828',
+            eyebrow=self.mk_brow.value(),
+            eyeliner=self.mk_liner.value(),
+            contacts=self.mk_contacts.value(),
+            contacts_hex=self.mk_contacts_hex.text().strip() or '#4F83B8',
+            contour=self.mk_contour.value(),
+            aegyo_sal=self.mk_aegyo.value(),
+            foundation=self.mk_found.value(),
         )
 
     def _refresh_makeup_preview(self):
@@ -337,6 +366,9 @@ class LiveFxStackStudioDialog(QDialog):
             'lipstick': cfg.lipstick, 'lipstick_hex': cfg.lipstick_hex, 'lipstick_finish': cfg.lipstick_finish,
             'blush': cfg.blush, 'eyeshadow': cfg.eyeshadow, 'catchlight': cfg.catchlight,
             'hair_tint': cfg.hair_tint, 'hair_hex': cfg.hair_hex,
+            'eyebrow': cfg.eyebrow, 'eyeliner': cfg.eyeliner,
+            'contacts': cfg.contacts, 'contacts_hex': cfg.contacts_hex,
+            'contour': cfg.contour, 'aegyo_sal': cfg.aegyo_sal, 'foundation': cfg.foundation,
         })
         self._stack = self._stack.with_added(node)
         self._reload_stack_list()

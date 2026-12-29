@@ -29,6 +29,8 @@ def _category_for(keywords: str) -> str:
         return 'AI'
     if any(k in kw for k in ('color', 'lut')):
         return '调色'
+    if any(k in kw for k in ('formant', 'autotune', 'vinyl scratch')):
+        return '音频'
     if any(k in kw for k in ('export', 'fcpxml', 'png')):
         return '导出'
     if any(k in kw for k in ('track', 'fit zoom', 'unused')):
@@ -254,6 +256,10 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Smart Background Render Cache Manager (Red / Blue Bar)…'), 'smart render cache background pre-render red blue bar 智能 后台 预渲染 缓存 红蓝条', lambda: window.open_neural_cache_hub_dialog(0)),
         (tr('DirectML / ONNX Neural GPU Acceleration Hub (RIFE / LaMa / RNNoise)…'), 'directml onnx neural gpu rife lama esrgan rnnoise acceleration benchmark 神经网络 显卡加速 模型 测速', lambda: window.open_neural_cache_hub_dialog(1)),
         (tr('One-Click Multi-Platform Publish Kit (MP4 + 16:9 & 9:16 Covers + SRT + Chapters)…'), 'publish kit cover thumbnail 16:9 9:16 srt chapters bundle 发布包 封面 章节 字幕 打包', window.open_publish_kit_dialog),
+        (tr('Pro Color Science (Dehaze / Backlight / Clarity / 8-Band HSL)…'), 'color dehaze backlight rescue clarity highlight rolloff hsl 8 band grain 去雾 逆光 清晰度 分区 调色 颗粒', lambda: window.open_pro_upgrade_studio_dialog(0)),
+        (tr('Interactive Brush Liquefy (Push / Pinch / Bloat / Swirl)…'), 'brush liquefy warp push pinch bloat swirl portrait face body 液化 推拉 瘦脸 膨胀 漩涡 画笔', lambda: window.open_pro_upgrade_studio_dialog(1)),
+        (tr('Continuous Analytical Curve Speed & Beat Auto-Ramp…'), 'continuous curve speed ramp beat auto smooth logarithmic pitch stft 连续 曲线变速 踩点 变速 变调 丝滑', lambda: window.open_pro_upgrade_studio_dialog(2)),
+        (tr('Pro Formant Voice Changer, Musical Auto-Tune & DJ Scratch…'), 'audio voice formant pitch shift autotune scale robot dj vinyl scratch 变声 共振峰 电音 修音 搓盘 播音', lambda: window.open_pro_upgrade_studio_dialog(3)),
     ]
 
 

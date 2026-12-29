@@ -5694,6 +5694,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Audio DSP Rack (Parametric FFT EQ / De-Esser / Reverb)…'), self.open_audio_fx_rack_dialog)
         audio_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Smart Music Remix & Sidechain Ducking…'), self.open_music_remix_dialog)
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Sync Clips by Audio Waveform'), self.sync_selected_clips_by_waveform)
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Formant Voice Changer, Auto-Tune & DJ Scratch…'), lambda: self.open_pro_upgrade_studio_dialog(3))
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -5800,6 +5801,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('VR & VFX Compositor (360° Reframe / 4-Point Screen Replace / Ghost Clones)…'), self.open_vr_compositor_dialog)
         fx_menu.addAction(tr('Motion VFX, Callouts & Watermark Studio (Camera Shake / Glitch / Loupe / Watermark)…'), self.open_vfx_callout_studio_dialog)
         fx_menu.addAction(tr('Live Non-Destructive Clip FX Stack & Portrait Digital Makeup…'), self.open_live_fx_stack_dialog)
+        fx_menu.addAction(tr('Interactive Brush Liquefy & Continuous Curve Speed Studio…'), lambda: self.open_pro_upgrade_studio_dialog(1))
         fx_menu.addAction(tr('Creator Motion & Auto-Speaker Multicam (Charts / Travel Maps / Kinetic Text)…'), self.open_creator_motion_wave13_dialog)
         fx_menu.addAction(tr('Wave 14 Pro Lab (Object Remover / Beat VFX / CinemaDNG RAW / Super Slow-Mo)…'), self.open_wave14_pro_lab_dialog)
         from .ui_camera_scene import open_camera_scene
@@ -5846,6 +5848,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Visual 3D LUT Thumbnail Gallery…'), self.open_lut_gallery_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Science Lab (Channel Mixer / Split-Tone / 24-Patch Chart)…'), self.open_color_advanced_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Pro Color Science (Dehaze / Backlight / Clarity / 8-Band HSL)…'), lambda: self.open_pro_upgrade_studio_dialog(0))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Master Lab (CIE 1931 Scope / PowerGrade Album / 3D LUT Lab)…'), self.open_color_master_lab_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Auto Skin-Tone I-Line Aligner & Gray-World Auto WB…'), lambda: self.open_creative_motion_lab_dialog(0))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color QA & Movie Credits (Batch Shot Match / Color-Blindness / 4-Up Sheet / Credits)…'), self.open_color_qa_credits_dialog)
@@ -7205,6 +7208,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_publish_kit_dialog(self):
         from .ui_publish_kit import open_publish_kit_dialog
         open_publish_kit_dialog(self)
+
+    def open_pro_upgrade_studio_dialog(self, initial_tab: int = 0):
+        from .ui_pro_upgrade_studio import open_pro_upgrade_studio_dialog
+        open_pro_upgrade_studio_dialog(self, initial_tab=initial_tab)
 
     def _apply_quick_speed_ramp(self, preset_key: str):
         clip = self.selected_clip()

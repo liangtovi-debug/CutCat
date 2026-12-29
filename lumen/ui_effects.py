@@ -761,6 +761,8 @@ class EffectsPanelMixin:
             'bokeh_tilt_shift': 'dream_glow',
             'watermark': 'vignette',
             'portrait_makeup': 'portrait_glow',
+            'pro_color_lab': 'saturation_boost',
+            'brush_liquefy': 'fisheye_lens',
         }
         cur = ''
         cur_item = self.live_fx_gallery.currentItem()

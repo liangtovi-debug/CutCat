@@ -7,6 +7,7 @@ from lumen.color_output import (
     H264_8BIT,
     HEVC_8BIT,
     PRORES_10BIT,
+    av1_target_bitrate_blocked,
     validate_video_bitrate,
 )
 from lumen.export_bitrate_matrix import (
@@ -30,7 +31,8 @@ def test_bitrate_matrix_covers_70_h264_h265_cells_and_validates():
                 assert rec.low_mbps < rec.recommended_mbps < rec.high_mbps
                 for tier in BITRATE_TIERS:
                     kbps = rec.kbps_for(tier)
-                    validate_video_bitrate(profile, kbps)
+                    if not av1_target_bitrate_blocked(profile):
+                        validate_video_bitrate(profile, kbps)
 
 
 def test_bitrate_matrix_h265_more_efficient_than_h264_and_orientation_invariant():

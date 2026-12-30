@@ -16,7 +16,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.11 顺手体验打磨、红蓝智能缓存与 DirectML/ONNX 加速](#-v090-beta11-主工作台顺手打磨智能后台预渲染缓存与-directmlonnx-加速) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.11 性能引擎、六大自研引擎与生产力闭环大升级](#-v090-beta11-性能引擎飞跃主画布直操全覆盖与创作者生产力大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -273,11 +273,13 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ## 🚀 下载与快速开始
 
-### 方式一：下载 Windows 测试版安装包（免配 Python 环境）
+### 方式一：下载预编译测试版安装包（Windows x64 / macOS Apple Silicon，免配 Python 环境）
 
-前往本仓库右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)** 下载最新版 `CutCat-Studio-Beta-Windows-*.zip`（v0.9.0-beta.11 瘦身版约 166 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
-1. 解压压缩包到本地目录；
-2. 双击 `CutCat Studio.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
+前往本仓库 **[v0.9.0-beta.11 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
+- **Windows 11 x64**（`CutCat-Studio-Beta-Windows-34e6c8b.zip`，约 166.4 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
+  1. 解压压缩包到本地目录；
+  2. 双击 `CutCat Studio.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
+- **macOS Apple Silicon (arm64)**（`LumenEdit-Draft-macOS.tar.gz`，约 129.2 MB，未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 准备 FFmpeg）。
 
 ### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
 

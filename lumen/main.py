@@ -63,17 +63,19 @@ def cocoa_application_class():
         return None
     try:
         from PySide6.QtCore import QEvent
-        from PySide6.QtWidgets import QApplication, QLabel
+        from PySide6.QtWidgets import QApplication
     except (ImportError, AttributeError):
         return None
 
     class _CocoaSafeApplication(QApplication):
         def notify(self, receiver, event):  # noqa: N802 - Qt virtual method
-            # Qt's Cocoa bridge posts the unstable AX notification from
-            # QLabel::changeEvent.  Keep ordinary widget state propagation for
-            # buttons, views and editors, and skip only QLabel's notification
-            # path while a panel is being rebuilt.
-            if event.type() == QEvent.Type.EnabledChange and isinstance(receiver, QLabel):
+            # Qt's Cocoa bridge posts an unstable AX notification from the
+            # enabled-state change path for several widget wrappers.  In the
+            # crash-safe mode the accessibility bridge is intentionally
+            # inactive, so do not dispatch this event into Qt's Cocoa wrapper.
+            # The enabled property is already updated by the caller and the
+            # editor does not depend on the widget's changeEvent side effects.
+            if event.type() == QEvent.Type.EnabledChange:
                 return True
             return super().notify(receiver, event)
 

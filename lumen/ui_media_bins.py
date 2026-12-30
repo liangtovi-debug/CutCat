@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QSize, QMimeData, QRect, QRectF
@@ -234,11 +235,22 @@ class MediaBinsMixin:
         self.bin.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.bin.customContextMenuRequested.connect(self._open_media_bin_context_menu)
         self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)
-        from .media_hover_scrub import MediaBinHoverScrubber
-        self._media_hover_scrubber = MediaBinHoverScrubber(
-            self.bin,
-            lambda mid: next((m for m in self.project.media if m.id == mid), None),
-        )
+        # OpenCV's AVFoundation backend and Qt Multimedia can both create
+        # native HEVC decoder objects on macOS.  When a Cocoa accessibility
+        # observer is inspecting the list, the hover filmstrip's background
+        # VideoCapture seek can race with Qt's widget repaint and tear down an
+        # autorelease pool.  The crash-safe Cocoa mode already keeps native
+        # accessibility off by default, so keep this cosmetic decoder off as
+        # well.  Users who explicitly opt into native accessibility retain
+        # the hover feature, and Windows/Linux behavior is unchanged.
+        if sys.platform == 'darwin' and os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') != '1':
+            self._media_hover_scrubber = None
+        else:
+            from .media_hover_scrub import MediaBinHoverScrubber
+            self._media_hover_scrubber = MediaBinHoverScrubber(
+                self.bin,
+                lambda mid: next((m for m in self.project.media if m.id == mid), None),
+            )
         box.addWidget(self.bin, 1)
 
         # Collapsible Drawer for Folders, Usage filter, Organize actions & Track/Proxy/Log tools

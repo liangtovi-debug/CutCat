@@ -77,11 +77,40 @@ def _builtin_root_candidates() -> tuple[Path, ...]:
     return tuple(unique)
 
 
+def _frozen_asset_path_fallback(path: Path) -> Path | None:
+    """Canonicalize a trusted frozen asset path when Windows strict resolve is denied."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    try:
+        target = os.path.abspath(os.fspath(path))
+        roots = []
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            roots.append(os.path.abspath(os.path.join(meipass, 'lumen', 'assets')))
+        executable_dir = os.path.abspath(os.path.dirname(sys.executable))
+        roots.extend((os.path.join(executable_dir, '_internal', 'lumen', 'assets'),
+                      os.path.join(executable_dir, 'lumen', 'assets')))
+        for root in roots:
+            root = os.path.normcase(os.path.abspath(root))
+            if os.path.commonpath((os.path.normcase(target), root)) == root:
+                return Path(os.path.realpath(target))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _builtin_root() -> Path:
     errors: list[BaseException] = []
     for candidate in _builtin_root_candidates():
         try:
-            return _directory(_path(candidate).resolve(strict=True))
+            candidate_path = _path(candidate)
+            try:
+                candidate_path = candidate_path.resolve(strict=True)
+            except PermissionError:
+                candidate_path = _frozen_asset_path_fallback(candidate_path)
+                if candidate_path is None:
+                    raise
+            return _directory(candidate_path)
         except (OSError, SoundLibraryError) as exc:
             errors.append(exc)
     error = SoundLibraryError('Built-in sound assets are missing.')
@@ -168,7 +197,13 @@ def _directory(path: Path, create=False) -> Path:
                 info = part.lstat()
             if _is_link(info) or not stat.S_ISDIR(info.st_mode):
                 raise SoundLibraryError('Sound folders must not use symbolic links or junctions.')
-        return path.resolve(strict=True)
+        try:
+            return path.resolve(strict=True)
+        except PermissionError:
+            fallback = _frozen_asset_path_fallback(path)
+            if fallback is None:
+                raise
+            return fallback
     except OSError as exc:
         raise SoundLibraryError('Sound folder cannot be accessed safely.') from exc
 

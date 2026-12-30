@@ -486,3 +486,20 @@ def test_frozen_bundle_sound_root_uses_pyinstaller_meipass(monkeypatch, tmp_path
     monkeypatch.setattr(sys, '_MEIPASS', str(meipass), raising=False)
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'CutCat Studio.exe'))
     assert sounds._builtin_root() == root.resolve()
+
+
+def test_frozen_asset_root_falls_back_when_strict_resolve_is_denied(monkeypatch, tmp_path):
+    meipass = tmp_path / 'bundle'
+    root = meipass / 'lumen' / 'assets' / 'sounds'
+    root.mkdir(parents=True)
+    monkeypatch.setattr(sounds, '_BUILTIN_ROOT', tmp_path / 'source-missing')
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(meipass), raising=False)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'CutCat Studio.exe'))
+    original_resolve = Path.resolve
+    def denied(path, *args, **kwargs):
+        if str(path).startswith(str(meipass)):
+            raise PermissionError(5, 'Access is denied')
+        return original_resolve(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'resolve', denied)
+    assert sounds._builtin_root() == root

@@ -343,6 +343,11 @@ class VideoViewer(QWidget):
         self._fx_overlay_drag_handle = None
         self._fx_overlay_on_preview = None
         self._fx_overlay_on_commit = None
+        self._mask_overlay_mask = None
+        self._mask_overlay_live = None
+        self._mask_overlay_drag_role = None
+        self._mask_overlay_drag_offset = None
+        self._mask_overlay_on_commit = None
         self._beauty_face_boxes: tuple = ()
         self._beauty_face_click_cb = None
         self._canvas_items_controller = None
@@ -375,6 +380,15 @@ class VideoViewer(QWidget):
         self._fx_overlay_project_size = (max(1, int(project_size[0])), max(1, int(project_size[1])))
         self._fx_overlay_on_preview = on_preview
         self._fx_overlay_on_commit = on_commit
+        self.update()
+
+    def configure_mask_canvas_overlay(self, *, mask=None, on_commit=None) -> None:
+        """Bind selected clip's active rectangle/ellipse ClipMask for direct canvas move/scale/rotate/feather."""
+        self._mask_overlay_mask = mask
+        self._mask_overlay_live = None
+        self._mask_overlay_drag_role = None
+        self._mask_overlay_drag_offset = None
+        self._mask_overlay_on_commit = on_commit
         self.update()
 
     def set_portrait_safe_zone(self, enabled: bool) -> None:
@@ -880,6 +894,24 @@ class VideoViewer(QWidget):
                 self.update()
                 event.accept()
                 return
+        if (event.button() == Qt.MouseButton.LeftButton and not comparing
+                and self._mask_overlay_mask is not None):
+            from .ui_mask_canvas_overlay import hit_test_mask_handle, mask_is_canvas_editable
+            if mask_is_canvas_editable(self._mask_overlay_mask):
+                img_rect = self._active_gizmo_rect()
+                mh = hit_test_mask_handle(event.position(), self._mask_overlay_mask, img_rect)
+                if mh is not None:
+                    self._mask_overlay_drag_role = mh.role
+                    self._mask_overlay_live = self._mask_overlay_mask
+                    self._mask_overlay_drag_offset = (
+                        QPointF(event.position().x() - mh.pos.x(), event.position().y() - mh.pos.y())
+                        if mh.role == 'move' else QPointF(0.0, 0.0)
+                    )
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.setFocus(Qt.FocusReason.MouseFocusReason)
+                    self.update()
+                    event.accept()
+                    return
         if self._canvas_items_controller is not None and not comparing:
             img_rect = self._active_gizmo_rect()
             if self._canvas_items_controller.handle_press(event, img_rect):
@@ -952,6 +984,20 @@ class VideoViewer(QWidget):
             self.update()
             event.accept()
             return
+        if self._mask_overlay_drag_role is not None and self._mask_overlay_mask is not None:
+            from .ui_mask_canvas_overlay import apply_mask_handle_drag
+            img_rect = self._active_gizmo_rect()
+            updated = apply_mask_handle_drag(
+                self._mask_overlay_live or self._mask_overlay_mask,
+                self._mask_overlay_drag_role,
+                event.position(),
+                img_rect,
+                drag_offset=self._mask_overlay_drag_offset,
+            )
+            self._mask_overlay_live = updated
+            self.update()
+            event.accept()
+            return
         if self._canvas_items_controller is not None and not comparing and not self.is_color_picking():
             img_rect = self._active_gizmo_rect()
             if self._canvas_items_controller.handle_move(event, img_rect):
@@ -1000,6 +1046,20 @@ class VideoViewer(QWidget):
                 self.unsetCursor()
             if live_stk is not None and live_stk != orig_stk and callable(on_commit):
                 on_commit(live_stk)
+            self.update()
+            event.accept()
+            return
+        if self._mask_overlay_drag_role is not None and event.button() == Qt.MouseButton.LeftButton:
+            live_m = self._mask_overlay_live
+            orig_m = self._mask_overlay_mask
+            on_commit = self._mask_overlay_on_commit
+            self._mask_overlay_drag_role = None
+            self._mask_overlay_live = None
+            self._mask_overlay_drag_offset = None
+            if not self.is_color_picking():
+                self.unsetCursor()
+            if live_m is not None and live_m != orig_m and callable(on_commit):
+                on_commit(live_m)
             self.update()
             event.accept()
             return
@@ -1343,6 +1403,11 @@ class VideoViewer(QWidget):
                 project_size=self._fx_overlay_project_size,
                 active_handle=self._fx_overlay_drag_handle,
             )
+        active_mask = self._mask_overlay_live or self._mask_overlay_mask
+        if active_mask is not None:
+            from .ui_mask_canvas_overlay import mask_is_canvas_editable, paint_mask_canvas_overlay
+            if mask_is_canvas_editable(active_mask):
+                paint_mask_canvas_overlay(painter, active_mask, img_rect, active_role=self._mask_overlay_drag_role)
         geom = self._gizmo_geometry()
         if geom is None:
             return

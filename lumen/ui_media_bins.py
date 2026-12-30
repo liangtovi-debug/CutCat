@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QSize, QMimeData, QRect, QRectF
@@ -162,6 +163,12 @@ class MediaBinsMixin:
         self._media_status_closed = False
         self._media_status_close_pending = False
         self._media_status_delete_pending = False
+        # Keep the media browser widgets stable while timeline-only edits are
+        # being applied.  Rebuilding an unchanged QListWidget during a macOS
+        # Cocoa AX observation destroys its row delegates and can trip Qt's
+        # QAccessible cache in QWidget::~QWidget.  The signature is updated
+        # only when the media/bin/filter state actually changes.
+        self._media_browser_signature = None
         self._media_status_close_timer = QTimer(self)
         self._media_status_close_timer.setSingleShot(True)
         self._media_status_close_timer.timeout.connect(self._finish_media_status_close)
@@ -230,10 +237,32 @@ class MediaBinsMixin:
         self.bin.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.bin.setAccessibleName(tr('Media results'))
         self.bin.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.bin.itemDoubleClicked.connect(lambda _: self.add_selected_media())
+        # Do the edit after Qt finishes dispatching the native double-click.
+        # On macOS, changing the timeline and refreshing enabled controls from
+        # inside the QListWidget mouse event can race a Cocoa accessibility
+        # observer while it is releasing the row's native proxy.  Queueing the
+        # existing operation keeps the edit atomic and leaves other platforms
+        # unchanged.
+        self.bin.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.add_selected_media))
         self.bin.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.bin.customContextMenuRequested.connect(self._open_media_bin_context_menu)
         self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)
+        # OpenCV's AVFoundation backend and Qt Multimedia can both create
+        # native HEVC decoder objects on macOS.  When a Cocoa accessibility
+        # observer is inspecting the list, the hover filmstrip's background
+        # VideoCapture seek can race with Qt's widget repaint and tear down an
+        # autorelease pool.  The crash-safe Cocoa mode already keeps native
+        # accessibility off by default, so keep this cosmetic decoder off as
+        # well.  Users who explicitly opt into native accessibility retain
+        # the hover feature, and Windows/Linux behavior is unchanged.
+        if sys.platform == 'darwin' and os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') != '1':
+            self._media_hover_scrubber = None
+        else:
+            from .media_hover_scrub import MediaBinHoverScrubber
+            self._media_hover_scrubber = MediaBinHoverScrubber(
+                self.bin,
+                lambda mid: next((m for m in self.project.media if m.id == mid), None),
+            )
         box.addWidget(self.bin, 1)
 
         # Collapsible Drawer for Folders, Usage filter, Organize actions & Track/Proxy/Log tools
@@ -294,6 +323,24 @@ class MediaBinsMixin:
             self._media_browser_editor = (self.editor, self.editor.session_id)
             self.media_scope = ALL_MEDIA
             self.bin.clear()
+            self._media_browser_signature = None
+        signature = (
+            self.editor.session_id,
+            self.media_scope,
+            self.media_search.text(),
+            self.media_type_filter.currentData(),
+            self.media_usage_filter.currentData(),
+            tuple((m.id, m.name, m.path, m.duration, m.width, m.height,
+                   m.has_video, m.has_audio, getattr(m, 'compound_id', ''))
+                  for m in self.project.media),
+            tuple((b.id, b.name, b.parent_id) for b in self.project.media_bins),
+            tuple(sorted(self.project.media_bin_ids.items())),
+        )
+        if signature == self._media_browser_signature:
+            # Timeline edits do not alter the media browser.  Preserve the
+            # existing rows and only continue the non-destructive status scan.
+            self.request_media_status_scan()
+            return
         selected = self.media_scope
         expanded = set()
         def remember(parent):
@@ -325,6 +372,7 @@ class MediaBinsMixin:
         self.media_tree.blockSignals(False)
         self.request_media_status_scan()
         self.refresh_media_results()
+        self._media_browser_signature = signature
 
     def retranslate_media_browser(self):
         # Language changes preserve Qt item identity, focus and staged selection.

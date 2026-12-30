@@ -19,6 +19,12 @@ import threading
 from typing import Any, Callable
 from uuid import uuid4
 
+from .agent_safety_protocol import (
+    IdempotencyLedger,
+    OptimisticRevisionError,
+    ToolTaskBridge,
+    summarize_project_diff,
+)
 from .beauty import BeautySettings, WINK_BEAUTY_PRESETS, ADVANCED_FIELDS, SIDE_FIELDS
 from .clip_composite import ClipComposite
 from .clip_mask import BLEND_MODES, ClipMask, MASK_SHAPES, SPATIAL_KEY_MODES, SpatialKeySettings
@@ -291,6 +297,8 @@ class CutCatMCPHandler:
         self._movie_planner = movie_planner
         self._invoke = main_thread_invoker
         self._blocked_client = False
+        self.idempotency = IdempotencyLedger()
+        self.tool_tasks = ToolTaskBridge()
 
     def _run_on_owner(self, fn: Callable[[], Any]) -> Any:
         if self._invoke is not None:
@@ -350,17 +358,101 @@ class CutCatMCPHandler:
     def _picked_media(self):
         return tuple(self._window.selected_media_ids()) if hasattr(self._window, 'selected_media_ids') else ()
 
+    _READ_ONLY_TOOLS = frozenset(('get_project_state', 'list_media', 'get_agent_task_status'))
+
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *, cancel=None) -> dict[str, Any]:
+        raw_args = dict(arguments or {})
+        expected_revision = raw_args.pop('expected_revision', None)
+        dry_run = bool(raw_args.pop('dry_run', False))
+        request_id = raw_args.pop('request_id', None)
+        tool_call_id = raw_args.pop('tool_call_id', None)
+
+        if name == 'get_agent_task_status':
+            if tool_call_id:
+                return {'ok': True, 'task': self.tool_tasks.status_for_tool_call(str(tool_call_id))}
+            tid = raw_args.get('tool_call_id')
+            if tid:
+                return {'ok': True, 'task': self.tool_tasks.status_for_tool_call(str(tid))}
+            return {'ok': True, 'tasks': self.tool_tasks.snapshot()}
+        if name == 'cancel_agent_task':
+            tid = str(tool_call_id or raw_args.get('tool_call_id') or '').strip()
+            if not tid:
+                raise ValueError('tool_call_id is required.')
+            cancelled = self.tool_tasks.cancel_by_tool_call_id(tid)
+            return {'ok': cancelled, 'tool_call_id': tid, 'cancelled': cancelled}
+
         if name == 'assemble_movie_draft':
             from .cutcat_agent import _validate_argument
             schema = next(t['inputSchema'] for t in MCP_TOOLS if t['name'] == name)
             try:
-                _validate_argument({} if arguments is None else arguments, schema)
+                _validate_argument(raw_args, schema)
             except (TypeError, ValueError):
                 raise ValueError('Invalid movie draft arguments.') from None
-            return self._assemble_movie(copy.deepcopy(arguments or {}), cancel)
-        args = dict(arguments or {})
-        return self._run_on_owner(lambda: self._dispatch_tool(name, args))
+            if expected_revision is not None:
+                ed = self._run_on_owner(self._editor)
+                if int(expected_revision) != ed.revision:
+                    raise OptimisticRevisionError(int(expected_revision), ed.revision, ed.session_id)
+            if request_id and not dry_run:
+                cached = self.idempotency.lookup(str(request_id), name, raw_args)
+                if cached is not None:
+                    return cached
+            res = self._assemble_movie(copy.deepcopy(raw_args), cancel)
+            if request_id and not dry_run:
+                self.idempotency.record(str(request_id), name, raw_args, res)
+            return res
+
+        if name not in self._READ_ONLY_TOOLS and request_id and not dry_run:
+            cached = self.idempotency.lookup(str(request_id), name, raw_args)
+            if cached is not None:
+                return cached
+
+        def _execute_guarded():
+            ed = self._editor()
+            if expected_revision is not None and int(expected_revision) != ed.revision:
+                raise OptimisticRevisionError(int(expected_revision), ed.revision, ed.session_id)
+            if dry_run and name not in self._READ_ONLY_TOOLS:
+                from types import SimpleNamespace
+                before_dict = ed.project.to_dict()
+                shadow = copy.deepcopy(ed) if name in ('undo', 'redo') else Editor(copy.deepcopy(ed.project))
+                selected = self._window.selected_clip() if (self._window is not None and hasattr(self._window, 'selected_clip')) else None
+                sel_id = selected.id if selected is not None else None
+                stub = SimpleNamespace(
+                    selected_clip_ids=tuple(getattr(self._window, 'selected_clip_ids', ())) if self._window is not None else (),
+                    selected_clip=lambda: next((c for c in shadow.project.clips if c.id == sel_id), None),
+                )
+                detached = CutCatMCPHandler(lambda: shadow, window=stub)
+                preview_res = detached._dispatch_tool(name, copy.deepcopy(raw_args))
+                shadow.project.validate()
+                after_dict = shadow.project.to_dict()
+                return {
+                    'ok': bool(preview_res.get('ok', True)),
+                    'dry_run': True,
+                    'base_revision': ed.revision,
+                    'would_result': preview_res,
+                    'diff': summarize_project_diff(before_dict, after_dict),
+                }
+
+            task_id = f'mcp-{uuid4().hex[:10]}'
+            if tool_call_id:
+                self.tool_tasks.bind(str(tool_call_id), task_id, name, status='running')
+            try:
+                result = self._dispatch_tool(name, raw_args)
+            except Exception as exc:
+                if tool_call_id:
+                    self.tool_tasks.update(task_id, status='failed', error=str(exc))
+                raise
+            if isinstance(result, dict) and 'revision' not in result:
+                result['revision'] = ed.revision
+            if tool_call_id:
+                self.tool_tasks.update(task_id, status='completed', progress=1.0)
+                if isinstance(result, dict):
+                    result['tool_call_id'] = str(tool_call_id)
+                    result['task_id'] = task_id
+            if name not in self._READ_ONLY_TOOLS and request_id and isinstance(result, dict):
+                self.idempotency.record(str(request_id), name, raw_args, result)
+            return result
+
+        return self._run_on_owner(_execute_guarded)
 
     def _assemble_movie(self, args, cancel):
         # For HTTP callers only snapshot and publish on the editor thread.

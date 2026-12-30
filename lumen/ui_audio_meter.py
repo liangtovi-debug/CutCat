@@ -5,13 +5,35 @@ import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QRectF, QTimer, Qt, Slot
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QRectF, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtMultimedia import QAudioBuffer, QAudioBufferOutput, QAudioFormat, QMediaPlayer
 from PySide6.QtWidgets import QSizePolicy
 
+from .audio_lufs_meter import LoudnessSnapshot, RealtimeLufsTracker
 from .i18n import tr
 from .i18n_widgets import QWidget
+
+
+def _extract_stereo_f32(buffer: QAudioBuffer) -> tuple[np.ndarray | None, int]:
+    if not buffer.isValid() or not buffer.frameCount():
+        return None, 48000
+    fmt = buffer.format()
+    layout = {
+        QAudioFormat.SampleFormat.Float: (np.float32, 1.),
+        QAudioFormat.SampleFormat.Int16: (np.int16, 32768.),
+        QAudioFormat.SampleFormat.Int32: (np.int32, 2147483648.),
+        QAudioFormat.SampleFormat.UInt8: (np.uint8, 128.),
+    }.get(fmt.sampleFormat())
+    channels = fmt.channelCount()
+    if not layout or channels < 1:
+        return None, 48000
+    dtype, scale = layout
+    frames = np.frombuffer(buffer.constData(), dtype=dtype, count=buffer.frameCount() * channels)
+    stereo = frames.reshape(-1, channels)[:, :2].astype(np.float32, copy=False)
+    if dtype is np.uint8:
+        stereo = stereo - 128.
+    return stereo / float(scale), int(fmt.sampleRate() or 48000)
 
 
 def sample_peaks(buffer: QAudioBuffer) -> tuple[float, float]:
@@ -47,23 +69,26 @@ def peak_scale(peak: float) -> float:
 
 
 class AudioLevelMeter(QWidget):
-    """Qt decoded sample meter. Remains silent if no backend tap is available."""
+    """Qt decoded stereo sample & real-time EBU R128 LUFS broadcast loudness meter."""
+    levels_updated = Signal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName('audioLevelMeter')
-        self.setMinimumWidth(78)
-        self.setMaximumWidth(92)
-        self.setMinimumHeight(130)
+        self.setMinimumWidth(84)
+        self.setMaximumWidth(98)
+        self.setMinimumHeight(140)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.setAccessibleName(tr('Audio level meter'))
-        self.setToolTip(tr('Decoded preview sample peaks · dBFS · before device volume'))
+        self.setToolTip(tr('Decoded preview sample peaks (dBFS) & live EBU R128 LUFS (M / S / I / TP)'))
         self._target = [0., 0.]
         self._levels = [0., 0.]
         self._peaks = [0., 0.]
         self._peak_hold = [0, 0]
         self._last_buffer = 0.
         self._source = None
+        self.lufs_tracker = RealtimeLufsTracker(48000)
+        self._lufs: LoudnessSnapshot = self.lufs_tracker.snapshot()
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._tick)
@@ -93,14 +118,18 @@ class AudioLevelMeter(QWidget):
         if (not isinstance(player, QMediaPlayer) or player.audioBufferOutput() is not tap
                 or player.playbackState() != QMediaPlayer.PlaybackState.PlayingState):
             return
+        stereo, sr = _extract_stereo_f32(buffer)
+        if stereo is not None and stereo.size:
+            self._lufs = self.lufs_tracker.push_stereo(stereo, sample_rate=sr)
         self._push_peaks(player, sample_peaks(buffer))
 
     def accept_pcm(self, source, pcm):
         """Interleaved stereo signed 16-bit preview mix before device gain."""
         if not pcm or len(pcm) % 4:
             return
-        samples = np.frombuffer(pcm, dtype='<i2').reshape(-1, 2).astype(np.float32)
-        self._push_peaks(source, np.max(np.abs(samples), axis=0) / 32768.)
+        samples = np.frombuffer(pcm, dtype='<i2').reshape(-1, 2).astype(np.float32) / 32768.0
+        self._lufs = self.lufs_tracker.push_stereo(samples, sample_rate=48000)
+        self._push_peaks(source, np.max(np.abs(samples), axis=0))
 
     def release_pcm(self, source):
         if self._source is source:
@@ -119,6 +148,7 @@ class AudioLevelMeter(QWidget):
             if scaled >= self._peaks[i]:
                 self._peaks[i] = scaled
                 self._peak_hold[i] = 30
+        self.levels_updated.emit(float(self._levels[0]), float(self._levels[1]))
         if not self._timer.isActive():
             self._timer.start()
 
@@ -127,6 +157,9 @@ class AudioLevelMeter(QWidget):
         self._timer.stop()
         self._levels[:] = self._peaks[:] = self._target[:] = [0., 0.]
         self._peak_hold[:] = [0, 0]
+        self.lufs_tracker.reset()
+        self._lufs = self.lufs_tracker.snapshot()
+        self.levels_updated.emit(0.0, 0.0)
         self.update()
 
     def set_project(self, project, frame: int = 0, playing: bool = False):
@@ -146,6 +179,7 @@ class AudioLevelMeter(QWidget):
                 self._peaks[i] = max(self._levels[i], self._peaks[i] - .015)
         if not any(self._peaks):
             self._timer.stop()
+        self.levels_updated.emit(float(self._levels[0]), float(self._levels[1]))
         self.update()
 
     def _bar_color(self, ratio: float) -> QColor:
@@ -164,13 +198,14 @@ class AudioLevelMeter(QWidget):
         painter.drawRoundedRect(QRectF(rect), 8, 8)
         painter.setPen(QColor('#c8c4dc'))
         painter.drawText(rect.adjusted(9, 8, -9, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, 'dBFS')
-        top = rect.top() + 31
-        bottom = rect.bottom() - 22
+        top = rect.top() + 26
+        lufs_h = 46 if rect.height() >= 175 else 0
+        bottom = rect.bottom() - (20 + lufs_h)
         meter_height = max(1, bottom - top)
         left_x = rect.left() + rect.width() * 0.21
         right_x = rect.left() + rect.width() * 0.48
         for db in (0, -6, -12, -24, -36, -48, -60):
-            if meter_height < 150 and db in (-6, -36, -48):
+            if meter_height < 135 and db in (-6, -36, -48):
                 continue
             y = top - meter_height * db / 60.
             label = str(db)
@@ -188,5 +223,26 @@ class AudioLevelMeter(QWidget):
             if peak > 0:
                 painter.fillRect(QRectF(x - 7, peak_y - 1, 14, 2), self._bar_color(peak))
             painter.setPen(QColor('#9e9bb5'))
-            painter.drawText(QRectF(x - 10, bottom + 6, 20, 14), Qt.AlignmentFlag.AlignCenter, channel)
+            painter.drawText(QRectF(x - 8, bottom + 2, 16, 14), Qt.AlignmentFlag.AlignCenter, channel)
+        if lufs_h:
+            box_r = QRectF(rect.left() + 4, rect.bottom() - lufs_h - 2, rect.width() - 8, lufs_h)
+            painter.fillRect(box_r, QColor('#141724'))
+            painter.setPen(QPen(QColor('#262B3E'), 1))
+            painter.drawRoundedRect(box_r, 5, 5)
+            f = QFont('Consolas', 7)
+            painter.setFont(f)
+            snap = self._lufs
+            rows = (
+                ('M', snap.momentary_lufs, '#63d9a0' if snap.momentary_lufs <= -14.0 else '#f4c95d'),
+                ('I', snap.integrated_lufs, '#38BDF8' if snap.integrated_lufs <= -13.5 else '#f4c95d'),
+                ('TP', snap.true_peak_dbtp, '#ff6b78' if snap.true_peak_dbtp > -1.0 else '#b8c0d9'),
+            )
+            row_h = box_r.height() / 3.0
+            for idx, (tag, val, col) in enumerate(rows):
+                ry = box_r.top() + idx * row_h
+                painter.setPen(QColor('#7F87A4'))
+                painter.drawText(QRectF(box_r.left() + 4, ry, 18, row_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tag)
+                painter.setPen(QColor(col))
+                txt = '—' if val <= -69.5 else f'{val:+.1f}' if tag == 'TP' else f'{val:.1f}'
+                painter.drawText(QRectF(box_r.left() + 20, ry, box_r.width() - 24, row_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, txt)
 

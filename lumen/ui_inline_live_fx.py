@@ -27,6 +27,8 @@ _NODE_PRIMARY_SPEC: dict[str, tuple[str, str, str, float, float, float, str]] = 
     'bokeh_tilt_shift': ('Depth Bokeh', 'blur_radius', 'Blur', 2.0, 36.0, 10.0, '{:.1f}px'),
     'watermark': ('Watermark', 'opacity', 'Alpha', 0.05, 1.0, 100.0, '{:.0%}'),
     'portrait_makeup': ('Portrait Makeup', 'lipstick', 'Lip', 0.0, 1.0, 100.0, '{:.0%}'),
+    'pro_color_lab': ('Dehaze & HSL', 'dehaze', 'Dehaze', 0.0, 1.0, 100.0, '{:.0%}'),
+    'brush_liquefy': ('Brush Liquefy', 'intensity', 'Warp', 0.0, 1.0, 100.0, '{:.0%}'),
 }
 
 

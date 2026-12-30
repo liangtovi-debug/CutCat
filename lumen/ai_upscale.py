@@ -54,12 +54,17 @@ def upscale_video_clip(
         raise RuntimeError('Install FFmpeg and ffprobe and add them to PATH.')
 
     ort_session = None
-    if onnx_model_path and Path(onnx_model_path).is_file():
-        try:
-            import onnxruntime as ort
-            ort_session = ort.InferenceSession(str(onnx_model_path), providers=['DmlExecutionProvider', 'CPUExecutionProvider'])
-        except Exception:
-            ort_session = None
+    try:
+        from .neural_onnx_bridge import detect_onnx_runtime_status, discover_neural_models, load_onnx_session
+        if detect_onnx_runtime_status().available:
+            mpath = Path(onnx_model_path) if (onnx_model_path and Path(onnx_model_path).is_file()) else None
+            if mpath is None:
+                rec = discover_neural_models().get('esrgan')
+                mpath = rec.path if rec is not None else None
+            if mpath is not None and mpath.is_file():
+                ort_session = load_onnx_session(mpath)
+    except Exception:
+        ort_session = None
 
     cap = cv2.VideoCapture(str(src))
     if not cap.isOpened():
@@ -90,10 +95,8 @@ def upscale_video_clip(
                 rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
                 if ort_session is not None:
                     try:
-                        inp_name = ort_session.get_inputs()[0].name
-                        ten = np.transpose(rgb.astype(np.float32) / 255.0, (2, 0, 1))[None, ...]
-                        pred = ort_session.run(None, {inp_name: ten})[0][0]
-                        up = np.clip(np.transpose(pred, (1, 2, 0)) * 255.0, 0, 255).astype(np.uint8)
+                        from .neural_onnx_bridge import run_esrgan_onnx_upscale
+                        up = run_esrgan_onnx_upscale(ort_session, rgb)
                     except Exception:
                         up = upscale_frame_detail(rgb, scale=scale, sharpen=sharpen)
                 else:

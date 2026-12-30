@@ -402,7 +402,7 @@ def test_neural_cache_hub_dialog_and_command_palette(qapp, tmp_path):
         dlg = NeuralCacheHubDialog(w, initial_tab=0)
         assert dlg.tabs.count() == 2
         assert dlg.cache_table.rowCount() == 1
-        assert dlg.neural_table.rowCount() == 3
+        assert dlg.neural_table.rowCount() == 4
         dlg.tabs.setCurrentIndex(1)
         dlg.grab()
         dlg.close()

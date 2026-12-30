@@ -17,6 +17,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
+import sys
 from . import media_process as subprocess
 import tempfile
 import threading
@@ -42,6 +43,80 @@ CATEGORIES = ('ui', 'transitions', 'impacts', 'notifications', 'atmosphere', 'fo
 _FORMATS = 'wav,mp3,flac,ogg,mov,aac,aiff,asf,caf'
 _BUILTIN_ROOT = Path(__file__).parent / 'assets' / 'sounds'
 _LOG = logging.getLogger(__name__)
+
+
+def _builtin_root_candidates() -> tuple[Path, ...]:
+    """Return trusted source and frozen-bundle locations for shipped sounds.
+
+    PyInstaller stores data files beside the frozen application while frozen
+    Python modules can report a ``__file__`` path inside the PYZ archive.  The
+    source-relative path therefore works for development builds but is not
+    sufficient for an onedir bundle.  Only paths derived from the module,
+    PyInstaller's private extraction root, or the executable directory are
+    considered.  The current working directory is deliberately excluded.
+    """
+    candidates: list[Path] = []
+    if getattr(sys, 'frozen', False):
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            root = Path(meipass)
+            candidates.append(root / 'lumen' / 'assets' / 'sounds')
+        executable_dir = Path(sys.executable).resolve().parent
+        candidates.extend((
+            executable_dir / '_internal' / 'lumen' / 'assets' / 'sounds',
+            executable_dir / 'lumen' / 'assets' / 'sounds',
+        ))
+    candidates.append(_BUILTIN_ROOT)
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = os.path.normcase(os.path.abspath(os.fspath(candidate)))
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return tuple(unique)
+
+
+def _frozen_asset_path_fallback(path: Path) -> Path | None:
+    """Canonicalize a trusted frozen asset path when Windows strict resolve is denied."""
+    if not getattr(sys, 'frozen', False):
+        return None
+    try:
+        target = os.path.abspath(os.fspath(path))
+        roots = []
+        meipass = getattr(sys, '_MEIPASS', None)
+        if meipass:
+            roots.append(os.path.abspath(os.path.join(meipass, 'lumen', 'assets')))
+        executable_dir = os.path.abspath(os.path.dirname(sys.executable))
+        roots.extend((os.path.join(executable_dir, '_internal', 'lumen', 'assets'),
+                      os.path.join(executable_dir, 'lumen', 'assets')))
+        for root in roots:
+            root = os.path.normcase(os.path.abspath(root))
+            if os.path.commonpath((os.path.normcase(target), root)) == root:
+                return Path(os.path.realpath(target))
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _builtin_root() -> Path:
+    errors: list[BaseException] = []
+    for candidate in _builtin_root_candidates():
+        try:
+            candidate_path = _path(candidate)
+            try:
+                candidate_path = candidate_path.resolve(strict=True)
+            except PermissionError:
+                candidate_path = _frozen_asset_path_fallback(candidate_path)
+                if candidate_path is None:
+                    raise
+            return _directory(candidate_path)
+        except (OSError, SoundLibraryError) as exc:
+            errors.append(exc)
+    error = SoundLibraryError('Built-in sound assets are missing.')
+    if errors:
+        raise error from errors[-1]
+    raise error
 _DIGEST = re.compile(r'^[0-9a-fA-F]{64}$')
 
 
@@ -122,7 +197,13 @@ def _directory(path: Path, create=False) -> Path:
                 info = part.lstat()
             if _is_link(info) or not stat.S_ISDIR(info.st_mode):
                 raise SoundLibraryError('Sound folders must not use symbolic links or junctions.')
-        return path.resolve(strict=True)
+        try:
+            return path.resolve(strict=True)
+        except PermissionError:
+            fallback = _frozen_asset_path_fallback(path)
+            if fallback is None:
+                raise
+            return fallback
     except OSError as exc:
         raise SoundLibraryError('Sound folder cannot be accessed safely.') from exc
 
@@ -334,10 +415,7 @@ def builtin_sounds() -> list[SoundEntry]:
     # PyInstaller macOS bundles intentionally link Frameworks data to Resources.
     # Only this trusted shipped root may canonicalize packaging links; user
     # imports, catalog child files, and project destinations remain no-follow.
-    try:
-        root = _directory(_path(_BUILTIN_ROOT).resolve(strict=True))
-    except OSError as exc:
-        raise SoundLibraryError('Built-in sound assets are missing.') from exc
+    root = _builtin_root()
     entries = []
     for filename, external in (('catalog.json', False), ('third_party_catalog.json', True)):
         catalog = _json(root / filename)
@@ -354,7 +432,7 @@ def builtin_sounds() -> list[SoundEntry]:
 def extended_builtin_sounds() -> list[SoundEntry]:
     """Load the optional procedural pack while preserving the stable base catalog."""
     try:
-        root = _directory(_path(_BUILTIN_ROOT).resolve(strict=True))
+        root = _builtin_root()
         catalog = _json(root / 'extended_catalog.json')
     except OSError as exc:
         raise SoundLibraryError('Extended sound assets are missing.') from exc

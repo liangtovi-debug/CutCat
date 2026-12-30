@@ -34,12 +34,25 @@ class PortraitMakeupConfig:
     catchlight: float = 0.50          # 0.0 .. 1.0 natural studio eye catchlight & clarity
     hair_tint: float = 0.0            # 0.0 .. 1.0 crown/side hair recolor tint
     hair_hex: str = '#5E3828'
+    # Extended 9-Entity Studio Makeup controls (all default 0.0 for full backward compatibility)
+    eyebrow: float = 0.0              # 0.0 .. 1.0 sculpted upper brow tint & density
+    eyebrow_hex: str = '#3B2B23'
+    eyeliner: float = 0.0             # 0.0 .. 1.0 upper lash-line definition & subtle wing
+    eyeliner_hex: str = '#181416'
+    contacts: float = 0.0             # 0.0 .. 1.0 iris contact lens tint preserving dark pupil
+    contacts_hex: str = '#4F83B8'
+    contour: float = 0.0              # 0.0 .. 1.0 nose bridge & cheekbone studio contour
+    aegyo_sal: float = 0.0            # 0.0 .. 1.0 warm lower-lid highlight brighten
+    foundation: float = 0.0           # 0.0 .. 1.0 even-tone complexion veil
 
     def is_default(self) -> bool:
         return (
             self.lipstick <= 1e-3 and self.blush <= 1e-3
             and self.eyeshadow <= 1e-3 and self.catchlight <= 1e-3
-            and self.hair_tint <= 1e-3
+            and self.hair_tint <= 1e-3 and self.eyebrow <= 1e-3
+            and self.eyeliner <= 1e-3 and self.contacts <= 1e-3
+            and self.contour <= 1e-3 and self.aegyo_sal <= 1e-3
+            and self.foundation <= 1e-3
         )
 
 
@@ -147,6 +160,98 @@ def _apply_makeup_to_face(img_f: np.ndarray, face: DetectedFace, cfg: PortraitMa
                 cv2.circle(cmask, (dx, dy), dot_r, 1.0, -1, cv2.LINE_AA)
                 cmask = cv2.GaussianBlur(cmask, (0, 0), sigmaX=max(0.8, dot_r * 0.65))
                 roi = np.clip(roi + cmask[..., None] * np.float32(0.58 * cs), 0.0, 1.0)
+
+    # 6. Foundation Even-Tone Veil (soft_light complexion uniformity)
+    if cfg.foundation > 0.02:
+        from .blend_modes_27 import blend_rgb_f32
+        fmask = np.zeros((rh, rw), dtype=np.float32)
+        fcx = int(round(face.x + face.w * 0.5 - x0))
+        fcy = int(round(face.y + face.h * 0.48 - y0))
+        cv2.ellipse(fmask, (fcx, fcy), (max(6, int(face.w * 0.42)), max(6, int(face.h * 0.48))), roll_deg, 0, 360, 1.0, -1)
+        fmask = cv2.GaussianBlur(fmask, (0, 0), sigmaX=max(4.0, inter_eye * 0.16))
+        veil = np.full_like(roi, np.array([0.96, 0.88, 0.83], dtype=np.float32))
+        blended = blend_rgb_f32(roi, veil, mode='soft_light', opacity=float(np.clip(cfg.foundation, 0.0, 1.0)) * 0.42)
+        roi = roi * (1.0 - fmask[..., None]) + blended * fmask[..., None]
+
+    # 7. Sculpted Eyebrow Tint & Arch Definition (multiply blend)
+    if cfg.eyebrow > 0.02:
+        from .blend_modes_27 import blend_rgb_f32
+        br_r, br_g, br_b, _ = _hex_rgba(cfg.eyebrow_hex)
+        brow_layer = np.full_like(roi, np.array([br_r / 255.0, br_g / 255.0, br_b / 255.0], dtype=np.float32))
+        brmask = np.zeros((rh, rw), dtype=np.float32)
+        for ex, ey in (le, re):
+            cv2.ellipse(
+                brmask,
+                (int(round(ex)), int(round(ey - inter_eye * 0.24))),
+                (max(5, int(inter_eye * 0.24)), max(2, int(inter_eye * 0.055))),
+                roll_deg, 195, 345, 1.0, -1,
+            )
+        brmask = cv2.GaussianBlur(brmask, (0, 0), sigmaX=max(1.5, inter_eye * 0.045))
+        mul_brow = blend_rgb_f32(roi, brow_layer, mode='multiply', opacity=float(np.clip(cfg.eyebrow, 0.0, 1.0)) * 0.65)
+        roi = roi * (1.0 - brmask[..., None]) + mul_brow * brmask[..., None]
+
+    # 8. Upper-Lash Eyeliner & Subtle Outer Wing (multiply blend)
+    if cfg.eyeliner > 0.02:
+        from .blend_modes_27 import blend_rgb_f32
+        el_r, el_g, el_b, _ = _hex_rgba(cfg.eyeliner_hex)
+        el_layer = np.full_like(roi, np.array([el_r / 255.0, el_g / 255.0, el_b / 255.0], dtype=np.float32))
+        elmask = np.zeros((rh, rw), dtype=np.float32)
+        for ex, ey in (le, re):
+            cv2.ellipse(
+                elmask,
+                (int(round(ex)), int(round(ey - inter_eye * 0.03))),
+                (max(4, int(inter_eye * 0.19)), max(2, int(inter_eye * 0.05))),
+                roll_deg, 190, 355, 1.0, max(1, int(round(inter_eye * 0.03))),
+            )
+        elmask = cv2.GaussianBlur(elmask, (0, 0), sigmaX=max(1.0, inter_eye * 0.025))
+        mul_el = blend_rgb_f32(roi, el_layer, mode='multiply', opacity=float(np.clip(cfg.eyeliner, 0.0, 1.0)) * 0.78)
+        roi = roi * (1.0 - elmask[..., None]) + mul_el * elmask[..., None]
+
+    # 9. Colored Contact Lenses (iris ring preserving dark pupil center)
+    if cfg.contacts > 0.02:
+        from .blend_modes_27 import blend_rgb_f32
+        cr, cg, cb, _ = _hex_rgba(cfg.contacts_hex)
+        iris_layer = np.full_like(roi, np.array([cr / 255.0, cg / 255.0, cb / 255.0], dtype=np.float32))
+        imask = np.zeros((rh, rw), dtype=np.float32)
+        iris_r = max(3, int(round(inter_eye * 0.095)))
+        pupil_r = max(1, int(round(inter_eye * 0.038)))
+        for ex, ey in (le, re):
+            cv2.circle(imask, (int(round(ex)), int(round(ey))), iris_r, 1.0, -1, cv2.LINE_AA)
+            cv2.circle(imask, (int(round(ex)), int(round(ey))), pupil_r, 0.0, -1, cv2.LINE_AA)
+        imask = cv2.GaussianBlur(imask, (0, 0), sigmaX=max(0.8, iris_r * 0.25))
+        # Gate to dark iris pixels so sclera whites stay clean
+        luma_e = 0.2126 * roi[..., 0] + 0.7152 * roi[..., 1] + 0.0722 * roi[..., 2]
+        iris_gate = np.clip((0.55 - luma_e) / 0.30, 0.15, 1.0).astype(np.float32)
+        tinted_iris = blend_rgb_f32(roi, iris_layer, mode='color', opacity=float(np.clip(cfg.contacts, 0.0, 1.0)) * 0.72)
+        m_i = (imask * iris_gate)[..., None]
+        roi = roi * (1.0 - m_i) + tinted_iris * m_i
+
+    # 10. Nose-Bridge & Jawline Studio Contouring + Under-Eye Aegyo-Sal Highlight
+    if cfg.contour > 0.02:
+        from .blend_modes_27 import blend_rgb_f32
+        cmask = np.zeros((rh, rw), dtype=np.float32)
+        mid_x = int(round((le[0] + re[0]) * 0.5))
+        nose_y0 = int(round((le[1] + re[1]) * 0.5 + inter_eye * 0.08))
+        nose_y1 = int(round((lm[1] + rm[1]) * 0.5 - inter_eye * 0.22))
+        half_n = max(2, int(round(inter_eye * 0.12)))
+        for side in (-1, 1):
+            cv2.line(cmask, (mid_x + side * half_n, nose_y0), (mid_x + side * half_n, max(nose_y0 + 2, nose_y1)), 1.0, max(2, int(inter_eye * 0.05)))
+        cmask = cv2.GaussianBlur(cmask, (0, 0), sigmaX=max(2.5, inter_eye * 0.09))
+        shade = np.full_like(roi, np.array([0.62, 0.50, 0.44], dtype=np.float32))
+        contoured = blend_rgb_f32(roi, shade, mode='multiply', opacity=float(np.clip(cfg.contour, 0.0, 1.0)) * 0.45)
+        roi = roi * (1.0 - cmask[..., None]) + contoured * cmask[..., None]
+
+    if cfg.aegyo_sal > 0.02:
+        amask = np.zeros((rh, rw), dtype=np.float32)
+        for ex, ey in (le, re):
+            cv2.ellipse(
+                amask,
+                (int(round(ex)), int(round(ey + inter_eye * 0.13))),
+                (max(4, int(inter_eye * 0.18)), max(2, int(inter_eye * 0.05))),
+                roll_deg, 0, 180, 1.0, -1,
+            )
+        amask = cv2.GaussianBlur(amask, (0, 0), sigmaX=max(1.5, inter_eye * 0.06))
+        roi = np.clip(roi + amask[..., None] * np.float32(0.16 * np.clip(cfg.aegyo_sal, 0.0, 1.0)), 0.0, 1.0)
 
     out = img_f.copy()
     out[y0:y1, x0:x1] = np.clip(roi, 0.0, 1.0)

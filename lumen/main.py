@@ -15,6 +15,73 @@ def configure_vision_workers():
         cv2.setNumThreads(4)
 
 
+def configure_qt_platform_environment(argv=None):
+    """Configure Qt Cocoa accessibility before QApplication is constructed.
+
+    The Cocoa bridge can crash when an external accessibility observer rapidly
+    inspects a window while Qt replaces child widgets.  macOS therefore uses a
+    conservative safe default.  Users who require VoiceOver can opt back in
+    with ``CUTCAT_ENABLE_NATIVE_ACCESSIBILITY=1``.  The explicit
+    ``--lumen-cua-safe`` switch and disable variable remain accepted for QA.
+    """
+    if sys.platform != 'darwin':
+        return False
+    args = tuple(argv or ())
+    if os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') == '1':
+        os.environ['QT_ACCESSIBILITY'] = '1'
+        return False
+    if ('--lumen-cua-safe' in args or
+            os.environ.get('CUTCAT_DISABLE_NATIVE_ACCESSIBILITY') == '1' or
+            os.environ.get('QT_ACCESSIBILITY') != '0'):
+        os.environ['QT_ACCESSIBILITY'] = '0'
+    return True
+
+
+def configure_qt_accessibility_bridge(app):
+    """Keep Qt's Cocoa accessibility bridge inactive in crash-safe mode.
+
+    ``QT_ACCESSIBILITY=0`` prevents Qt from loading its accessibility plugin,
+    but Cocoa can still activate the bridge when an external AX observer
+    inspects a live window.  On the affected Qt 6.8 Cocoa builds that can race
+    with widget replacement and crash in ``NSAccessibility``.  Explicitly
+    deactivating QAccessible closes that remaining path.  VoiceOver users can
+    opt in through ``CUTCAT_ENABLE_NATIVE_ACCESSIBILITY=1``.
+    """
+    if sys.platform != 'darwin' or os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') == '1':
+        return False
+    try:
+        from PySide6.QtGui import QAccessible
+        QAccessible.setActive(False)
+    except (ImportError, AttributeError, RuntimeError):
+        return False
+    return True
+
+
+def cocoa_application_class():
+    """Return a QApplication subclass for macOS crash-safe mode."""
+    if sys.platform != 'darwin' or os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') == '1':
+        return None
+    try:
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication
+    except (ImportError, AttributeError):
+        return None
+
+    class _CocoaSafeApplication(QApplication):
+        def notify(self, receiver, event):  # noqa: N802 - Qt virtual method
+            # Qt's Cocoa bridge posts an unstable AX notification from the
+            # enabled-state change path for several widget wrappers.  In the
+            # crash-safe mode the accessibility bridge is intentionally
+            # inactive, so do not dispatch this event into Qt's Cocoa wrapper.
+            # The enabled property is already updated by the caller and the
+            # editor does not depend on the widget's changeEvent side effects.
+            if event.type() == QEvent.Type.EnabledChange:
+                return True
+            return super().notify(receiver, event)
+
+    return _CocoaSafeApplication
+
+
 def main(argv=None):
     args = list(argv or sys.argv)
     if len(args) == 3 and args[1] == '--lumen-measured-pulse' and sys.platform == 'darwin':
@@ -55,9 +122,16 @@ def main(argv=None):
         print(json.dumps({'h264_components_listed': h264_listed, **asdict(report)}, ensure_ascii=True))
         return 0 if h264_listed else 2
     from .branding import display_name
+    # Must run before importing/constructing QApplication.  macOS defaults to
+    # the safe bridge-off mode, with an explicit environment opt-in for users
+    # who require native VoiceOver support.
+    configure_qt_platform_environment(args[1:])
     from PySide6.QtWidgets import QApplication, QMessageBox
     from PySide6.QtGui import QIcon
-    app = QApplication(argv or sys.argv)
+    qt_args = [arg for arg in (argv or sys.argv) if arg != '--lumen-cua-safe']
+    safe_app_class = cocoa_application_class()
+    app = (safe_app_class or QApplication)(qt_args)
+    configure_qt_accessibility_bridge(app)
     # Validate the packaged caption runtime before single-instance routing.
     # A secondary launch must still report a broken installation instead of
     # silently returning success because another process owns the lock.

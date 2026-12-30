@@ -21,6 +21,7 @@ from .color_output import (AV1_8BIT, H264_8BIT, H264_HW_8BIT, HEVC_8BIT, HEVC_HW
                            UHD_LANDSCAPE, UHD_PORTRAIT, UHD8_LANDSCAPE, ExportSettings,
                            validate_8k_timing,
                            validate_delivery_size, validate_export_profile, validate_video_bitrate)
+from .export_bitrate_matrix import recommend_export_bitrates
 from .export_timing import EXPORT_FPS, ExportTiming
 from .i18n import locale_events, tr, tr_error
 # Keep the optional catalog visible to frozen-app dependency collection.
@@ -72,6 +73,7 @@ class ExportProfileDialog(QDialog):
         self.optical_flow_choice = None
         self._optical_flow_requested = False
         self.video_bitrate = None
+        self.bitrate_preset_choice = None
         self.main10_reset = None
         self._main10_probe = None
         self._probe_timer = QTimer(self)
@@ -162,6 +164,18 @@ class ExportProfileDialog(QDialog):
             self.range_only_choice.toggled.connect(self._remember_range)
             group_layout.addWidget(self.range_only_choice)
         if include_resolution:
+            preset_label = QLabel(tr('Bitrate preset'))
+            self.bitrate_preset_choice = QComboBox()
+            self.bitrate_preset_choice.setObjectName('exportBitratePreset')
+            self.bitrate_preset_choice.setAccessibleName(tr('Bitrate preset'))
+            preset_label.setBuddy(self.bitrate_preset_choice)
+            self.bitrate_preset_choice.addItem(tr('Automatic (CRF)'), 'auto')
+            self.bitrate_preset_choice.addItem(tr('Low (smaller file)'), 'low')
+            self.bitrate_preset_choice.addItem(tr('Recommended (balanced)'), 'recommended')
+            self.bitrate_preset_choice.addItem(tr('High (detail priority)'), 'high')
+            self.bitrate_preset_choice.currentIndexChanged.connect(self._apply_bitrate_preset)
+            group_layout.addWidget(preset_label)
+            group_layout.addWidget(self.bitrate_preset_choice)
             self.video_bitrate = self._dimension_field(group_layout, tr('Target video bitrate (Mbps)'),
                                                         'exportVideoBitrate', '')
             self.video_bitrate.setPlaceholderText(tr('Automatic'))
@@ -276,8 +290,45 @@ class ExportProfileDialog(QDialog):
 
     def _reset_main10_drafts(self):
         self._optical_flow_requested = False
+        if self.bitrate_preset_choice is not None:
+            with QSignalBlocker(self.bitrate_preset_choice):
+                self.bitrate_preset_choice.setCurrentIndex(0)
         self.video_bitrate.clear()
         self._profile_changed()
+
+    def _effective_export_dims_and_fps(self) -> tuple[int, int, float]:
+        w, h = int(self.project.width), int(self.project.height)
+        if self.output_size_choice is not None:
+            key = self.output_size_choice.currentData()
+            if key == 'custom':
+                try:
+                    w = max(32, int(self.custom_width.text().strip()))
+                    h = max(32, int(self.custom_height.text().strip()))
+                except (ValueError, AttributeError):
+                    pass
+            elif key in _OUTPUT_SIZES:
+                w, h = _OUTPUT_SIZES[key]
+        fps = float(self.project.fps)
+        if self.output_rate_choice is not None:
+            rkey = self.output_rate_choice.currentData()
+            if rkey in _OUTPUT_RATES:
+                fps = float(_OUTPUT_RATES[rkey])
+        return w, h, fps
+
+    def _apply_bitrate_preset(self, *_):
+        if self.bitrate_preset_choice is None or self.video_bitrate is None:
+            return
+        tier = self.bitrate_preset_choice.currentData()
+        if tier == 'auto':
+            self.video_bitrate.clear()
+            return
+        profile = self.profile_choice.currentData()
+        size = _OUTPUT_SIZES.get(self.output_size_choice.currentData()) if self.output_size_choice is not None else None
+        if not self._bitrate_supported(profile, size) or av1_target_bitrate_blocked(profile):
+            return
+        w, h, fps = self._effective_export_dims_and_fps()
+        rec = recommend_export_bitrates(w, h, fps, profile)
+        self.video_bitrate.setText(rec.formatted_mbps(tier))
 
     def _remember_range(self, checked):
         if self.range_only_choice.isEnabled():
@@ -313,6 +364,11 @@ class ExportProfileDialog(QDialog):
             supported = self._bitrate_supported(self.profile_choice.currentData(),
                                                 _OUTPUT_SIZES.get(self.output_size_choice.currentData()))
             self.video_bitrate.setEnabled(supported)
+            if self.bitrate_preset_choice is not None:
+                preset_ok = supported and not av1_target_bitrate_blocked(self.profile_choice.currentData())
+                self.bitrate_preset_choice.setEnabled(preset_ok)
+                if preset_ok and self.bitrate_preset_choice.currentData() != 'auto':
+                    self._apply_bitrate_preset()
             self.bitrate_note.setVisible(supported)
             self.av1_bitrate_note.setVisible(supported and self.profile_choice.currentData() == AV1_8BIT.key)
             if av1_target_bitrate_blocked(self.profile_choice.currentData()):

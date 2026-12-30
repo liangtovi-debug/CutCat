@@ -27,6 +27,8 @@ LIVE_FX_KINDS: tuple[tuple[str, str], ...] = (
     ('bokeh_tilt_shift', 'Cinema Depth-of-Field Bokeh / Tilt-Shift'),
     ('watermark', 'Visual Watermark / Logo Bug / Draft Proof'),
     ('portrait_makeup', 'Portrait Digital Makeup & Hair / Catchlight'),
+    ('pro_color_lab', 'Pro Color Science (Dehaze / Backlight / Clarity / 8-Band HSL)'),
+    ('brush_liquefy', 'Interactive Brush Liquefy / 2D Warp Mesh'),
 )
 
 _VALID_KINDS = frozenset(k for k, _ in LIVE_FX_KINDS)
@@ -58,7 +60,26 @@ def default_params_for_kind(kind: str) -> dict[str, Any]:
     if kind == 'watermark':
         return {'mode': 'corner_bug', 'text': 'CUTCAT STUDIO', 'logo_path': '', 'anchor': 'bottom_right', 'pos_x': 0.86, 'pos_y': 0.88, 'opacity': 0.55, 'scale': 1.0}
     if kind == 'portrait_makeup':
-        return {'lipstick': 0.40, 'lipstick_hex': '#C84B5A', 'lipstick_finish': 'velvet', 'blush': 0.25, 'eyeshadow': 0.20, 'catchlight': 0.45, 'hair_tint': 0.0, 'hair_hex': '#5A3825'}
+        return {
+            'lipstick': 0.40, 'lipstick_hex': '#C84B5A', 'lipstick_finish': 'velvet',
+            'blush': 0.25, 'eyeshadow': 0.20, 'catchlight': 0.45,
+            'hair_tint': 0.0, 'hair_hex': '#5A3825',
+            'eyebrow': 0.0, 'eyebrow_hex': '#3B2B23',
+            'eyeliner': 0.0, 'eyeliner_hex': '#181416',
+            'contacts': 0.0, 'contacts_hex': '#4F83B8',
+            'contour': 0.0, 'aegyo_sal': 0.0, 'foundation': 0.0,
+        }
+    if kind == 'pro_color_lab':
+        return {
+            'perceptual_brightness': 0.0, 'fade_lift': 0.0, 'highlight_rolloff': 0.25,
+            'dehaze': 0.30, 'backlight_rescue': 0.25, 'clarity': 0.20,
+            'hsl_bands': {},
+            'lum_to_sat_shadows': 0.0, 'lum_to_sat_highlights': 0.0,
+            'sat_to_sat_vibrance': 0.15, 'sat_to_lum_density': 0.0,
+            'grain_shadows': 0.0, 'grain_highlights': 0.0, 'grain_seed': 17,
+        }
+    if kind == 'brush_liquefy':
+        return {'strokes': [], 'smooth_sigma': 1.0, 'intensity': 1.0}
     return {}
 
 
@@ -377,8 +398,29 @@ def apply_single_live_fx_node_rgb(
             catchlight=float(p.get('catchlight', 0.45)),
             hair_tint=float(p.get('hair_tint', 0.0)),
             hair_hex=str(p.get('hair_hex', '#5A3825')),
+            eyebrow=float(p.get('eyebrow', 0.0)),
+            eyebrow_hex=str(p.get('eyebrow_hex', '#3B2B23')),
+            eyeliner=float(p.get('eyeliner', 0.0)),
+            eyeliner_hex=str(p.get('eyeliner_hex', '#181416')),
+            contacts=float(p.get('contacts', 0.0)),
+            contacts_hex=str(p.get('contacts_hex', '#4F83B8')),
+            contour=float(p.get('contour', 0.0)),
+            aegyo_sal=float(p.get('aegyo_sal', 0.0)),
+            foundation=float(p.get('foundation', 0.0)),
         )
         res = apply_portrait_makeup_rgb(rgb_u8, cfg)
+    elif node.kind == 'pro_color_lab':
+        from .color_science_pro import ProColorScienceConfig, apply_pro_color_science_rgb
+        cfg = ProColorScienceConfig.from_params(p)
+        res = apply_pro_color_science_rgb(rgb_u8, cfg, frame_idx=frame_idx)
+    elif node.kind == 'brush_liquefy':
+        from .brush_liquefy_engine import apply_brush_liquefy_rgb
+        res = apply_brush_liquefy_rgb(
+            rgb_u8,
+            p.get('strokes') or (),
+            smooth_sigma=float(p.get('smooth_sigma', 1.0)),
+            intensity=float(p.get('intensity', 1.0)),
+        )
     else:
         return rgb_u8
 

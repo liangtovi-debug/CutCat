@@ -485,6 +485,7 @@ class Timeline(QWidget):
         self._pro_edit_drag = None
         self._smart_cache_spans = []
         self.show_smart_render_bar = True
+        self._live_audio_levels = (0.0, 0.0)
         self._selected_clip_ids = ()
         # MainWindow supplies its live editor and UI revision. Standalone
         # timelines use a disposable Editor solely for validated previews.
@@ -868,6 +869,12 @@ class Timeline(QWidget):
     def set_show_smart_render_bar(self, show: bool):
         self.show_smart_render_bar = bool(show)
         self.update()
+
+    def set_live_audio_levels(self, left: float, right: float):
+        lvl = (max(0.0, min(1.0, float(left))), max(0.0, min(1.0, float(right))))
+        if abs(lvl[0] - self._live_audio_levels[0]) > 0.01 or abs(lvl[1] - self._live_audio_levels[1]) > 0.01:
+            self._live_audio_levels = lvl
+            self.update(0, 34, 88, max(0, self.height() - 34))
 
     def _edit_token(self):
         editor, revision = self.edit_context()
@@ -1419,6 +1426,17 @@ class Timeline(QWidget):
             p.setPen(QColor('#1D212D')); p.drawLine(0, y + lane_h, 87, y + lane_h)
             p.setPen(QColor('#C8CEDF'))
             p.drawText(QRectF(7, y, 22, lane_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._track_short_badge(tid))
+            # Live per-track mini vertical LED audio meter on unmuted audio tracks
+            if not self.project.is_video_track(tid):
+                trk_muted = tid in getattr(self.project, 'muted_tracks', ())
+                led_h = max(14.0, lane_h - 14.0)
+                led_top = y + 7.0
+                p.fillRect(QRectF(81.5, led_top, 3.5, led_h), QColor('#161B26'))
+                lvl = 0.0 if trk_muted else max(self._live_audio_levels)
+                if lvl > 0.01:
+                    fh = led_h * lvl
+                    lcol = '#EF4444' if lvl >= 0.92 else ('#F59E0B' if lvl >= 0.72 else '#34D399')
+                    p.fillRect(QRectF(81.5, led_top + led_h - fh, 3.5, fh), QColor(lcol))
         # Draw stretchable FX adjustment layer clips on their dedicated FX tracks
         for ec in sorted(getattr(self.project, 'effect_clips', ()), key=lambda item: (item.track, item.start)):
             er = self.effect_clip_rect(ec)
@@ -1623,6 +1641,24 @@ class Timeline(QWidget):
                     p.drawRoundedRect(QRectF(bx, by, bw, 15), 4, 4)
                     p.setPen(QColor('#FFFFFF'))
                     p.drawText(QRectF(bx, by, bw, 15), Qt.AlignmentFlag.AlignCenter, badge_txt)
+                    p.restore()
+                # Amber-gold Speed Ramp visual curve overlay & speed pill when clip speed != 1x
+                spd_f = float(c.speed)
+                if abs(spd_f - 1.0) > 0.01 and r.width() >= 44:
+                    p.save()
+                    spd_txt = f'⚡ {spd_f:.2g}×'
+                    sw_p = p.fontMetrics().horizontalAdvance(spd_txt) + 10
+                    sx_p = r.right() - sw_p - 5
+                    sy_p = r.bottom() - 18
+                    # Draw subtle amber velocity wave across clip bottom
+                    wave_y = r.bottom() - 6.0 if spd_f < 1.0 else r.bottom() - 12.0
+                    p.setPen(QPen(QColor(245, 158, 11, 210), 1.6))
+                    p.drawLine(self._point(r.left() + 6.0, wave_y), self._point(max(r.left() + 8.0, sx_p - 4.0), wave_y))
+                    p.setPen(QPen(QColor('#FDE68A'), 0.8))
+                    p.setBrush(QColor(180, 83, 9, 220))
+                    p.drawRoundedRect(QRectF(sx_p, sy_p, sw_p, 14), 4, 4)
+                    p.setPen(QColor('#FFFBEB'))
+                    p.drawText(QRectF(sx_p, sy_p, sw_p, 14), Qt.AlignmentFlag.AlignCenter, spd_txt)
                     p.restore()
             # Visual diamond keyframe markers painted directly on timeline clips (Motion / Mask / Audio Gain)
             if r.width() >= 18:
@@ -3212,6 +3248,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         zoom_row.addWidget(self.monitor_zoom_out_btn)
         zoom_row.addWidget(self.monitor_zoom_choice)
         zoom_row.addWidget(self.monitor_zoom_in_btn)
+        self.monitor_res_choice = QComboBox()
+        self.monitor_res_choice.setObjectName('monitorResChoice')
+        self.monitor_res_choice.setProperty('fixedHeaderCombo', True)
+        self.monitor_res_choice.setProperty('compactMediaControl', True)
+        self.monitor_res_choice.setFixedWidth(108)
+        self.monitor_res_choice.setAccessibleName(tr('Preview resolution'))
+        self.monitor_res_choice.setToolTip(tr('Switch live preview decode resolution (1/1 Full · 1/2 HD · 1/4 Fast). Final export always renders at full resolution.'))
+        for rlbl, rval in ((tr('1/1 Full'), 1.0), (tr('1/2 HD'), 0.5), (tr('1/4 Fast'), 0.25)):
+            self.monitor_res_choice.addItem(rlbl, rval)
+        self.monitor_res_choice.setCurrentIndex(1)
+        self.monitor_res_choice.currentIndexChanged.connect(self._on_monitor_res_choice)
+        zoom_row.addWidget(self.monitor_res_choice)
         ref_panel = self.build_reference_controls()
         self.monitor_controls_bar = ResponsiveMonitorBar(
             transport_panel, playback_panel, extras_panel, zoom_panel, ref_panel)
@@ -3447,6 +3495,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100)
         self.audio_meter = AudioLevelMeter()
         self.audio_meter.attach_player(self.player)
+        self.audio_meter.levels_updated.connect(self.timeline.set_live_audio_levels)
         timeline_body = QHBoxLayout(); timeline_body.setContentsMargins(0, 0, 0, 0); timeline_body.setSpacing(6)
         timeline_body.addWidget(self.timeline_scroll, 1)
         timeline_body.addWidget(self.audio_meter, 0)
@@ -3471,6 +3520,24 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if val is None:
             return
         self.video.set_view_zoom(val)
+
+    def _on_monitor_res_choice(self, *_):
+        val = self.monitor_res_choice.currentData()
+        if val is None:
+            return
+        from .source_playback import set_preview_resolution_scale
+        scale = set_preview_resolution_scale(float(val))
+        if hasattr(self, 'quick_monitor') and self.quick_monitor is not None:
+            self.quick_monitor.refresh_live_frame()
+        tag = tr('1/1 Full') if scale >= 0.9 else (tr('1/4 Fast') if scale <= 0.3 else tr('1/2 HD'))
+        self.statusBar().showMessage(tr('Live preview resolution: {mode} (export always full-res).', mode=tag), 3000)
+
+    def set_hardware_decode_ui(self, mode: str):
+        from .source_playback import set_hardware_decode_mode
+        active = set_hardware_decode_mode(mode)
+        for k, act in getattr(self, 'hw_decode_actions', {}).items():
+            act.setChecked(k == active)
+        self.statusBar().showMessage(tr('Hardware decode acceleration set to: {mode}', mode=active), 3500)
 
     def _sync_monitor_zoom_choice(self, mode: str, factor: float):
         combo = getattr(self, 'monitor_zoom_choice', None)
@@ -3764,6 +3831,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         export_sub = menu.addMenu(_ui_icon('icon-export.svg'), tr('Export & Project'))
         export_sub.addAction(_ui_icon('icon-still.svg'), tr('Export current frame (PNG)…'), self.export_current_frame_png)
         export_sub.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
+        export_sub.addAction(_ui_icon('icon-export.svg'), tr('Project Exchange Package (FCPXML / XML / EDL / OTIO / Handoff)…'), self.open_project_exchange_dialog)
         export_sub.addAction(_ui_icon('icon-export.svg'), tr('Export timeline (FCPXML / EDL)…'), self.export_timeline_interchange_ui)
         export_sub.addSeparator()
         export_sub.addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
@@ -4833,6 +4901,28 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         speed_actions.addWidget(self.apply_speed_button, 1); speed_actions.addWidget(self.speed_ramp_button, 1)
         form.addRow(speed_actions)
 
+        # Inline 1-click Speed Ramp quick-preset strip (2 compact rows so EN/ZH labels never clip at 1366px/HiDPI)
+        ramp_quick_grid = QtWidgets.QGridLayout(); ramp_quick_grid.setSpacing(3); ramp_quick_grid.setContentsMargins(0, 0, 0, 0)
+        self.speed_ramp_quick_buttons = {}
+        for idx, (rkey, rlabel) in enumerate((
+            ('hero_moment', 'Hero'),
+            ('bullet_time', 'Bullet'),
+            ('montage_jump', 'Flash'),
+            ('ramp_up', 'Ramp In'),
+            ('ramp_down', 'Ramp Out'),
+        )):
+            rbtn = self._button(tr(rlabel), lambda _=False, k=rkey: self._apply_quick_speed_ramp(k))
+            rbtn.setObjectName('soundCatChip')
+            rbtn.setMinimumWidth(0)
+            rbtn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+            rbtn.setToolTip(tr('One-click Speed Ramp preset "{name}" (single Undo)', name=tr(rlabel)))
+            if idx < 3:
+                ramp_quick_grid.addWidget(rbtn, 0, idx * 2, 1, 2)
+            else:
+                ramp_quick_grid.addWidget(rbtn, 1, (idx - 3) * 3, 1, 3)
+            self.speed_ramp_quick_buttons[rkey] = rbtn
+        form.addRow(ramp_quick_grid)
+
         # Frame interpolation (补帧): Off | Frame Blend | Optical Flow
         interp_tip = tr('Synthesize intermediate frames for smoother slow-motion or high-FPS output via FFmpeg minterpolate.')
         interp_row = QHBoxLayout(); interp_row.setSpacing(3); interp_row.setContentsMargins(0, 0, 0, 0)
@@ -4945,9 +5035,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_hdr = QHBoxLayout(); color_hdr.setContentsMargins(0, 0, 0, 0); color_hdr.setSpacing(6)
         self.color_clip_name = QLabel(tr('Select a timeline clip'))
         self.color_clip_name.setObjectName('clipIdentityCard')
-        self.color_clip_name.setWordWrap(False)
+        self.color_clip_name.setWordWrap(True)
         self.color_clip_name.setMinimumWidth(0)
-        self.color_clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.color_clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         color_hdr.addWidget(self.color_clip_name, 1)
         self.restoration_shortcut = self._button(tr('Quality restoration'), self.show_restoration_controls)
         self.restoration_shortcut.setObjectName('soundCatChip')
@@ -5484,8 +5574,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         build_audio_polish_controls(self, aform)
         aform.addRow(self.separate_source_audio_button)
         aform.addRow(self.audio_gain_button)
-        # Tuck exact numeric frame spinboxes cleanly inside a collapsed drawer so Screen B stays sleek
-        self.audio_fine_drawer = CollapsibleDrawer(tr('Clip audio'), expanded=False)
+        # Keep clip audio controls expanded so Gain/Mute/Fades are directly reachable on Screen B
+        self.audio_fine_drawer = CollapsibleDrawer(tr('Clip audio'), expanded=True)
         fine_form = QFormLayout(); fine_form.setContentsMargins(0, 0, 0, 0); fine_form.setVerticalSpacing(4)
         fine_form.addRow(tr('Gain'), self.gain)
         fine_form.addRow(self.mute)
@@ -5608,6 +5698,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Audio DSP Rack (Parametric FFT EQ / De-Esser / Reverb)…'), self.open_audio_fx_rack_dialog)
         audio_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Smart Music Remix & Sidechain Ducking…'), self.open_music_remix_dialog)
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Sync Clips by Audio Waveform'), self.sync_selected_clips_by_waveform)
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Formant Voice Changer, Auto-Tune & DJ Scratch…'), lambda: self.open_pro_upgrade_studio_dialog(3))
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -5654,6 +5745,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Import Timeline (FCPXML / EDL / OTIO)…'), self.open_import_timeline_ui)
         menus['File'].addSeparator()
         export_menu = menus['File'].addMenu(_ui_icon('icon-export.svg'), tr('Export & Interchange'))
+        export_menu.addAction(_ui_icon('icon-export.svg'), tr('Project Exchange Package (FCPXML / XML / EDL / OTIO / Handoff)…'), self.open_project_exchange_dialog)
         export_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
         export_menu.addAction(_ui_icon('icon-still.svg'), tr('Export current frame (PNG)…'), self.export_current_frame_png)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export Animated GIF / PNG Sequence…'), self.open_extra_export_ui)
@@ -5681,6 +5773,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Post-Production Finishing Toolbox (Subtitles / Slate / Loudness / Contact Sheet)…'), self.open_finishing_toolbox_dialog)
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Pro Audio Envelope, 5.1 Surround, Voice Isolation & HTML Client Review…'), lambda: self.open_audio_review_wave13_dialog(3))
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Project Template Hub (12 Blueprints) & CinemaDNG RAW Lab…'), lambda: self.open_wave14_pro_lab_dialog(4))
+        menus['File'].addAction(_ui_icon('icon-export.svg'), tr('One-Click Multi-Platform Publish Kit (MP4 + Covers + SRT + Chapters)…'), self.open_publish_kit_dialog)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -5713,6 +5806,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('VR & VFX Compositor (360° Reframe / 4-Point Screen Replace / Ghost Clones)…'), self.open_vr_compositor_dialog)
         fx_menu.addAction(tr('Motion VFX, Callouts & Watermark Studio (Camera Shake / Glitch / Loupe / Watermark)…'), self.open_vfx_callout_studio_dialog)
         fx_menu.addAction(tr('Live Non-Destructive Clip FX Stack & Portrait Digital Makeup…'), self.open_live_fx_stack_dialog)
+        fx_menu.addAction(tr('Interactive Brush Liquefy & Continuous Curve Speed Studio…'), lambda: self.open_pro_upgrade_studio_dialog(1))
         fx_menu.addAction(tr('Creator Motion & Auto-Speaker Multicam (Charts / Travel Maps / Kinetic Text)…'), self.open_creator_motion_wave13_dialog)
         fx_menu.addAction(tr('Wave 14 Pro Lab (Object Remover / Beat VFX / CinemaDNG RAW / Super Slow-Mo)…'), self.open_wave14_pro_lab_dialog)
         from .ui_camera_scene import open_camera_scene
@@ -5759,6 +5853,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Visual 3D LUT Thumbnail Gallery…'), self.open_lut_gallery_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Cinema Optics & Film Finishing…'), self.open_cinema_optics_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Science Lab (Channel Mixer / Split-Tone / 24-Patch Chart)…'), self.open_color_advanced_dialog)
+        color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Pro Color Science (Dehaze / Backlight / Clarity / 8-Band HSL)…'), lambda: self.open_pro_upgrade_studio_dialog(0))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color Master Lab (CIE 1931 Scope / PowerGrade Album / 3D LUT Lab)…'), self.open_color_master_lab_dialog)
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Auto Skin-Tone I-Line Aligner & Gray-World Auto WB…'), lambda: self.open_creative_motion_lab_dialog(0))
         color_menu.addAction(_ui_icon('icon-tab-color.svg'), tr('Color QA & Movie Credits (Batch Shot Match / Color-Blindness / 4-Up Sheet / Credits)…'), self.open_color_qa_credits_dialog)
@@ -5770,6 +5865,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_SENTENCE) + '…', self.open_sentence_movie)
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_CLICK) + '…', self.make_one_click_movie)
+        ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Beauty & Atmosphere Auto-Edit Studio (Previewable Plan)…'), self.open_auto_movie_studio_dialog)
         ai_menu.addSeparator()
         ai_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Detect music beats…'), self.detect_beats_for_selected_clip)
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Beat-Sync AMV Studio…'), self.open_beat_amv_studio)
@@ -5809,6 +5905,18 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         from .ui_model_hub import open_model_hub
         self.model_hub_action = menus['Settings'].addAction(tr('Open-Source Model Manager…'), lambda: open_model_hub(self))
         self.neural_cache_hub_action = menus['Settings'].addAction(tr('DirectML / ONNX Neural Acceleration & Smart Cache…'), lambda: self.open_neural_cache_hub_dialog(1))
+        hw_menu = menus['Settings'].addMenu(_ui_icon('icon-monitor.svg'), tr('Hardware Decode Acceleration'))
+        self.hw_decode_actions = {}
+        for hkey, hlabel in (
+            ('auto', 'Auto (Recommended)'),
+            ('d3d11va', 'Direct3D 11 GPU (D3D11VA)'),
+            ('dxva2', 'DirectX Video Acceleration (DXVA2)'),
+            ('off', 'Software CPU Decode'),
+        ):
+            hact = hw_menu.addAction(tr(hlabel), lambda _=False, k=hkey: self.set_hardware_decode_ui(k))
+            hact.setCheckable(True)
+            hact.setChecked(hkey == 'auto')
+            self.hw_decode_actions[hkey] = hact
         from .ui_local_ai_models import TITLE, open_local_ai_models
         self.local_ai_models_action = menus["Settings"].addAction(
             tr(TITLE), lambda: open_local_ai_models(self))
@@ -6478,6 +6586,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 project_size=(self.project.width, self.project.height),
                 on_commit=_commit_fx_stack,
             )
+        if hasattr(self.video, 'configure_mask_canvas_overlay'):
+            sel_m = getattr(c, 'mask', None) if c is not None else None
+            def _commit_mask(new_mask, _cid=c.id if c is not None else None):
+                if _cid is not None:
+                    self.edit(lambda: self.editor.update_clip(_cid, mask=new_mask))
+            self.video.configure_mask_canvas_overlay(mask=sel_m, on_commit=_commit_mask)
         if not enabled or c is None:
             self.video.configure_transform_gizmo(enabled=False)
             return
@@ -7096,6 +7210,42 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_neural_cache_hub_dialog(self, initial_tab: int = 0):
         from .ui_neural_cache_hub import open_neural_cache_hub_dialog
         open_neural_cache_hub_dialog(self, initial_tab=initial_tab)
+
+    def open_publish_kit_dialog(self):
+        from .ui_publish_kit import open_publish_kit_dialog
+        open_publish_kit_dialog(self)
+
+    def open_pro_upgrade_studio_dialog(self, initial_tab: int = 0):
+        from .ui_pro_upgrade_studio import open_pro_upgrade_studio_dialog
+        open_pro_upgrade_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_auto_movie_studio_dialog(self):
+        from .ui_auto_movie_studio import open_auto_movie_studio_dialog
+        open_auto_movie_studio_dialog(self)
+
+    def open_project_exchange_dialog(self):
+        from .ui_project_exchange import open_project_exchange_dialog
+        open_project_exchange_dialog(self)
+
+    def _apply_quick_speed_ramp(self, preset_key: str):
+        clip = self.selected_clip()
+        if clip is None:
+            self.statusBar().showMessage(tr('Select a clip on the timeline first.'), 4000)
+            return
+        from .speed_ramp import DEFAULT_RAMP_SEGMENTS, PRESETS_BY_KEY
+        preset = PRESETS_BY_KEY.get(preset_key)
+        if preset is None:
+            return
+        try:
+            self.edit(lambda: self.editor.apply_speed_ramp(
+                clip.id,
+                preset.points,
+                segments=DEFAULT_RAMP_SEGMENTS,
+                ripple=True,
+            ))
+            self.statusBar().showMessage(tr('Applied Speed Ramp preset "{name}" (1 Undo).', name=tr(preset.name)), 4500)
+        except Exception as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
 
     def on_timeline_roll_tool(self, cid: str, delta: int):
         from .timeline_edit_tools import roll_adjacent_cut
@@ -8318,6 +8468,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.refresh_linked_av()
         from .source_overwrite import _signature
         audio_before = _signature(self.project) if self._source_audio_selection_history else None
+        before_clip_ids = {c.id for c in self.project.clips}
         before = self.project.to_dict()
         if operation():
             after = self.project.to_dict()
@@ -8335,6 +8486,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             else:
                 self.changed()
             self.restore_source_audio_selection(audio_before)
+            if not self.selected_clip_ids:
+                restored_ids = [c.id for c in self.project.clips if c.id not in before_clip_ids]
+                if restored_ids:
+                    self.select_clip(restored_ids[0])
 
     def undo(self):
         self._restore_history(self.editor.undo)
@@ -9214,6 +9369,17 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 self.apply_layout_mode('standard', persist=False)
         self._project_lut_notice()
         if project.missing_media():
+            from .drive_path_repair import repair_relocated_media_paths
+            repair_report = repair_relocated_media_paths(project, project_path=path)
+            if repair_report.repaired_count > 0:
+                self.dirty = True
+                self.refresh()
+                self.statusBar().showMessage(
+                    tr('Auto-repaired {count} relocated media path(s) after drive letter change.',
+                       count=repair_report.repaired_count),
+                    8000,
+                )
+        if project.missing_media():
             QMessageBox.warning(self, tr('Media needs relinking'), tr('Some source files have moved. Use Relink missing media before preview or export.'))
         return True
 
@@ -9556,6 +9722,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.audio_scrubber.stop()
         if hasattr(self, 'smart_cache_controller') and self.smart_cache_controller is not None:
             self.smart_cache_controller.shutdown()
+        if hasattr(self, '_media_hover_scrubber') and self._media_hover_scrubber is not None:
+            self._media_hover_scrubber.shutdown()
         if hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None:
             self.docked_source_monitor.stop()
         if hasattr(self, '_mcp_invoker') and self._mcp_invoker is not None:
@@ -9572,7 +9740,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 for slot_name in (
                     '_populate_layout_switch', '_populate_ai_quick_tools',
                     'update_reference_controls', '_retranslate_mask_key_panel',
-                    '_retranslate_beauty_panel',
+                    '_retranslate_beauty_panel', '_populate_live_fx_gallery',
+                    '_populate_inline_transition_gallery', '_populate_fancy_title_gallery',
                 ):
                     slot = getattr(self, slot_name, None)
                     if slot is not None:

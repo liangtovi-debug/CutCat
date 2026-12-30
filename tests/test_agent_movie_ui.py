@@ -380,6 +380,7 @@ def test_agent_action_text_fits_narrow_sidebar(make_editor, app, locale):
         scroll.ensureWidgetVisible(w.agent_replace_timeline, 5, 90)
         app.processEvents()
         assert scroll.horizontalScrollBar().maximum() == 0
+        assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         assert not w.agent_replace_timeline.isChecked()
         assert w.agent_replace_timeline.width() >= w.agent_replace_timeline.sizeHint().width()
         controls = [w.agent_voice_button, w.agent_send_button, w.agent_clear_button, w.agent_undo_button]

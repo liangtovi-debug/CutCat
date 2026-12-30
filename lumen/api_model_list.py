@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from .api_settings import (ApiSettingsValidationError, is_blocked_ai_protocol,
@@ -14,10 +15,36 @@ MAX_PAGES = 8
 _MANIFEST_FIELDS = frozenset({'base_instructions', 'model_messages', 'shell_type',
                               'apply_patch_tool_type'})
 
-
 class ModelListError(ValueError):
     """Safe, static error code. Never echo network payloads."""
     pass
+
+
+def _local_ollama_endpoint(base_url: str) -> bool:
+    """Return true only for Ollama's conventional local OpenAI endpoint."""
+    try:
+        parsed = urlsplit(base_url)
+        port = parsed.port
+    except ValueError:
+        return False
+    return (parsed.scheme in ('http', 'https') and
+            parsed.hostname in ('127.0.0.1', 'localhost', '::1') and
+            port in (None, 11434))
+
+
+def _looks_like_embedding_model(model: str) -> bool:
+    """Identify Ollama embedding IDs that cannot answer chat requests.
+
+    This deliberately uses an exact ``embed``/``embedding`` component rather
+    than guessing from arbitrary provider names.  Generic OpenAI-compatible
+    gateways keep their complete catalog because they may expose custom chat
+    adapters with otherwise similar names.
+    """
+    lowered = model.casefold()
+    if 'embedding' in lowered or 'text-embedding' in lowered:
+        return True
+    components = set(part for part in re.split(r'[-_/.:]', lowered) if part)
+    return 'embed' in components or 'embeddings' in components
 
 
 @dataclass(frozen=True)
@@ -140,6 +167,11 @@ def parse_model_page(body, protocol, base_url, secret=''):
         try:
             model = validated_session('', base_url, value).model
         except ApiSettingsValidationError:
+            continue
+        # Ollama exposes embedding models through the same /v1/models catalog
+        # as chat models.  Hide those from CutCat's chat picker while leaving
+        # generic OpenAI-compatible providers untouched.
+        if _local_ollama_endpoint(base_url) and _looks_like_embedding_model(model):
             continue
         # QLineEdit's limit is in UTF-16 units. Never silently shorten an ID.
         if model == value and len(model.encode('utf-16-le')) <= 2 * 256:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
@@ -17,7 +18,7 @@ import json
 import math
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tempfile
 import threading
 from typing import Any
@@ -2017,19 +2018,34 @@ class Project:
         with path.open(encoding="utf-8") as stream:
             data = json.load(stream, object_pairs_hook=unique_object)
         project = cls.from_dict(data)
+
+        def resolve_serialized_path(raw):
+            """Resolve project-relative paths without rewriting foreign absolute paths.
+
+            A project can be exchanged between Windows and macOS.  ``Path`` on
+            macOS treats a Windows drive or UNC locator as relative, so blindly
+            joining it to the project directory corrupts offline media paths.
+            Keep Windows absolute locators lexical and resolve only paths that
+            are genuinely relative on the current host.
+            """
+            value = str(raw)
+            if Path(value).is_absolute() or PureWindowsPath(value).is_absolute():
+                return value
+            return str((path.parent / value).resolve())
+
         for media in project.media:
             if not media.compound_id and not str(media.path).startswith("compound://"):
-                media.path = str((path.parent / media.path).resolve())
+                media.path = resolve_serialized_path(media.path)
         for spec in project.compounds:
             for owner, key in _serialized_paths(spec.sub_project):
-                owner[key] = str((path.parent / owner[key]).resolve())
+                owner[key] = resolve_serialized_path(owner[key])
         for clip in (*project.clips, *project.effect_clips):
             if clip.grade and clip.grade.lut_path:
-                clip.grade.lut_path = str((path.parent / clip.grade.lut_path).resolve())
+                clip.grade.lut_path = resolve_serialized_path(clip.grade.lut_path)
         for overlay in project.overlays:
-            overlay.asset_path = str((path.parent / overlay.asset_path).resolve())
+            overlay.asset_path = resolve_serialized_path(overlay.asset_path)
         if project.caption_style.font_directory:
-            project.caption_style.font_directory = str((path.parent / project.caption_style.font_directory).resolve())
+            project.caption_style.font_directory = resolve_serialized_path(project.caption_style.font_directory)
         project._last_saved_path = path
         return project
 
@@ -2086,6 +2102,12 @@ def _serialized_paths(data):
 
 
 def _relative_path(path: str, base: Path) -> str:
+    # A Windows drive or UNC locator is absolute even when this process runs
+    # on macOS.  ``Path`` alone would treat it as relative and serialize it as
+    # ``<project-dir>/\\server\share``.  Preserve it for cross-platform relink.
+    raw = str(path)
+    if PureWindowsPath(raw).is_absolute():
+        return raw
     absolute = Path(path).expanduser().resolve()
     try:
         return Path(os.path.relpath(absolute, base)).as_posix()
@@ -2106,6 +2128,8 @@ class Editor:
         self.project.validate()
         self._undo: list[Project] = []
         self._redo: list[Project] = []
+        self._undo_group_depth = 0
+        self._undo_group_pushed = False
 
     def __deepcopy__(self, memo):
         """Independent editor snapshots must not copy a lock or session token."""
@@ -2114,6 +2138,8 @@ class Editor:
         memo[id(self)] = clone
         clone._undo = deepcopy(self._undo, memo)
         clone._redo = deepcopy(self._redo, memo)
+        clone._undo_group_depth = 0
+        clone._undo_group_pushed = False
         clone.revision = self.revision
         return clone
 
@@ -2146,6 +2172,32 @@ class Editor:
     @property
     def can_redo(self) -> bool:
         return bool(self._redo)
+
+    def begin_undo_group(self) -> None:
+        """Start a grouped undo transaction so consecutive interactive edits collapse into one undo step."""
+        self._assert_owner()
+        with self._lock:
+            if self._undo_group_depth == 0:
+                self._undo_group_pushed = False
+            self._undo_group_depth += 1
+
+    def end_undo_group(self) -> None:
+        """Finish a grouped undo transaction started by ``begin_undo_group``."""
+        self._assert_owner()
+        with self._lock:
+            if self._undo_group_depth > 0:
+                self._undo_group_depth -= 1
+            if self._undo_group_depth == 0:
+                self._undo_group_pushed = False
+
+    @contextmanager
+    def undo_group(self):
+        """Context manager collapsing all edits inside the block into a single undo entry."""
+        self.begin_undo_group()
+        try:
+            yield self
+        finally:
+            self.end_undo_group()
 
     def _commit(self, change):
         # Generic callbacks cannot authorize membership edits. Only the private
@@ -2294,7 +2346,10 @@ class Editor:
             finally:
                 self.__transaction_active = False
             if self.project != before:
-                self._undo.append(before)
+                if self._undo_group_depth == 0 or not self._undo_group_pushed:
+                    self._undo.append(before)
+                    if self._undo_group_depth > 0:
+                        self._undo_group_pushed = True
                 self._redo.clear()
                 self.revision += 1
             return result

@@ -404,6 +404,10 @@ class QuickMonitor(QObject):
         self.stop()
         self.closed = True
         self.timer.stop()
+        try:
+            self.timer.timeout.disconnect(self._tick)
+        except (RuntimeError, TypeError):
+            pass
         if self.work is not None:
             self.pool.submit(_discard_work, self.work)
             self.work = None

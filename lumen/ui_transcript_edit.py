@@ -2,11 +2,14 @@
 from copy import deepcopy
 
 from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtWidgets import QSizePolicy, QHBoxLayout, QHeaderView, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QFileDialog, QSizePolicy, QHBoxLayout, QHeaderView, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
 from .i18n import tr, tr_error
 from .i18n_widgets import QComboBox, QDialog, QLineEdit
-from .transcript_edit import transcript_preview
+from .transcript_edit import (
+    apply_text_rough_cut_to_editor, batch_replace_caption_text,
+    export_captions_file, reflow_captions_safe_area, transcript_preview,
+)
 from .ui_interval_preview import action_button, plain_label
 
 
@@ -38,6 +41,16 @@ class TranscriptEditDialog(QDialog):
         _action('Keep visible', lambda: self._check_visible(Qt.CheckState.Checked), row)
         _action('Skip visible', lambda: self._check_visible(Qt.CheckState.Unchecked), row)
         box.addLayout(row)
+
+        # P0-3 Batch Search/Replace, Safe-Area CJK/EN Reflow & Subtitle Format Export bar
+        edit_row = QHBoxLayout()
+        self.replace_edit = QLineEdit()
+        self.replace_edit.setPlaceholderText(tr('Replace matched text with…'))
+        edit_row.addWidget(self.replace_edit, 1)
+        _action('Replace All', self._replace_all, edit_row)
+        _action('Safe-Area Reflow', self._reflow_safe_area, edit_row)
+        _action('Export SRT / VTT / ASS…', self._export_subtitles, edit_row)
+        box.addLayout(edit_row)
         self.lines = QTreeWidget()
         self.lines.setRootIsDecorated(False)
         self.lines.setHeaderLabels([tr('Source interval'), tr('Dialogue'), tr('Draft interval')])
@@ -53,6 +66,8 @@ class TranscriptEditDialog(QDialog):
         _action('Cancel', self.reject, row)
         row.addStretch()
         self.review = _action('Preview changes', self.preview_changes, row)
+        self.apply_inplace = _action('Apply Cut to Timeline (1 Undo)', self.apply_to_timeline, row)
+        self.apply_inplace.setEnabled(False)
         self.create = _action('Open draft', self.publish, row)
         self.create.setObjectName('primary')
         box.addLayout(row)
@@ -109,6 +124,8 @@ class TranscriptEditDialog(QDialog):
                     item.setText(2, '')
         self.preview = None
         self.create.setEnabled(False)
+        if hasattr(self, 'apply_inplace'):
+            self.apply_inplace.setEnabled(False)
         count = len(self._kept())
         self.review.setEnabled(count > 0)
         self.status.setText(tr('Keeping {kept} of {total} lines, including hidden rows.', kept=count, total=len(self.rows)))
@@ -130,6 +147,59 @@ class TranscriptEditDialog(QDialog):
                               lines=len(draft.captions), pieces=len(draft.clips), old=float(self.source.duration_frames / self.source.fps),
                               new=float(draft.duration_frames / draft.fps), removed=self.preview.removed_frames))
         self.create.setEnabled(True)
+        if hasattr(self, 'apply_inplace'):
+            self.apply_inplace.setEnabled(True)
+
+    def _replace_all(self):
+        find_q = self.search.text()
+        if not find_q:
+            self.status.setText(tr('Enter search text first before replacing.'))
+            return
+        hits = self.owner.edit(lambda: batch_replace_caption_text(
+            self.owner.editor, find_q, self.replace_edit.text(), layer=self.layer.currentData(),
+        ))
+        self.source = deepcopy(self.owner.project)
+        self.context = self._context()
+        self._set_layer()
+        self.status.setText(tr('Replaced {n} subtitle occurrence(s) (1 Undo).', n=int(hits or 0)))
+
+    def _reflow_safe_area(self):
+        changed = self.owner.edit(lambda: reflow_captions_safe_area(
+            self.owner.editor, layer=self.layer.currentData(),
+        ))
+        self.source = deepcopy(self.owner.project)
+        self.context = self._context()
+        self._set_layer()
+        self.status.setText(tr('Reflowed {n} long subtitle line(s) for safe-area punctuation (1 Undo).', n=int(changed or 0)))
+
+    def _export_subtitles(self):
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, tr('Export Subtitles (SRT / VTT / ASS)'), 'subtitles.srt',
+            'SubRip (*.srt);;WebVTT (*.vtt);;Advanced SubStation Alpha (*.ass)',
+        )
+        if not out_path:
+            return
+        try:
+            saved = export_captions_file(self.owner.project, out_path, layer=self.layer.currentData())
+            self.status.setText(tr('Exported subtitles cleanly to {name}.', name=saved.name))
+        except Exception as exc:
+            self.status.setText(str(exc))
+
+    def apply_to_timeline(self):
+        if self.preview is None:
+            return
+        w = self.owner
+        if w.closing or w.jobs or not w._preview_tab_is_current() or self.context != self._context() or self.source != w.project:
+            self._invalidate()
+            self.status.setText(tr('The source project changed. Generate the draft again from the current project.'))
+            return
+        kept_ids = [cue.id for cue in self._kept()]
+        res = w.edit(lambda: apply_text_rough_cut_to_editor(w.editor, kept_ids))
+        if res is not None:
+            self.source = deepcopy(w.project)
+            self.context = self._context()
+            self._set_layer()
+            self.status.setText(tr('Applied synced text rough-cut directly to timeline (1 Undo).'))
 
     def publish(self):
         if self.preview is None:

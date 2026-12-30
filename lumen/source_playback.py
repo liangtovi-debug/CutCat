@@ -97,7 +97,7 @@ def _apply_live_grade_rgb24(pixels: bytes, width: int, height: int, grade) -> by
 
 
 def _apply_live_beauty_rgb24(pixels: bytes, width: int, height: int, beauty) -> bytes:
-    """Apply real CutCat Wink portrait beauty onto a scrub RGB24 frame."""
+    """Apply real CutCat Studio portrait beauty onto a scrub RGB24 frame."""
     from .beauty import apply_beauty_rgb24
     return apply_beauty_rgb24(pixels, width, height, beauty)
 
@@ -1072,7 +1072,7 @@ def _log_still(project, span, frame, size, guard, bypass, beauty_override, beaut
 
 
 def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, beauty_clip_id=None, bypass_adjustments=False):
-    """Ultra-fast RAM-cached, burst-prefetched scrub frame with real-time live grading & beauty."""
+    """Ultra-fast RAM-cached, burst-prefetched scrub frame with Blue Smart Render Cache bypass & 1/1·1/2·1/4 quality."""
     from .range_preview import RangePreviewError, _guard
     from .color_picker_source import _run_preview as _run, _source_identity
     from .media import ffmpeg_binary
@@ -1083,12 +1083,25 @@ def capture_scrub_frame(project, frame, *, cancel=None, beauty_override=None, be
     span = _scrub_video_span(project, frame)
     if span is None:
         raise RangePreviewError(_UNSUPPORTED)
-    if project.height > project.width:
-        width, height, spatial = _proxy_geometry(project, 360, 640)
+    res_scale = get_preview_resolution_scale()
+    if res_scale >= 0.9:
+        long_edge, short_edge = 960, 540
+    elif res_scale <= 0.3:
+        long_edge, short_edge = 384, 216
     else:
-        width, height, spatial = _proxy_geometry(project, 640, 360)
+        long_edge, short_edge = 640, 360
+    if project.height > project.width:
+        width, height, spatial = _proxy_geometry(project, short_edge, long_edge)
+    else:
+        width, height, spatial = _proxy_geometry(project, long_edge, short_edge)
     size = (width, height)
     length = width * height * 3
+
+    # Pack 1 Performance Leap: Blue Smart Render Cache direct-decode bypass (>20x faster on heavy 4K Live FX!)
+    if not bypass_adjustments and beauty_override is None and not needs_composite_still(project, frame):
+        cached_px = _try_decode_smart_cache_frame(project, span, frame, width, height, spatial, guard)
+        if cached_px is not None:
+            return width, height, cached_px
     live_fx = None
     if needs_composite_still(project, frame):
         if beauty_override is None:
@@ -1199,6 +1212,10 @@ def capture_crisp_still_frame(
         return _composited_still(project, frame, span, _crisp_geometry(project, max_long_edge)[:2],
                                  cancel, bypass_adjustments, beauty_override, beauty_clip_id)
     width, height, spatial = _crisp_geometry(project, max_long_edge)
+    if not bypass_adjustments and beauty_override is None:
+        cached_px = _try_decode_smart_cache_frame(project, span, frame, width, height, spatial, guard)
+        if cached_px is not None:
+            return width, height, cached_px
     if _uses_apple_log(span):
         return _log_still(project, span, frame, (width, height), guard, bypass_adjustments,
                           beauty_override, beauty_clip_id, crisp=True)
@@ -1267,6 +1284,78 @@ def capture_crisp_still_frame(
             except Exception:
                 pass
     return width, height, pixels
+
+
+_PREVIEW_RES_SCALE: float = 0.5
+_HW_DECODE_MODE: str = 'auto'
+
+
+def get_preview_resolution_scale() -> float:
+    return float(_PREVIEW_RES_SCALE)
+
+
+def set_preview_resolution_scale(scale: float) -> float:
+    global _PREVIEW_RES_SCALE
+    val = float(scale)
+    if val >= 0.9:
+        _PREVIEW_RES_SCALE = 1.0
+    elif val <= 0.3:
+        _PREVIEW_RES_SCALE = 0.25
+    else:
+        _PREVIEW_RES_SCALE = 0.5
+    return _PREVIEW_RES_SCALE
+
+
+def get_hardware_decode_mode() -> str:
+    return str(_HW_DECODE_MODE)
+
+
+def set_hardware_decode_mode(mode: str) -> str:
+    global _HW_DECODE_MODE
+    m = str(mode or 'auto').lower()
+    _HW_DECODE_MODE = m if m in ('auto', 'd3d11va', 'dxva2', 'off') else 'auto'
+    return _HW_DECODE_MODE
+
+
+def _try_decode_smart_cache_frame(project, span, frame: int, width: int, height: int, spatial: str, guard) -> bytes | None:
+    """Decode pre-rendered Blue Smart Render Cache MP4 directly, bypassing all heavy CPU FX passes."""
+    try:
+        from .smart_render_cache import resolve_cached_segment_for_clip
+        cached_mp4 = resolve_cached_segment_for_clip(project, span.clip, span.media)
+        if cached_mp4 is None:
+            return None
+        from .color_picker_source import _run_preview as _run, _source_identity
+        from .media import ffmpeg_binary
+        from .render import _n
+        from .source_viewer import SAFE_INPUT_FORMATS
+
+        ident = _source_identity(str(cached_mp4))
+        local_f = max(0, min(max(0, int(span.clip.duration) - 1), int(frame) - int(span.clip.start)))
+        fps = max(1.0, float(project.fps))
+        sec = local_f / fps
+        size = (width, height)
+        length = width * height * 3
+        ckey = (ident, round(sec, 4), size, 'smart_cache')
+        hit = _scrub_cache_get(ckey)
+        if hit is not None:
+            return hit
+        hw_args = []
+        if _HW_DECODE_MODE in ('d3d11va', 'dxva2'):
+            hw_args = ['-hwaccel', _HW_DECODE_MODE]
+        raw = _run([
+            ffmpeg_binary(), '-v', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe',
+            '-format_whitelist', SAFE_INPUT_FORMATS, *hw_args,
+            '-threads', '4', '-ss', _n(sec), '-i', ident[0],
+            '-map', '0:V:0', '-an', '-vf', spatial, '-frames:v', '1',
+            '-c:v', 'rawvideo', '-pix_fmt', 'rgb24', '-threads:v', '1', '-f', 'rawvideo', 'pipe:1',
+        ], length, guard, guard.deadline)
+        if len(raw) >= length:
+            chunk = raw[:length]
+            _scrub_cache_put(ckey, chunk)
+            return chunk
+    except Exception:
+        return None
+    return None
 
 
 def _proxy_geometry(project, max_width, max_height):

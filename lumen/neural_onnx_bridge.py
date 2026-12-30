@@ -38,6 +38,12 @@ NEURAL_MODEL_SLOTS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
         'Temporal Background Hybrid + Telea (Built-in CPU)',
     ),
     (
+        'esrgan',
+        'Real-ESRGAN 2x / 4x AI Super-Resolution',
+        ('*esrgan*.onnx', '*realesrgan*.onnx', '*upscale*.onnx'),
+        'Lanczos + Multi-Scale Detail Engine (Built-in CPU)',
+    ),
+    (
         'voice_denoise',
         'Neural Speech Isolation (RNNoise / DeepFilterNet)',
         ('*.rnnn', 'deepfilternet*.onnx', '*denoise*.onnx'),
@@ -205,6 +211,8 @@ def import_neural_model(
         name = f'rife_{name}'
     elif slot == 'lama' and 'lama' not in lname and 'inpaint' not in lname:
         name = f'lama_{name}'
+    elif slot == 'esrgan' and 'esrgan' not in lname and 'upscale' not in lname:
+        name = f'esrgan_{name}'
     elif slot == 'voice_denoise' and ext == '.onnx' and 'deepfilternet' not in lname and 'denoise' not in lname:
         name = f'deepfilternet_{name}'
 
@@ -335,3 +343,145 @@ def run_lama_onnx_inpaint(
     else:
         repaired = repaired[:orig_h, :orig_w, :3]
     return np.ascontiguousarray(repaired)
+
+
+def run_esrgan_onnx_upscale(
+    session: Any,
+    rgb_u8: np.ndarray,
+    *,
+    tile_size: int = 256,
+    tile_pad: int = 16,
+) -> np.ndarray:
+    """Run tiled Real-ESRGAN ONNX super-resolution cleanly without VRAM OOM on HD/4K frames."""
+    img = np.ascontiguousarray(rgb_u8, dtype=np.uint8)
+    h, w = img.shape[:2]
+    inp_name = session.get_inputs()[0].name
+
+    def _infer_patch(patch_u8: np.ndarray) -> np.ndarray:
+        ten = np.transpose(patch_u8.astype(np.float32) * np.float32(1.0 / 255.0), (2, 0, 1))[None, ...]
+        out = session.run(None, {inp_name: ten})[0]
+        arr = np.asarray(out, dtype=np.float32)
+        if arr.ndim == 4:
+            arr = arr[0]
+        if arr.ndim == 3 and arr.shape[0] in (3, 4):
+            arr = np.transpose(arr[:3], (1, 2, 0))
+        if float(np.max(arr)) <= 1.5:
+            arr = arr * 255.0
+        return np.clip(np.rint(arr), 0, 255).astype(np.uint8)
+
+    if h <= tile_size and w <= tile_size:
+        return np.ascontiguousarray(_infer_patch(img))
+
+    # Probe scale factor on top-left micro-tile
+    probe_out = _infer_patch(img[:min(32, h), :min(32, w)])
+    scale = max(1, int(round(probe_out.shape[0] / max(1, min(32, h)))))
+    canvas = np.zeros((h * scale, w * scale, 3), dtype=np.uint8)
+
+    step = max(64, int(tile_size))
+    pad = max(0, int(tile_pad))
+    for y0 in range(0, h, step):
+        for x0 in range(0, w, step):
+            y1, x1 = min(h, y0 + step), min(w, x0 + step)
+            py0, px0 = max(0, y0 - pad), max(0, x0 - pad)
+            py1, px1 = min(h, y1 + pad), min(w, x1 + pad)
+            out_tile = _infer_patch(img[py0:py1, px0:px1])
+            cy0, cx0 = (y0 - py0) * scale, (x0 - px0) * scale
+            cy1, cx1 = cy0 + (y1 - y0) * scale, cx0 + (x1 - x0) * scale
+            canvas[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = out_tile[cy0:cy1, cx0:cx1]
+    return canvas
+
+
+@dataclass(frozen=True)
+class HardwareBenchmarkResult:
+    backend_label: str
+    gpu_accelerated: bool
+    lut_1080p_ms: float
+    lut_1080p_fps: float
+    flow_720p_ms: float
+    onnx_cpu_ms: float | None
+    onnx_gpu_ms: float | None
+    gpu_speedup: float | None
+    summary_text: str
+
+
+def run_neural_hardware_benchmark() -> HardwareBenchmarkResult:
+    """Measure live 1080p 3D-LUT CST + 720p Optical Flow + optional ONNX DirectML vs CPU latency."""
+    import time
+    from .live_fx_stack import LiveFxNode, LiveFxStack, apply_live_fx_stack_rgb
+    from .super_slowmo_engine import compute_bidirectional_flow
+
+    rt = detect_onnx_runtime_status()
+
+    # 1. Compiled C 1080p Live CST benchmark (3 iterations after warmup)
+    f1080 = np.full((1080, 1920, 3), 120, dtype=np.uint8)
+    stk = LiveFxStack(nodes=(LiveFxNode(kind='cst_transform'),))
+    _ = apply_live_fx_stack_rgb(f1080, stk, frame_idx=0, fps=30.0)
+    t0 = time.perf_counter()
+    for _ in range(3):
+        _ = apply_live_fx_stack_rgb(f1080, stk, frame_idx=1, fps=30.0)
+    lut_ms = round(((time.perf_counter() - t0) / 3.0) * 1000.0, 2)
+    lut_fps = round(1000.0 / max(0.1, lut_ms), 1)
+
+    # 2. 720p Bidirectional Optical Flow benchmark
+    a720 = np.zeros((360, 640, 3), dtype=np.uint8)
+    b720 = np.zeros((360, 640, 3), dtype=np.uint8)
+    cv2.circle(a720, (220, 180), 40, (240, 200, 120), -1)
+    cv2.circle(b720, (238, 184), 40, (240, 200, 120), -1)
+    tf0 = time.perf_counter()
+    _ = compute_bidirectional_flow(a720, b720)
+    flow_ms = round((time.perf_counter() - tf0) * 1000.0, 2)
+
+    # 3. Optional live ONNX CPU vs GPU provider benchmark when any local .onnx model is discovered
+    onnx_cpu_ms = None
+    onnx_gpu_ms = None
+    gpu_speedup = None
+    if rt.available:
+        try:
+            import onnxruntime as ort  # type: ignore
+            models = discover_neural_models()
+            onnx_rec = next((rec for rec in models.values() if rec is not None and rec.format == 'onnx'), None)
+            if onnx_rec is not None and onnx_rec.path.is_file():
+                def _bench_provider(prov: str) -> float:
+                    sess = ort.InferenceSession(str(onnx_rec.path), providers=[prov])
+                    feed = {}
+                    for inp in sess.get_inputs():
+                        shp = [d if isinstance(d, int) and d > 0 else (1 if idx == 0 else (3 if idx == 1 else 64)) for idx, d in enumerate(inp.shape or [1, 3, 64, 64])]
+                        feed[inp.name] = np.zeros(shp, dtype=np.float32)
+                    sess.run(None, feed)
+                    ts = time.perf_counter()
+                    for _ in range(3):
+                        sess.run(None, feed)
+                    return round(((time.perf_counter() - ts) / 3.0) * 1000.0, 2)
+
+                if 'CPUExecutionProvider' in rt.providers:
+                    onnx_cpu_ms = _bench_provider('CPUExecutionProvider')
+                if rt.gpu_accelerated:
+                    onnx_gpu_ms = _bench_provider(rt.preferred_provider)
+                    if onnx_cpu_ms and onnx_gpu_ms and onnx_gpu_ms > 0:
+                        gpu_speedup = round(onnx_cpu_ms / onnx_gpu_ms, 2)
+        except Exception:
+            pass
+
+    if gpu_speedup is not None and onnx_cpu_ms is not None and onnx_gpu_ms is not None:
+        summary = (
+            f'1080p Live CST: {lut_ms:.1f} ms ({lut_fps:.1f} fps)  ·  '
+            f'Optical Flow: {flow_ms:.1f} ms  ·  '
+            f'ONNX CPU {onnx_cpu_ms:.1f} ms vs GPU {onnx_gpu_ms:.1f} ms ({gpu_speedup:.2f}x)'
+        )
+    else:
+        summary = (
+            f'1080p Live CST: {lut_ms:.1f} ms ({lut_fps:.1f} fps)  ·  '
+            f'Optical Flow: {flow_ms:.1f} ms  ·  '
+            f'Backend: {rt.backend_label}'
+        )
+    return HardwareBenchmarkResult(
+        backend_label=rt.backend_label,
+        gpu_accelerated=rt.gpu_accelerated,
+        lut_1080p_ms=lut_ms,
+        lut_1080p_fps=lut_fps,
+        flow_720p_ms=flow_ms,
+        onnx_cpu_ms=onnx_cpu_ms,
+        onnx_gpu_ms=onnx_gpu_ms,
+        gpu_speedup=gpu_speedup,
+        summary_text=summary,
+    )

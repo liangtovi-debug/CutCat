@@ -57,6 +57,59 @@ def configure_qt_accessibility_bridge(app):
     return True
 
 
+def install_cocoa_safe_event_filter(app):
+    """Prevent Qt's Cocoa AX bridge from observing enabled-state churn.
+
+    On the affected Qt 6.8 arm64 build, an external AX observer can turn the
+    bridge back on after startup.  The resulting ``QWidget::changeEvent`` for
+    an ``EnabledChange`` may call ``NSAccessibilityPostNotification`` with a
+    stale Objective-C object while a panel is being rebuilt.  Safe mode keeps
+    the ordinary widget state change and suppresses only that notification
+    event path.  Native accessibility opt-in leaves Qt untouched.
+    """
+    if sys.platform != 'darwin' or os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') == '1':
+        return None
+    try:
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication
+    except (ImportError, AttributeError):
+        return None
+
+    class _CocoaSafeApplication(QApplication):
+        def notify(self, receiver, event):  # noqa: N802 - Qt virtual method
+            if event.type() == QEvent.Type.EnabledChange:
+                # Qt has already updated the enabled flag before posting this
+                # event.  Returning True skips QWidget::changeEvent, the only
+                # path that posts the unstable Cocoa AX notification.
+                return True
+            return super().notify(receiver, event)
+
+    if not isinstance(app, _CocoaSafeApplication):
+        # The application object must be created with this class, so this is a
+        # diagnostic hook for callers and tests rather than a late replacement.
+        return False
+    return True
+
+
+def cocoa_application_class():
+    """Return a QApplication subclass for macOS crash-safe mode."""
+    if sys.platform != 'darwin' or os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') == '1':
+        return None
+    try:
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication
+    except (ImportError, AttributeError):
+        return None
+
+    class _CocoaSafeApplication(QApplication):
+        def notify(self, receiver, event):  # noqa: N802 - Qt virtual method
+            if event.type() == QEvent.Type.EnabledChange:
+                return True
+            return super().notify(receiver, event)
+
+    return _CocoaSafeApplication
+
+
 def main(argv=None):
     args = list(argv or sys.argv)
     if len(args) == 3 and args[1] == '--lumen-measured-pulse' and sys.platform == 'darwin':
@@ -104,7 +157,8 @@ def main(argv=None):
     from PySide6.QtWidgets import QApplication, QMessageBox
     from PySide6.QtGui import QIcon
     qt_args = [arg for arg in (argv or sys.argv) if arg != '--lumen-cua-safe']
-    app = QApplication(qt_args)
+    safe_app_class = cocoa_application_class()
+    app = (safe_app_class or QApplication)(qt_args)
     configure_qt_accessibility_bridge(app)
     # Validate the packaged caption runtime before single-instance routing.
     # A secondary launch must still report a broken installation instead of

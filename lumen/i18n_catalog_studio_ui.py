@@ -3119,4 +3119,12 @@ ZH_CN.update({
     'Export Subtitles (SRT / VTT / ASS)': '导出字幕文件（SRT / VTT / ASS）',
     'Exported subtitles cleanly to {name}.': '字幕已导出至：{name}。',
     'Applied synced text rough-cut directly to timeline (1 Undo).': '已将文本删剪同步应用至当前时间线（音画同步，单步撤销）。',
+    '4:3 Classic (1440 × 1080)': '4:3 经典画幅 (1440 × 1080)',
+    'Custom Ratio (W × H)': '自定义画幅尺寸 (宽 × 高)',
+    'Custom pixels': '自定义像素',
+    'Auto Primary Subject (Hero #1)': '自动锁定主角（人物 #1）',
+    'Secondary Subject (Hero #2)': '追踪第二人物（人物 #2）',
+    'Third Subject (Hero #3)': '追踪第三人物（人物 #3）',
+    'Multi-person focus': '多人主角选择',
+    'Protect eye & head safe zone (prevent top-of-head crop)': '保护眼部与头部安全区（防止裁切头顶与人脸）',
 })

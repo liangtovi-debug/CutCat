@@ -19,6 +19,7 @@ AUTO_REFRAME_TARGETS: tuple[tuple[str, str, int, int], ...] = (
     ('9:16', '9:16 Vertical (1080 × 1920)', 1080, 1920),
     ('1:1', '1:1 Square (1080 × 1080)', 1080, 1080),
     ('4:5', '4:5 Portrait Feed (1080 × 1350)', 1080, 1350),
+    ('4:3', '4:3 Classic (1440 × 1080)', 1440, 1080),
     ('16:9', '16:9 Widescreen (1920 × 1080)', 1920, 1080),
     ('2.39:1', '2.39:1 Cinema (1912 × 800)', 1912, 800),
 )
@@ -65,8 +66,99 @@ def compute_fill_scale(src_w: int, src_h: int, target_w: int, target_h: int) -> 
     return _geometry(target_w, target_h, active, ClipTransform())[:3]
 
 
-def _face_center(face, width, height):
-    return min(1., face.cx / width), min(1., (face.y + face.h * .45) / height)
+def _face_center(face, width, height, *, safe_headroom: bool = False):
+    cx = max(0.0, min(1.0, face.cx / max(1.0, float(width))))
+    if safe_headroom:
+        # Preserve head/eye safe zone: bias slightly above geometric nose center so top of head never crops
+        eye_y = 0.5 * (face.left_eye[1] + face.right_eye[1]) if hasattr(face, 'left_eye') else (face.y + face.h * 0.36)
+        head_top = max(0.0, face.y - face.h * 0.28)
+        cy = (0.62 * eye_y + 0.38 * (head_top + face.h * 0.62)) / max(1.0, float(height))
+    else:
+        cy = (face.y + face.h * .45) / max(1.0, float(height))
+    return cx, max(0.0, min(1.0, cy))
+
+
+def detect_scene_cut_indices(images: np.ndarray, *, threshold: float = 0.34) -> set[int]:
+    """Detect hard editorial cuts between sampled RGB frames so reframe smoothing never bleeds across cuts."""
+    cuts: set[int] = set()
+    if len(images) < 2:
+        return cuts
+    prev_hist = None
+    for idx in range(len(images)):
+        f = images[idx]
+        # Compact 16-bin per-channel normalized histogram (fast, illumination-aware)
+        hist = np.concatenate([
+            np.histogram(f[..., ch], bins=16, range=(0, 256))[0].astype(np.float32)
+            for ch in range(3)
+        ])
+        s = float(hist.sum())
+        if s > 0:
+            hist /= s
+        if prev_hist is not None:
+            l1 = 0.5 * float(np.abs(hist - prev_hist).sum())
+            if l1 >= threshold:
+                cuts.add(idx)
+        prev_hist = hist
+    return cuts
+
+
+def select_hero_track(
+    tracks,
+    width: int,
+    height: int,
+    *,
+    hero_index: int = 0,
+    hero_anchor: tuple[float, float] | None = None,
+):
+    """Select the primary hero track from multi-person detections without jumping to bystanders.
+
+    - When ``hero_anchor`` (normalized x, y) is provided (from user crop box drag or cross-clip continuity),
+      picks the persistent track closest to that anchor weighted by track length & face size.
+    - Otherwise sorts persistent tracks by (persistence, weighted area) and selects ``hero_index``.
+    """
+    if not tracks:
+        return None
+    if hero_anchor is not None:
+        ax, ay = float(hero_anchor[0]), float(hero_anchor[1])
+        def _anchor_score(t):
+            xs = [_face_center(p.face, width, height)[0] for p in t.points]
+            ys = [_face_center(p.face, width, height)[1] for p in t.points]
+            dist = math.hypot(float(np.mean(xs)) - ax, float(np.mean(ys)) - ay)
+            area = sum(p.face.w * p.face.h * p.confidence for p in t.points) / max(1, len(t.points))
+            # Strong proximity preference + persistence guard so a brief bystander near anchor doesn't steal hero
+            return (1.0 / (0.12 + dist)) * (0.45 + 0.55 * min(1.0, len(t.points) / 4.0)) * (0.6 + 0.4 * math.sqrt(max(1.0, area)) / max(1.0, width))
+        return max(tracks, key=_anchor_score)
+
+    ranked = sorted(
+        tracks,
+        key=lambda t: (len(t.points), sum(p.face.w * p.face.h * p.confidence for p in t.points)),
+        reverse=True,
+    )
+    idx = max(0, min(len(ranked) - 1, int(hero_index)))
+    return ranked[idx]
+
+
+def nudge_reframe_keyframes(
+    keyframes: list[ClipMotionKeyframe],
+    *,
+    dx_px: float = 0.0,
+    dy_px: float = 0.0,
+    src_w: int,
+    src_h: int,
+    target_w: int,
+    target_h: int,
+    transform: ClipTransform | None = None,
+) -> list[ClipMotionKeyframe]:
+    """Manually nudge tracked Auto-Reframe keyframes while keeping every keyframe inside the canvas safe bounds."""
+    transform = transform or ClipTransform()
+    active = _fit(src_w, src_h, target_w, target_h)
+    _scale, mx, my, _co, _si = _geometry(target_w, target_h, active, transform)
+    out: list[ClipMotionKeyframe] = []
+    for kf in keyframes:
+        nx = max(-mx, min(mx, float(kf.x) + float(dx_px)))
+        ny = max(-my, min(my, float(kf.y) + float(dy_px)))
+        out.append(ClipMotionKeyframe(kf.frame, nx, ny, kf.scale, kf.opacity, kf.interpolation))
+    return out
 
 
 def estimate_subject_center_norm(rgb: np.ndarray, prev_gray: np.ndarray | None = None, *, faces=None):
@@ -101,11 +193,12 @@ def estimate_subject_center_norm(rgb: np.ndarray, prev_gray: np.ndarray | None =
     return float(cx), float(cy), gray
 
 
-def smooth_trajectory(samples, *, smoothing=.35, max_step_per_sample=.18):
-    """Smooth symmetrically to avoid cumulative lag at the end of a move."""
+def smooth_trajectory(samples, *, smoothing=.35, max_step_per_sample=.18, cut_indices: set[int] | None = None):
+    """Smooth symmetrically within each shot segment so pans stay silky yet reset cleanly at scene cuts."""
     if len(samples) <= 1:
         return list(samples)
-    points = np.asarray([s[1:] for s in samples], dtype=float)
+    cuts = sorted(i for i in (cut_indices or ()) if 0 < i < len(samples))
+    bounds = [0, *cuts, len(samples)]
     alpha = float(np.clip(1. - smoothing, .08, .92))
 
     def follow(path):
@@ -114,12 +207,22 @@ def smooth_trajectory(samples, *, smoothing=.35, max_step_per_sample=.18):
             delta = alpha * (path[i] - result[i-1])
             result[i] = result[i-1] + np.clip(delta, -max_step_per_sample, max_step_per_sample)
         return result
-    smoothed = (follow(points) + follow(points[::-1])[::-1]) / 2
-    return [(f, float(x), float(y)) for (f, _, _), (x, y) in zip(samples, smoothed)]
+
+    out = []
+    for lo, hi in zip(bounds, bounds[1:]):
+        seg = samples[lo:hi]
+        if len(seg) <= 1:
+            out.extend(seg)
+            continue
+        points = np.asarray([s[1:] for s in seg], dtype=float)
+        smoothed = (follow(points) + follow(points[::-1])[::-1]) / 2
+        out.extend((f, float(x), float(y)) for (f, _, _), (x, y) in zip(seg, smoothed))
+    return out
 
 
 def build_reframe_keyframes(samples, src_w, src_h, target_w, target_h, *,
-                            smoothing=.35, transform=None, opacity=1., active_size=None):
+                            smoothing=.35, transform=None, opacity=1., active_size=None,
+                            cut_indices: set[int] | None = None):
     """Project normalized tracking points to the same affine map as clip_composite."""
     transform = transform or ClipTransform()
     aw, ah = active_size or _fit(src_w, src_h, target_w, target_h)
@@ -127,7 +230,7 @@ def build_reframe_keyframes(samples, src_w, src_h, target_w, target_h, *,
     # Integer centre padding puts an odd spare pixel on the right/bottom.
     dx = -((target_w - aw) % 2) * .5
     dy = -((target_h - ah) % 2) * .5
-    points = smooth_trajectory(samples, smoothing=smoothing)
+    points = smooth_trajectory(samples, smoothing=smoothing, cut_indices=cut_indices)
     if not points:
         raise ValueError(_DECODE)
     keys = []
@@ -183,6 +286,9 @@ def analyze_clip_reframe(
     sample_step: int = 8, smoothing: float = .35, transform: ClipTransform | None = None,
     opacity: float = 1., expected_identity=None, cancel=None,
     progress: Callable[[float], None] | None = None,
+    hero_index: int = 0,
+    hero_anchor: tuple[float, float] | None = None,
+    safe_headroom: bool = True,
 ) -> list[ClipMotionKeyframe]:
     """Bound local decoding to 384 samples, 320px long edge and one deadline."""
     from .color_media import active_picture_size, fitted_picture_filters
@@ -257,17 +363,18 @@ def analyze_clip_reframe(
             if progress:
                 progress(.9 * (i + 1) / len(frames))
 
+    sampled_imgs = images[indices]
+    cut_indices = detect_scene_cut_indices(sampled_imgs)
     tracks = track_faces(scanned(), detector=detect_faces_rgb_u8, max_gap=2, cancel=cancel)
     # A single unconfirmed detection must not anchor a long clip.
     stable = [t for t in tracks if len(t.points) >= min(2, len(frames))]
     detected = []
     if stable:
-        # Use the most persistent track, breaking ties by area and confidence.
-        # A bystander must not take over during a short detection gap.
-        primary = max(stable, key=lambda t: (len(t.points),
-                      sum(p.face.w * p.face.h * p.confidence for p in t.points)))
-        for point in primary.points:
-            detected.append((frames[point.frame], *_face_center(point.face, w, h)))
+        # Lock onto the requested hero subject (or anchor point) so bystanders/turnarounds never steal focus.
+        primary = select_hero_track(stable, w, h, hero_index=hero_index, hero_anchor=hero_anchor)
+        if primary is not None:
+            for point in primary.points:
+                detected.append((frames[point.frame], *_face_center(point.face, w, h, safe_headroom=safe_headroom)))
     else:
         previous = None
         for frame, index in zip(frames, indices):
@@ -281,13 +388,16 @@ def analyze_clip_reframe(
     if _source_identity(path) != before:
         raise ValueError(_STALE)
     # Bridge brief featureless gaps between detections. Hold at the ends.
-    # No detections anywhere means an explicit centre crop.
+    # No detections anywhere means an explicit hero anchor or centre crop.
     if detected:
         times, xs, ys = zip(*detected)
         samples = list(zip(frames, np.interp(frames, times, xs), np.interp(frames, times, ys)))
+    elif hero_anchor is not None:
+        samples = [(f, float(hero_anchor[0]), float(hero_anchor[1])) for f in frames]
     else:
         samples = [(f, .5, .5) for f in frames]
     keys = build_reframe_keyframes(samples, src_w, src_h, target_w, target_h, smoothing=smoothing,
-                                   transform=transform, opacity=opacity, active_size=active)
+                                   transform=transform, opacity=opacity, active_size=active,
+                                   cut_indices=cut_indices)
     check()
     return keys

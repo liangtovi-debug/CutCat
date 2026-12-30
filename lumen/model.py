@@ -17,7 +17,7 @@ import json
 import math
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tempfile
 import threading
 from typing import Any
@@ -2017,19 +2017,34 @@ class Project:
         with path.open(encoding="utf-8") as stream:
             data = json.load(stream, object_pairs_hook=unique_object)
         project = cls.from_dict(data)
+
+        def resolve_serialized_path(raw):
+            """Resolve project-relative paths without rewriting foreign absolute paths.
+
+            A project can be exchanged between Windows and macOS.  ``Path`` on
+            macOS treats a Windows drive or UNC locator as relative, so blindly
+            joining it to the project directory corrupts offline media paths.
+            Keep Windows absolute locators lexical and resolve only paths that
+            are genuinely relative on the current host.
+            """
+            value = str(raw)
+            if Path(value).is_absolute() or PureWindowsPath(value).is_absolute():
+                return value
+            return str((path.parent / value).resolve())
+
         for media in project.media:
             if not media.compound_id and not str(media.path).startswith("compound://"):
-                media.path = str((path.parent / media.path).resolve())
+                media.path = resolve_serialized_path(media.path)
         for spec in project.compounds:
             for owner, key in _serialized_paths(spec.sub_project):
-                owner[key] = str((path.parent / owner[key]).resolve())
+                owner[key] = resolve_serialized_path(owner[key])
         for clip in (*project.clips, *project.effect_clips):
             if clip.grade and clip.grade.lut_path:
-                clip.grade.lut_path = str((path.parent / clip.grade.lut_path).resolve())
+                clip.grade.lut_path = resolve_serialized_path(clip.grade.lut_path)
         for overlay in project.overlays:
-            overlay.asset_path = str((path.parent / overlay.asset_path).resolve())
+            overlay.asset_path = resolve_serialized_path(overlay.asset_path)
         if project.caption_style.font_directory:
-            project.caption_style.font_directory = str((path.parent / project.caption_style.font_directory).resolve())
+            project.caption_style.font_directory = resolve_serialized_path(project.caption_style.font_directory)
         project._last_saved_path = path
         return project
 
@@ -2086,6 +2101,12 @@ def _serialized_paths(data):
 
 
 def _relative_path(path: str, base: Path) -> str:
+    # A Windows drive or UNC locator is absolute even when this process runs
+    # on macOS.  ``Path`` alone would treat it as relative and serialize it as
+    # ``<project-dir>/\\server\share``.  Preserve it for cross-platform relink.
+    raw = str(path)
+    if PureWindowsPath(raw).is_absolute():
+        return raw
     absolute = Path(path).expanduser().resolve()
     try:
         return Path(os.path.relpath(absolute, base)).as_posix()

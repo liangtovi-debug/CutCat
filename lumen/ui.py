@@ -3831,6 +3831,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         export_sub = menu.addMenu(_ui_icon('icon-export.svg'), tr('Export & Project'))
         export_sub.addAction(_ui_icon('icon-still.svg'), tr('Export current frame (PNG)…'), self.export_current_frame_png)
         export_sub.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
+        export_sub.addAction(_ui_icon('icon-export.svg'), tr('Project Exchange Package (FCPXML / XML / EDL / OTIO / Handoff)…'), self.open_project_exchange_dialog)
         export_sub.addAction(_ui_icon('icon-export.svg'), tr('Export timeline (FCPXML / EDL)…'), self.export_timeline_interchange_ui)
         export_sub.addSeparator()
         export_sub.addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
@@ -5744,6 +5745,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Import Timeline (FCPXML / EDL / OTIO)…'), self.open_import_timeline_ui)
         menus['File'].addSeparator()
         export_menu = menus['File'].addMenu(_ui_icon('icon-export.svg'), tr('Export & Interchange'))
+        export_menu.addAction(_ui_icon('icon-export.svg'), tr('Project Exchange Package (FCPXML / XML / EDL / OTIO / Handoff)…'), self.open_project_exchange_dialog)
         export_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Export mixed audio (WAV / MP3)…'), self.export_mixed_audio_ui)
         export_menu.addAction(_ui_icon('icon-still.svg'), tr('Export current frame (PNG)…'), self.export_current_frame_png)
         export_menu.addAction(_ui_icon('icon-export.svg'), tr('Export Animated GIF / PNG Sequence…'), self.open_extra_export_ui)
@@ -7220,6 +7222,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_auto_movie_studio_dialog(self):
         from .ui_auto_movie_studio import open_auto_movie_studio_dialog
         open_auto_movie_studio_dialog(self)
+
+    def open_project_exchange_dialog(self):
+        from .ui_project_exchange import open_project_exchange_dialog
+        open_project_exchange_dialog(self)
 
     def _apply_quick_speed_ramp(self, preset_key: str):
         clip = self.selected_clip()

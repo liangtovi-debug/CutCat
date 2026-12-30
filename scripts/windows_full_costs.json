@@ -419,6 +419,7 @@
     "tests/test_p0_2_auto_movie_closed_loop.py": 24.0,
     "tests/test_p0_3_subtitles_text_edit.py": 14.0,
     "tests/test_p0_4_smart_reframe_tracking.py": 20.0,
+    "tests/test_p1_cross_platform_exchange.py": 22.0,
     "tests/test_paste_attributes.py": 5.0,
     "tests/test_paste_attributes_media.py": 15.0,
     "tests/test_pcm_proxy_precision.py": 15.0,

@@ -475,3 +475,14 @@ def test_cancel_after_fallback_publication_cleans_new_files(audio, tmp_path, mon
     with pytest.raises(sounds.SoundCancelled):
         sounds.import_sound(audio, tmp_path / 'library', cancelled)
     assert list((tmp_path / 'library').iterdir()) == []
+
+
+def test_frozen_bundle_sound_root_uses_pyinstaller_meipass(monkeypatch, tmp_path):
+    meipass = tmp_path / 'bundle'
+    root = meipass / 'lumen' / 'assets' / 'sounds'
+    root.mkdir(parents=True)
+    monkeypatch.setattr(sounds, '_BUILTIN_ROOT', tmp_path / 'source-missing')
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, '_MEIPASS', str(meipass), raising=False)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path / 'CutCat Studio.exe'))
+    assert sounds._builtin_root() == root.resolve()

@@ -37,6 +37,26 @@ def configure_qt_platform_environment(argv=None):
     return True
 
 
+def configure_qt_accessibility_bridge(app):
+    """Keep Qt's Cocoa accessibility bridge inactive in crash-safe mode.
+
+    ``QT_ACCESSIBILITY=0`` prevents Qt from loading its accessibility plugin,
+    but Cocoa can still activate the bridge when an external AX observer
+    inspects a live window.  On the affected Qt 6.8 Cocoa builds that can race
+    with widget replacement and crash in ``NSAccessibility``.  Explicitly
+    deactivating QAccessible closes that remaining path.  VoiceOver users can
+    opt in through ``CUTCAT_ENABLE_NATIVE_ACCESSIBILITY=1``.
+    """
+    if sys.platform != 'darwin' or os.environ.get('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY') == '1':
+        return False
+    try:
+        from PySide6.QtGui import QAccessible
+        QAccessible.setActive(False)
+    except (ImportError, AttributeError, RuntimeError):
+        return False
+    return True
+
+
 def main(argv=None):
     args = list(argv or sys.argv)
     if len(args) == 3 and args[1] == '--lumen-measured-pulse' and sys.platform == 'darwin':
@@ -85,6 +105,7 @@ def main(argv=None):
     from PySide6.QtGui import QIcon
     qt_args = [arg for arg in (argv or sys.argv) if arg != '--lumen-cua-safe']
     app = QApplication(qt_args)
+    configure_qt_accessibility_bridge(app)
     # Validate the packaged caption runtime before single-instance routing.
     # A secondary launch must still report a broken installation instead of
     # silently returning success because another process owns the lock.

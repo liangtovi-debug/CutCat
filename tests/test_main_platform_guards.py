@@ -30,3 +30,17 @@ def test_cocoa_accessibility_environment_does_not_change_other_platforms(monkeyp
     monkeypatch.setenv('CUTCAT_DISABLE_NATIVE_ACCESSIBILITY', '1')
     assert app_main.configure_qt_platform_environment(('--lumen-cua-safe',)) is False
     assert 'QT_ACCESSIBILITY' not in os.environ
+
+
+def test_cocoa_accessibility_bridge_is_deactivated_in_safe_mode(monkeypatch):
+    fake_sys = SimpleNamespace(platform='darwin')
+    monkeypatch.setattr(app_main, 'sys', fake_sys)
+    monkeypatch.delenv('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY', raising=False)
+    assert app_main.configure_qt_accessibility_bridge(object()) is True
+
+
+def test_cocoa_accessibility_bridge_stays_available_for_voiceover(monkeypatch):
+    fake_sys = SimpleNamespace(platform='darwin')
+    monkeypatch.setattr(app_main, 'sys', fake_sys)
+    monkeypatch.setenv('CUTCAT_ENABLE_NATIVE_ACCESSIBILITY', '1')
+    assert app_main.configure_qt_accessibility_bridge(object()) is False

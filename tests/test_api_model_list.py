@@ -55,6 +55,26 @@ def test_untrusted_catalog_and_cursor():
         parse_model_page(b'{"data":[],"has_more":true}', 'openai', url)
 
 
+def test_local_ollama_embedding_models_are_not_chat_selectable():
+    payload = {'data': [
+        {'id': 'nomic-embed-text:latest'},
+        {'id': 'mxbai-embed-large'},
+        {'id': 'qwen2.5vl:7b'},
+        {'id': 'llama3.2:3b'},
+    ]}
+    models, cursor = parse_model_page(
+        json.dumps(payload).encode(), 'openai', 'http://127.0.0.1:11434/v1')
+    assert models == {'qwen2.5vl:7b', 'llama3.2:3b'}
+    assert cursor == ''
+
+
+def test_generic_openai_gateway_keeps_provider_defined_embedding_ids():
+    payload = {'data': [{'id': 'custom-embed-chat'}, {'id': 'custom-chat'}]}
+    models, _ = parse_model_page(
+        json.dumps(payload).encode(), 'openai', 'https://gateway.example/v1')
+    assert models == {'custom-embed-chat', 'custom-chat'}
+
+
 @pytest.fixture(scope='module')
 def app():
     return QApplication.instance() or QApplication([])

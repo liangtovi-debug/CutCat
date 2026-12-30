@@ -159,7 +159,14 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.cutcat_agent = CutCatAgent(self.mcp_handler)
         mcp_enabled, mcp_port = load_mcp_preferences(self._ai_config_path)
         self.mcp_http_server = LocalMCPHttpServer(self.mcp_handler, port=mcp_port)
-        scroll=QScrollArea();scroll.setWidgetResizable(True);panel=QWidget();layout=QVBoxLayout(panel);scroll.setWidget(panel)
+        scroll=QScrollArea();scroll.setWidgetResizable(True)
+        # The AI hub must stay usable in the 320 px compact rail.  A child
+        # control's translated text may report a large size hint, but it can
+        # safely elide/wrap inside this vertically scrolling panel.
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel=QWidget();panel.setMinimumWidth(0)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        layout=QVBoxLayout(panel);scroll.setWidget(panel)
         layout.setSpacing(7)
 
         # Hidden legacy action buttons retained for programmatic/test callers; surfaced visually via ai_quick_tools.
@@ -207,6 +214,8 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         self.agent_engine_choice.setAccessibleName(tr('Agent mode'))
         self.agent_engine_choice.addItem(tr('Local · offline commands'), 'local')
         self.agent_engine_choice.addItem(tr('API · configured model'), 'api')
+        self.agent_engine_choice.setMinimumWidth(0)
+        self.agent_engine_choice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         agent_v.addWidget(self.agent_engine_choice)
         self.agent_vision_toggle = QCheckBox(tr('Analyze the frame locally'))
         self.agent_vision_toggle.setChecked(True)
@@ -237,6 +246,8 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         agent_v.addWidget(self.agent_prompt_input)
         self.agent_replace_timeline = QCheckBox(tr('Replace timeline for next movie'))
         self.agent_replace_timeline.setToolTip(tr('Off opens a separate draft tab. Replacing the timeline requires confirmation.'))
+        self.agent_replace_timeline.setMinimumWidth(0)
+        self.agent_replace_timeline.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         agent_v.addWidget(self.agent_replace_timeline)
         ag_btns = QGridLayout()
         ag_btns.setContentsMargins(0, 0, 0, 0)

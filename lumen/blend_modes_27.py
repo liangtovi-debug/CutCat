@@ -172,3 +172,100 @@ def blend_rgb_u8(
     b = np.asarray(top_u8, dtype=np.float32) * np.float32(1.0 / 255.0)
     out = blend_rgb_f32(a, b, mode=mode, opacity=opacity)
     return np.clip(np.rint(out * np.float32(255.0)), 0, 255).astype(np.uint8)
+
+
+ALPHA_MODES: frozenset[str] = frozenset(('straight', 'premultiplied'))
+
+
+def to_premultiplied_rgba(rgba_f32: np.ndarray) -> np.ndarray:
+    """Convert straight RGBA float32 [0..1] to premultiplied RGBA float32."""
+    arr = np.clip(np.asarray(rgba_f32, dtype=np.float32), 0.0, 1.0)
+    if arr.ndim < 3 or arr.shape[-1] != 4:
+        raise ValueError('Expected RGBA array with shape (..., 4)')
+    out = arr.copy()
+    out[..., :3] *= out[..., 3:4]
+    return out
+
+
+def to_straight_rgba(rgba_f32: np.ndarray, *, eps: float = 1e-6) -> np.ndarray:
+    """Convert premultiplied RGBA float32 [0..1] to straight RGBA float32 without dark-fringe NaNs."""
+    arr = np.clip(np.asarray(rgba_f32, dtype=np.float32), 0.0, 1.0)
+    if arr.ndim < 3 or arr.shape[-1] != 4:
+        raise ValueError('Expected RGBA array with shape (..., 4)')
+    alpha = arr[..., 3:4]
+    safe_a = np.maximum(alpha, np.float32(eps))
+    rgb = np.where(alpha > np.float32(eps), arr[..., :3] / safe_a, np.float32(0.0))
+    return np.concatenate([np.clip(rgb, 0.0, 1.0), alpha], axis=-1).astype(np.float32, copy=False)
+
+
+def composite_rgba_f32(
+    bg_rgba: np.ndarray,
+    fg_rgba: np.ndarray,
+    mode: str = 'normal',
+    opacity: float = 1.0,
+    *,
+    fg_alpha_mode: str = 'straight',
+    bg_alpha_mode: str = 'straight',
+    out_alpha_mode: str = 'straight',
+) -> np.ndarray:
+    """Full W3C Porter-Duff + 27-mode RGBA compositing supporting straight and premultiplied alpha.
+
+    Implements the exact alpha-aware compositing equation:
+        out_a = a_s + a_b * (1 - a_s)
+        out_rgb_premul = (1 - a_b) * (a_s * C_s) + (1 - a_s) * (a_b * C_b) + (a_s * a_b) * B(C_b, C_s)
+
+    This avoids dark halos and washed-out borders on feathered masks, translucent
+    stickers, directional glows, and soft text strokes regardless of whether inputs
+    arrive straight or premultiplied.
+    """
+    if fg_alpha_mode not in ALPHA_MODES or bg_alpha_mode not in ALPHA_MODES or out_alpha_mode not in ALPHA_MODES:
+        raise ValueError(f'Alpha mode must be one of {sorted(ALPHA_MODES)}')
+
+    bg = np.clip(np.asarray(bg_rgba, dtype=np.float32), 0.0, 1.0)
+    fg = np.clip(np.asarray(fg_rgba, dtype=np.float32), 0.0, 1.0)
+    if bg.ndim < 3 or bg.shape[-1] != 4 or fg.ndim < 3 or fg.shape[-1] != 4:
+        raise ValueError('Expected RGBA arrays with shape (..., 4)')
+    if bg.shape != fg.shape:
+        raise ValueError(f'Mismatched RGBA shapes: bg={bg.shape} vs fg={fg.shape}')
+
+    bg_s = to_straight_rgba(bg) if bg_alpha_mode == 'premultiplied' else bg
+    fg_s = to_straight_rgba(fg) if fg_alpha_mode == 'premultiplied' else fg
+
+    op = np.float32(np.clip(opacity, 0.0, 1.0))
+    c_b = bg_s[..., :3]
+    a_b = bg_s[..., 3:4]
+    c_s = fg_s[..., :3]
+    a_s = fg_s[..., 3:4] * op
+
+    blended = blend_rgb_f32(c_b, c_s, mode=mode, opacity=1.0)
+    out_a = np.clip(a_s + a_b * (np.float32(1.0) - a_s), 0.0, 1.0)
+    out_premul_rgb = (
+        (np.float32(1.0) - a_b) * (a_s * c_s)
+        + (np.float32(1.0) - a_s) * (a_b * c_b)
+        + (a_s * a_b) * blended
+    )
+    out_premul_rgb = np.clip(out_premul_rgb, 0.0, 1.0)
+    out_premul = np.concatenate([out_premul_rgb, out_a], axis=-1).astype(np.float32, copy=False)
+    if out_alpha_mode == 'premultiplied':
+        return out_premul
+    return to_straight_rgba(out_premul)
+
+
+def composite_rgba_u8(
+    bg_rgba_u8: np.ndarray,
+    fg_rgba_u8: np.ndarray,
+    mode: str = 'normal',
+    opacity: float = 1.0,
+    *,
+    fg_alpha_mode: str = 'straight',
+    bg_alpha_mode: str = 'straight',
+    out_alpha_mode: str = 'straight',
+) -> np.ndarray:
+    """Uint8 convenience wrapper around ``composite_rgba_f32``."""
+    bg = np.asarray(bg_rgba_u8, dtype=np.float32) * np.float32(1.0 / 255.0)
+    fg = np.asarray(fg_rgba_u8, dtype=np.float32) * np.float32(1.0 / 255.0)
+    out = composite_rgba_f32(
+        bg, fg, mode=mode, opacity=opacity,
+        fg_alpha_mode=fg_alpha_mode, bg_alpha_mode=bg_alpha_mode, out_alpha_mode=out_alpha_mode,
+    )
+    return np.clip(np.rint(out * np.float32(255.0)), 0, 255).astype(np.uint8)

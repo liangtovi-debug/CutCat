@@ -3147,4 +3147,11 @@ ZH_CN.update({
     'Export summary & compatibility report will appear here (generated files, editable items, pre-rendered plates, unsupported effects, missing media).': '导出完成后将在此显示清单与兼容性报告（已生成文件、可编辑保留项、预渲染素材、未支持降级项、缺失媒体列表）。',
     'Exported exchange package v{ver:03d} ({files} files, {unsup} degraded, {miss} missing media) -> {path}': '工程交换包 v{ver:03d} 已导出（共 {files} 个文件，{unsup} 项降级说明，{miss} 项缺失媒体）→ {path}',
     'Choose Folder for Project Exchange Package': '选择工程交换包输出目录',
+    # Export 3-Tier Bitrate Matrix & Studio Architecture Upgrade
+    'Bitrate preset': '推荐码率档位',
+    'Automatic (CRF)': '自动（画质优先 CRF）',
+    'Low (smaller file)': '低码率（体积更小）',
+    'Recommended (balanced)': '推荐码率（画质与体积平衡）',
+    'High (detail priority)': '高码率（细节优先）',
+    'Auto-repaired {count} relocated media path(s) after drive letter change.': '已自动修复 {count} 个因磁盘盘符变化导致离线的外置素材路径。',
 })

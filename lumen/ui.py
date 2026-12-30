@@ -8468,6 +8468,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.refresh_linked_av()
         from .source_overwrite import _signature
         audio_before = _signature(self.project) if self._source_audio_selection_history else None
+        before_clip_ids = {c.id for c in self.project.clips}
         before = self.project.to_dict()
         if operation():
             after = self.project.to_dict()
@@ -8485,6 +8486,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             else:
                 self.changed()
             self.restore_source_audio_selection(audio_before)
+            if not self.selected_clip_ids:
+                restored_ids = [c.id for c in self.project.clips if c.id not in before_clip_ids]
+                if restored_ids:
+                    self.select_clip(restored_ids[0])
 
     def undo(self):
         self._restore_history(self.editor.undo)
@@ -9363,6 +9368,17 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             elif getattr(self, '_layout_mode', 'standard') == 'portrait':
                 self.apply_layout_mode('standard', persist=False)
         self._project_lut_notice()
+        if project.missing_media():
+            from .drive_path_repair import repair_relocated_media_paths
+            repair_report = repair_relocated_media_paths(project, project_path=path)
+            if repair_report.repaired_count > 0:
+                self.dirty = True
+                self.refresh()
+                self.statusBar().showMessage(
+                    tr('Auto-repaired {count} relocated media path(s) after drive letter change.',
+                       count=repair_report.repaired_count),
+                    8000,
+                )
         if project.missing_media():
             QMessageBox.warning(self, tr('Media needs relinking'), tr('Some source files have moved. Use Relink missing media before preview or export.'))
         return True

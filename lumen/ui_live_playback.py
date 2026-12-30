@@ -10,6 +10,7 @@ from PySide6.QtMultimedia import QAudio, QAudioFormat, QAudioSink
 from .live_stream import RATE, BYTES_PER_SAMPLE
 from .live_pcm import AudioLane, RESERVE
 from .i18n import tr
+from .playback_telemetry import PlaybackTelemetry
 
 _QUALITY = ('auto','384','640','960','1280','native','off')
 _KEY = 'monitor/liveQuality'
@@ -158,6 +159,8 @@ class LiveOutput:
         self.window = monitor.window
         self.stream = stream
         self.stats = PlaybackStats(stream.start, stream.end)
+        self.telemetry = PlaybackTelemetry()
+        self.telemetry.mark_play_start()
         if not stream.done.is_set():
             stream.audio=AudioLane(stream)
         self.waiting_picture=False
@@ -385,7 +388,8 @@ class LiveOutput:
                 self._advance_head(now,self._head)
             return
         self.waiting_picture=False
-        self.stats.skipped+=max(0,chosen.frame-self.next_frame)
+        frame_skipped = max(0, chosen.frame - self.next_frame)
+        self.stats.skipped += frame_skipped
         self.next_frame=chosen.frame+1
         self.last_stop=chosen.stop
         h,w = chosen.pixels.shape[:2]
@@ -414,6 +418,13 @@ class LiveOutput:
         self.stats.matte_provider = getattr(self.stream,'matte_provider','')
         self.stats.worst_render_ms = self.stream.worst_render_ms
         self.stats.worst_read_ms = self.stream.worst_read_ms
+        self.telemetry.record_frame(
+            render_ms=self.stream.worst_render_ms,
+            decode_ms=self.stream.worst_read_ms,
+            skipped=frame_skipped,
+            now=now,
+        )
+        self.monitor.last_telemetry = self.telemetry.snapshot()
         # VideoViewer publishes the accepted image to the shared throttled
         # feed. No worker can post a previous proxy after pause or a seek.
         self.window.video.set_proxy(image,chosen.frame,rendered=True,live=True)

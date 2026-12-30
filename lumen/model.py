@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
@@ -2127,6 +2128,8 @@ class Editor:
         self.project.validate()
         self._undo: list[Project] = []
         self._redo: list[Project] = []
+        self._undo_group_depth = 0
+        self._undo_group_pushed = False
 
     def __deepcopy__(self, memo):
         """Independent editor snapshots must not copy a lock or session token."""
@@ -2135,6 +2138,8 @@ class Editor:
         memo[id(self)] = clone
         clone._undo = deepcopy(self._undo, memo)
         clone._redo = deepcopy(self._redo, memo)
+        clone._undo_group_depth = 0
+        clone._undo_group_pushed = False
         clone.revision = self.revision
         return clone
 
@@ -2167,6 +2172,32 @@ class Editor:
     @property
     def can_redo(self) -> bool:
         return bool(self._redo)
+
+    def begin_undo_group(self) -> None:
+        """Start a grouped undo transaction so consecutive interactive edits collapse into one undo step."""
+        self._assert_owner()
+        with self._lock:
+            if self._undo_group_depth == 0:
+                self._undo_group_pushed = False
+            self._undo_group_depth += 1
+
+    def end_undo_group(self) -> None:
+        """Finish a grouped undo transaction started by ``begin_undo_group``."""
+        self._assert_owner()
+        with self._lock:
+            if self._undo_group_depth > 0:
+                self._undo_group_depth -= 1
+            if self._undo_group_depth == 0:
+                self._undo_group_pushed = False
+
+    @contextmanager
+    def undo_group(self):
+        """Context manager collapsing all edits inside the block into a single undo entry."""
+        self.begin_undo_group()
+        try:
+            yield self
+        finally:
+            self.end_undo_group()
 
     def _commit(self, change):
         # Generic callbacks cannot authorize membership edits. Only the private
@@ -2315,7 +2346,10 @@ class Editor:
             finally:
                 self.__transaction_active = False
             if self.project != before:
-                self._undo.append(before)
+                if self._undo_group_depth == 0 or not self._undo_group_pushed:
+                    self._undo.append(before)
+                    if self._undo_group_depth > 0:
+                        self._undo_group_pushed = True
                 self._redo.clear()
                 self.revision += 1
             return result

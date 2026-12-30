@@ -163,6 +163,12 @@ class MediaBinsMixin:
         self._media_status_closed = False
         self._media_status_close_pending = False
         self._media_status_delete_pending = False
+        # Keep the media browser widgets stable while timeline-only edits are
+        # being applied.  Rebuilding an unchanged QListWidget during a macOS
+        # Cocoa AX observation destroys its row delegates and can trip Qt's
+        # QAccessible cache in QWidget::~QWidget.  The signature is updated
+        # only when the media/bin/filter state actually changes.
+        self._media_browser_signature = None
         self._media_status_close_timer = QTimer(self)
         self._media_status_close_timer.setSingleShot(True)
         self._media_status_close_timer.timeout.connect(self._finish_media_status_close)
@@ -317,6 +323,24 @@ class MediaBinsMixin:
             self._media_browser_editor = (self.editor, self.editor.session_id)
             self.media_scope = ALL_MEDIA
             self.bin.clear()
+            self._media_browser_signature = None
+        signature = (
+            self.editor.session_id,
+            self.media_scope,
+            self.media_search.text(),
+            self.media_type_filter.currentData(),
+            self.media_usage_filter.currentData(),
+            tuple((m.id, m.name, m.path, m.duration, m.width, m.height,
+                   m.has_video, m.has_audio, getattr(m, 'compound_id', ''))
+                  for m in self.project.media),
+            tuple((b.id, b.name, b.parent_id) for b in self.project.media_bins),
+            tuple(sorted(self.project.media_bin_ids.items())),
+        )
+        if signature == self._media_browser_signature:
+            # Timeline edits do not alter the media browser.  Preserve the
+            # existing rows and only continue the non-destructive status scan.
+            self.request_media_status_scan()
+            return
         selected = self.media_scope
         expanded = set()
         def remember(parent):
@@ -348,6 +372,7 @@ class MediaBinsMixin:
         self.media_tree.blockSignals(False)
         self.request_media_status_scan()
         self.refresh_media_results()
+        self._media_browser_signature = signature
 
     def retranslate_media_browser(self):
         # Language changes preserve Qt item identity, focus and staged selection.

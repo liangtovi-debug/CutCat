@@ -149,8 +149,10 @@ class AutoReframeDialog(QDialog):
         self.custom_h = QSpinBox(); self.custom_h.setRange(240, 3840); self.custom_h.setSingleStep(16); self.custom_h.setValue(1440)
         custom_row.addWidget(QLabel(tr('Width'))); custom_row.addWidget(self.custom_w)
         custom_row.addWidget(QLabel(tr('Height'))); custom_row.addWidget(self.custom_h)
+        self._custom_label = QLabel(tr('Custom pixels'))
+        self._custom_label.hide()
         self._custom_wrap = QWidget(); self._custom_wrap.setLayout(custom_row); self._custom_wrap.hide()
-        form.addRow(tr('Custom pixels'), self._custom_wrap)
+        form.addRow(self._custom_label, self._custom_wrap)
 
         self.hero_choice = QComboBox()
         self.hero_choice.addItem(tr('Auto Primary Subject (Hero #1)'), 0)
@@ -300,6 +302,7 @@ class AutoReframeDialog(QDialog):
     def _sync_crop_preview(self):
         key, tw, th = self.aspect_choice.currentData()
         is_custom = (key == 'custom')
+        self._custom_label.setVisible(is_custom)
         self._custom_wrap.setVisible(is_custom)
         if is_custom:
             tw, th = int(self.custom_w.value()), int(self.custom_h.value())

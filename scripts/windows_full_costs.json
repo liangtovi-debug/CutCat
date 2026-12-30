@@ -416,6 +416,7 @@
     "tests/test_overlay_model.py": 4.0,
     "tests/test_overlay_render.py": 50.0,
     "tests/test_p0_1_stability_paths_recovery.py": 22.0,
+    "tests/test_p0_2_auto_movie_closed_loop.py": 24.0,
     "tests/test_paste_attributes.py": 5.0,
     "tests/test_paste_attributes_media.py": 15.0,
     "tests/test_pcm_proxy_precision.py": 15.0,

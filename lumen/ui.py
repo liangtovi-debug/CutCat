@@ -5863,6 +5863,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_SENTENCE) + '…', self.open_sentence_movie)
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_CLICK) + '…', self.make_one_click_movie)
+        ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Beauty & Atmosphere Auto-Edit Studio (Previewable Plan)…'), self.open_auto_movie_studio_dialog)
         ai_menu.addSeparator()
         ai_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Detect music beats…'), self.detect_beats_for_selected_clip)
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Beat-Sync AMV Studio…'), self.open_beat_amv_studio)
@@ -7215,6 +7216,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_pro_upgrade_studio_dialog(self, initial_tab: int = 0):
         from .ui_pro_upgrade_studio import open_pro_upgrade_studio_dialog
         open_pro_upgrade_studio_dialog(self, initial_tab=initial_tab)
+
+    def open_auto_movie_studio_dialog(self):
+        from .ui_auto_movie_studio import open_auto_movie_studio_dialog
+        open_auto_movie_studio_dialog(self)
 
     def _apply_quick_speed_ramp(self, preset_key: str):
         clip = self.selected_clip()

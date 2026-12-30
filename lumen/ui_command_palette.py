@@ -260,6 +260,7 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Interactive Brush Liquefy (Push / Pinch / Bloat / Swirl)…'), 'brush liquefy warp push pinch bloat swirl portrait face body 液化 推拉 瘦脸 膨胀 漩涡 画笔', lambda: window.open_pro_upgrade_studio_dialog(1)),
         (tr('Continuous Analytical Curve Speed & Beat Auto-Ramp…'), 'continuous curve speed ramp beat auto smooth logarithmic pitch stft 连续 曲线变速 踩点 变速 变调 丝滑', lambda: window.open_pro_upgrade_studio_dialog(2)),
         (tr('Pro Formant Voice Changer, Musical Auto-Tune & DJ Scratch…'), 'audio voice formant pitch shift autotune scale robot dj vinyl scratch 变声 共振峰 电音 修音 搓盘 播音', lambda: window.open_pro_upgrade_studio_dialog(3)),
+        (tr('Beauty & Atmosphere Auto-Edit Studio (Previewable Plan)…'), 'ai auto edit movie beauty portrait atmosphere sweet emotional fashion cinema beat plan 颜值 氛围 自动成片 情绪漫剪 计划', window.open_auto_movie_studio_dialog),
     ]
 
 

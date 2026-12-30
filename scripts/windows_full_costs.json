@@ -347,6 +347,7 @@
     "tests/test_main10_policy.py": 15.0,
     "tests/test_main10_smoke.py": 15.0,
     "tests/test_main10_ui.py": 15.0,
+    "tests/test_main_platform_guards.py": 4.0,
     "tests/test_mask_tracking.py": 15.0,
     "tests/test_master_gain_freshness.py": 12.0,
     "tests/test_master_gain_model.py": 4.0,

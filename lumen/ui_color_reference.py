@@ -1355,24 +1355,6 @@ class VideoViewer(QWidget):
                 painter.restore()
             else:
                 cur_target = self._draw_image(painter, self.image, current_bounds)
-        if (event.button() == Qt.MouseButton.LeftButton and not comparing
-                and self._mask_overlay_mask is not None):
-            from .ui_mask_canvas_overlay import hit_test_mask_handle, mask_is_canvas_editable
-            if mask_is_canvas_editable(self._mask_overlay_mask):
-                img_rect = self._active_gizmo_rect()
-                mh = hit_test_mask_handle(event.position(), self._mask_overlay_mask, img_rect)
-                if mh is not None:
-                    self._mask_overlay_drag_role = mh.role
-                    self._mask_overlay_live = self._mask_overlay_mask
-                    self._mask_overlay_drag_offset = (
-                        QPointF(event.position().x() - mh.pos.x(), event.position().y() - mh.pos.y())
-                        if mh.role == 'move' else QPointF(0.0, 0.0)
-                    )
-                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
-                    self.setFocus(Qt.FocusReason.MouseFocusReason)
-                    self.update()
-                    event.accept()
-                    return
         if self._canvas_items_controller is not None and not comparing:
             overlay_target = cur_target if not cur_target.isEmpty() else self._active_gizmo_rect()
             if not overlay_target.isEmpty():

@@ -4900,24 +4900,27 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         speed_actions.addWidget(self.apply_speed_button, 1); speed_actions.addWidget(self.speed_ramp_button, 1)
         form.addRow(speed_actions)
 
-        # Inline 1-click Speed Ramp quick-preset strip (Hero / Bullet / Montage / Ramp In / Ramp Out)
-        ramp_quick_row = QHBoxLayout(); ramp_quick_row.setSpacing(3); ramp_quick_row.setContentsMargins(0, 0, 0, 0)
+        # Inline 1-click Speed Ramp quick-preset strip (2 compact rows so EN/ZH labels never clip at 1366px/HiDPI)
+        ramp_quick_grid = QtWidgets.QGridLayout(); ramp_quick_grid.setSpacing(3); ramp_quick_grid.setContentsMargins(0, 0, 0, 0)
         self.speed_ramp_quick_buttons = {}
-        for rkey, rlabel in (
+        for idx, (rkey, rlabel) in enumerate((
             ('hero_moment', 'Hero'),
             ('bullet_time', 'Bullet'),
             ('montage_jump', 'Flash'),
             ('ramp_up', 'Ramp In'),
             ('ramp_down', 'Ramp Out'),
-        ):
+        )):
             rbtn = self._button(tr(rlabel), lambda _=False, k=rkey: self._apply_quick_speed_ramp(k))
             rbtn.setObjectName('soundCatChip')
             rbtn.setMinimumWidth(0)
             rbtn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
             rbtn.setToolTip(tr('One-click Speed Ramp preset "{name}" (single Undo)', name=tr(rlabel)))
-            ramp_quick_row.addWidget(rbtn, 1)
+            if idx < 3:
+                ramp_quick_grid.addWidget(rbtn, 0, idx * 2, 1, 2)
+            else:
+                ramp_quick_grid.addWidget(rbtn, 1, (idx - 3) * 3, 1, 3)
             self.speed_ramp_quick_buttons[rkey] = rbtn
-        form.addRow(ramp_quick_row)
+        form.addRow(ramp_quick_grid)
 
         # Frame interpolation (补帧): Off | Frame Blend | Optical Flow
         interp_tip = tr('Synthesize intermediate frames for smoother slow-motion or high-FPS output via FFmpeg minterpolate.')
@@ -5031,9 +5034,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         color_hdr = QHBoxLayout(); color_hdr.setContentsMargins(0, 0, 0, 0); color_hdr.setSpacing(6)
         self.color_clip_name = QLabel(tr('Select a timeline clip'))
         self.color_clip_name.setObjectName('clipIdentityCard')
-        self.color_clip_name.setWordWrap(False)
+        self.color_clip_name.setWordWrap(True)
         self.color_clip_name.setMinimumWidth(0)
-        self.color_clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.color_clip_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         color_hdr.addWidget(self.color_clip_name, 1)
         self.restoration_shortcut = self._button(tr('Quality restoration'), self.show_restoration_controls)
         self.restoration_shortcut.setObjectName('soundCatChip')
@@ -5570,8 +5573,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         build_audio_polish_controls(self, aform)
         aform.addRow(self.separate_source_audio_button)
         aform.addRow(self.audio_gain_button)
-        # Tuck exact numeric frame spinboxes cleanly inside a collapsed drawer so Screen B stays sleek
-        self.audio_fine_drawer = CollapsibleDrawer(tr('Clip audio'), expanded=False)
+        # Keep clip audio controls expanded so Gain/Mute/Fades are directly reachable on Screen B
+        self.audio_fine_drawer = CollapsibleDrawer(tr('Clip audio'), expanded=True)
         fine_form = QFormLayout(); fine_form.setContentsMargins(0, 0, 0, 0); fine_form.setVerticalSpacing(4)
         fine_form.addRow(tr('Gain'), self.gain)
         fine_form.addRow(self.mute)
@@ -9710,7 +9713,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
                 for slot_name in (
                     '_populate_layout_switch', '_populate_ai_quick_tools',
                     'update_reference_controls', '_retranslate_mask_key_panel',
-                    '_retranslate_beauty_panel',
+                    '_retranslate_beauty_panel', '_populate_live_fx_gallery',
+                    '_populate_inline_transition_gallery', '_populate_fancy_title_gallery',
                 ):
                     slot = getattr(self, slot_name, None)
                     if slot is not None:

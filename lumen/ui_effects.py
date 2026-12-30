@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt, QSettings, QSize
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDialog,
-    QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidgetItem, QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
@@ -344,26 +344,28 @@ class EffectsPanelMixin:
             ('transitions', 'Transitions', set()),
             ('ae_plugins', 'FX Plug', set()),
         )
-        cat_row = QHBoxLayout()
-        cat_row.setContentsMargins(0, 0, 0, 0)
-        cat_row.setSpacing(3)
+        cat_grid = QGridLayout()
+        cat_grid.setContentsMargins(0, 0, 0, 0)
+        cat_grid.setSpacing(3)
         self.effect_cat_buttons = {}
-        for key, label, _kinds in self._effect_cat_specs:
+        # 2 compact rows (4 pills top, 3 pills bottom) so EN & ZH labels never clip at 1366px or 200% HiDPI
+        for idx, (key, label, _kinds) in enumerate(self._effect_cat_specs):
             pill = QPushButton(tr(label))
             pill.setObjectName('soundCatChip')
             pill.setCheckable(True)
             pill.setChecked(key == 'all')
             if key == 'favorites':
-                pill.setFixedWidth(26)
                 pill.setToolTip(tr('★ Favorites & Recently Used'))
-            else:
-                pill.setMinimumWidth(0)
-                pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             pill.setCursor(Qt.CursorShape.PointingHandCursor)
             pill.clicked.connect(lambda _=False, k=key: self._select_effect_category(k))
-            cat_row.addWidget(pill, 0 if key == 'favorites' else 1)
+            if idx < 4:
+                cat_grid.addWidget(pill, 0, idx * 3, 1, 3)
+            else:
+                cat_grid.addWidget(pill, 1, (idx - 4) * 4, 1, 4)
             self.effect_cat_buttons[key] = pill
-        outer.addLayout(cat_row)
+        outer.addLayout(cat_grid)
 
         outer.addWidget(scroll, 1)
         panel = QWidget(); layout = QVBoxLayout(panel); scroll.setWidget(panel)

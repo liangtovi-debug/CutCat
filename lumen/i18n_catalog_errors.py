@@ -205,6 +205,7 @@ ZH_CN = {
     'Source slip exceeds the available media range.': '素材滑移超出可用的源素材范围。',
     'caption safe horizontal margin must be an integer in 0..20': '字幕水平安全边距必须为 0 至 20 范围内的整数',
     'caption maximum lines must be an integer in 1..20': '字幕最大行数必须为 1 至 20 范围内的整数',
+    'Motion cache folder changed.': '运动分析缓存目录发生变化，请重试。',
 }
 
 # Kept as paired lines to make audits against the English sources straightforward.

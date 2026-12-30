@@ -231,7 +231,13 @@ class MediaBinsMixin:
         self.bin.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.bin.setAccessibleName(tr('Media results'))
         self.bin.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.bin.itemDoubleClicked.connect(lambda _: self.add_selected_media())
+        # Do the edit after Qt finishes dispatching the native double-click.
+        # On macOS, changing the timeline and refreshing enabled controls from
+        # inside the QListWidget mouse event can race a Cocoa accessibility
+        # observer while it is releasing the row's native proxy.  Queueing the
+        # existing operation keeps the edit atomic and leaves other platforms
+        # unchanged.
+        self.bin.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.add_selected_media))
         self.bin.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.bin.customContextMenuRequested.connect(self._open_media_bin_context_menu)
         self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)

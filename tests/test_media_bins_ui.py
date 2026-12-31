@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from lumen.model import Editor, Media, Project
-from lumen.ui_media_bins import ALL_MEDIA, UNFILED_MEDIA, ROLE, visible_media
+from lumen.ui_media_bins import ALL_MEDIA, UNFILED_MEDIA, ROLE, PENDING_ROLE, visible_media
 from test_ui import app, window, populate, pump_until
 
 
@@ -447,7 +447,7 @@ def test_import_stages_noninteractive_placeholder_before_probe(window, tmp_path,
     window.import_paths([str(source)])
 
     pending = [window.bin.item(i) for i in range(window.bin.count())
-               if window.bin.item(i).data("pending")]
+               if window.bin.item(i).data(PENDING_ROLE)]
     assert window.bin.count() == 1
     assert window.selected_media_ids() == []
     assert not window.project.media

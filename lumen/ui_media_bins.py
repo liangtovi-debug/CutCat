@@ -24,6 +24,7 @@ UNFILED_MEDIA = -2
 # audio library must be present in every project and must not affect old files.
 AUDIO_MEDIA = -3
 ROLE = Qt.ItemDataRole.UserRole
+PENDING_ROLE = ROLE + 1
 MEDIA_MIME = 'application/x-cutcat-media-id'
 MEDIA_BATCH_MIME = 'application/x-cutcat-media-ids'
 MAX_MEDIA_DRAG_BYTES = 2 * 1024 * 1024
@@ -164,6 +165,9 @@ class MediaBinsMixin:
         self._media_status_closed = False
         self._media_status_close_pending = False
         self._media_status_delete_pending = False
+        # Paths staged here appear immediately as non-interactive placeholders.
+        # They never enter the timeline until metadata validation commits them.
+        self._media_pending: dict[str, str] = {}
         # Keep the media browser widgets stable while timeline-only edits are
         # being applied.  Rebuilding an unchanged QListWidget during a macOS
         # Cocoa AX observation destroys its row delegates and can trip Qt's
@@ -557,19 +561,37 @@ class MediaBinsMixin:
         self.request_media_status_scan()
 
     def refresh_media_results(self, *_):
-        selected = {item.data(ROLE) for item in self.bin.selectedItems()}
+        selected = {item.data(ROLE) for item in self.bin.selectedItems()
+                    if not item.data(PENDING_ROLE)}
         current = self.bin.currentItem().data(ROLE) if self.bin.currentItem() else None
         self.bin.clear()
         media = visible_media(self.project, self.media_scope, self.media_search.text(),
                               self.media_type_filter.currentData(), self.media_usage_filter.currentData())
+        pending_count = 0
+        # Show an immediate, non-selectable placeholder for each staged path.
+        # This removes the long empty/grey import wait while ffprobe runs.
+        if self.media_scope in (ALL_MEDIA, UNFILED_MEDIA):
+            needle = self.media_search.text().casefold().strip()
+            for path, name in self._media_pending.items():
+                if needle and needle not in name.casefold() and needle not in path.casefold():
+                    continue
+                item = QListWidgetItem(tr('Checking media… · {name}', name=name))
+                item.setData(ROLE, path)
+                item.setData(PENDING_ROLE, True)
+                item.setToolTip(tr('Reading metadata…'))
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsDragEnabled)
+                self.bin.addItem(item)
+                pending_count += 1
         for m in media:
             item = QListWidgetItem(self._media_result_text(m)); item.setData(ROLE, m.id)
+            item.setData(PENDING_ROLE, False)
             item.setToolTip(m.path)
             self._apply_media_icon(item, m)
             self.bin.addItem(item)
             if m.id == current: self.bin.setCurrentItem(item, QtCoreSelection.NoUpdate)
             item.setSelected(m.id in selected)
-        self.media_count.setText(tr('{shown} of {total} media', shown=len(media), total=len(self.project.media)))
+        self.media_count.setText(tr('{shown} of {total} media', shown=len(media) + pending_count,
+                                    total=len(self.project.media) + pending_count))
 
     def toggle_media_view_mode(self, *_):
         self._media_grid_mode = not getattr(self, '_media_grid_mode', False)
@@ -832,6 +854,10 @@ class MediaBinsMixin:
         known = {os.path.normcase(m.path) for m in self.project.media}
         paths = tuple(p for p in paths if os.path.normcase(str(p)) not in known)
         if not paths: return
+        # Stage visible placeholders before any filesystem probe. They are
+        # intentionally not Media objects and cannot be dragged or appended.
+        self._media_pending.update({str(path): Path(path).name for path in paths})
+        self.refresh_media_results()
         # Snapshot strings only. Filesystem canonicalization/probing is worker-only.
         existing_paths = tuple(m.path for m in self.project.media)
         from . import ui
@@ -893,9 +919,10 @@ class MediaBinsMixin:
                 elif media is not None:
                     results.append(media)
             return results, errors
-        self._start_media_import(operation)
+        self._start_media_import(operation, pending_paths=paths)
 
-    def _start_media_import(self, operation, *, audio=False, share=False, accept_if=None, require_all=False):
+    def _start_media_import(self, operation, *, audio=False, share=False, accept_if=None,
+                            require_all=False, pending_paths=()):
         """Use the shared import slot for progress, cancellation and one commit."""
         editor = self.editor
         session = editor.session_id
@@ -907,6 +934,15 @@ class MediaBinsMixin:
             label = tr('Reading public Douyin music details… This can take up to 45 seconds.')
         warning = tr('Some audio could not be imported') if audio else tr('Some media could not be imported')
         lifecycle = {}
+        pending_paths = tuple(str(path) for path in pending_paths)
+
+        def clear_pending():
+            changed = False
+            for path in pending_paths:
+                changed = self._media_pending.pop(path, None) is not None or changed
+            if changed:
+                self.refresh_media_results()
+
         from .audio_links import AudioImportError
         lease = None
         if audio:
@@ -950,10 +986,12 @@ class MediaBinsMixin:
                     and self.editor is editor and editor.session_id == session
                     and generation == self._media_import_generation)
         def success(result):
+            clear_pending()
             if lease is None:
                 receive(result)
             elif result:
                 QMessageBox.warning(self, warning, tr(result))
+            self.refresh_media_results()
 
         def receive(result):
             job = lifecycle.get('job')

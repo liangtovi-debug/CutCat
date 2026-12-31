@@ -236,3 +236,50 @@ Report all of the following.
 - Future acceptance: verify Chinese and English separately, including the download button, downloading state, completed state, failure/retry state, local-import action, and model capability labels.
 - Do not hard-code a translated label in the widget. Add stable translation keys and test both locale snapshots.
 - No source change, build, or package publication is authorized by this documentation entry.
+## 2026-12-31 error logging and one-click feedback (documentation only)
+
+### Requirement
+
+- When an application error occurs, CutCat must retain a useful local diagnostic record instead of silently stopping after a tool or API step.
+- Provide a one-click “反馈到 GitHub” entry from the error/report surface, while keeping the user in control of what is sent.
+- This is a support and observability requirement. It does not authorize automatic uploads, automatic issue creation, or source changes from this note.
+
+### Privacy and safety contract
+
+- Never include API keys, access tokens, cookies, authorization headers, full request bodies, or model credentials.
+- Redact home-directory paths, external-drive paths, media filenames, project names, email addresses, account IDs, and other personal identifiers by default.
+- Keep raw logs local. Generate a separate, reviewed diagnostic bundle for sharing.
+- Before submission, show a preview of the exact redacted content and require an explicit user confirmation.
+- Let the user cancel, edit the description, or save the bundle locally without sending it.
+
+### Minimum diagnostic record
+
+- application version and build identifier
+- operating system, architecture, and locale
+- event timestamp and a random correlation ID
+- operation/tool name and phase (start, success, failure, cancellation)
+- elapsed time and sanitized error class/message
+- API endpoint host only, HTTP status, retry count, and timeout category; never credentials or request content
+- a short user-entered reproduction description
+- whether the failure happened during media listing, import, preview, MCP/API connection, model selection, export, or project reopen
+
+### GitHub feedback flow
+
+1. Capture and redact the local diagnostic event.
+2. Open a review dialog with the issue title, description, version, platform, and attached redacted diagnostic bundle.
+3. Default the destination to the project's verified GitHub feedback/issue channel; do not silently post.
+4. Require the user to confirm the final content immediately before submission.
+5. Store the created issue URL and correlation ID locally so the user can follow up.
+6. If offline or unauthorized, offer export/copy of the redacted bundle instead of retrying indefinitely.
+
+### Acceptance criteria
+
+- A deliberately triggered test error creates a readable local event with no secrets.
+- The same test error produces a preview whose redaction can be inspected before sending.
+- Cancel leaves GitHub untouched.
+- Confirmed submission creates one feedback item with a correlation ID and no duplicate retry.
+- API/MCP failures record the phase and sanitized HTTP/error class even when no response body exists.
+- The logging path must not block editing, importing, previewing, or exporting.
+- Tests cover redaction, cancellation, offline fallback, duplicate prevention, and locale-specific error text.
+
+- No source change, automatic upload, or GitHub issue submission is authorized by this documentation entry.

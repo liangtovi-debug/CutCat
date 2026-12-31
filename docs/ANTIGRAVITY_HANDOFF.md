@@ -1,5 +1,14 @@
 # CutCat / LumenEdit Antigravity Handoff
 
+## Canonical product name
+
+The canonical user-facing product name is **CutCat Studio**. The Chinese product name is **剪辑猫**.
+
+- Use `CutCat Studio` in the app title bar, menus, About dialog, installer/package names, release titles, website, screenshots, and all new documentation.
+- Use `剪辑猫` only as the Chinese brand name, or as `CutCat Studio（剪辑猫）` on first mention.
+- `LumenEdit-Draft` is a legacy implementation/package identifier only. Do not expose it as the current product name. If a compatibility path still requires it, label it explicitly as legacy and do not rename user data destructively.
+- New executable/archive names should use the `CutCat Studio` / `CutCat-Studio` form. Name changes must be checked on both Windows and macOS before release.
+
 ## Repository
 
 - Private repository https://github.com/liangtovi-debug/LumenEdit.git

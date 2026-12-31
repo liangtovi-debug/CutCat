@@ -434,3 +434,12 @@ Report all of the following.
 - Future acceptance must fail fast when MCP discovery or conversation binding is unstable; it must not continue with unverified visual actions and then report the task as completed.
 - Required receipt fields: MCP discovery status, conversation/task ID, last successful tool, fallback mode, export command/result, output artifact hash, and final project revision.
 - No source change, task retry, or package build is authorized by this documentation entry.
+## 2026-12-31 retry after audio import (documentation only)
+
+- After the user imported the audio asset and requested an MCP retry, Codex started a fresh task and reported local MCP servers as `ready`.
+- The fresh task then immediately produced repeated `Conversation state not found` errors for its task ID.
+- The logs also contain `fs/getMetadata` responses with `errorCode=-32603` during the same startup/inspection window.
+- No verified CutCat MCP edit call, timeline mutation receipt, export receipt, or output video followed.
+- This retry is therefore a failed infrastructure/orchestration retry, not a failed CutCat render and not a completed edit.
+- The retry gate must require a stable conversation binding and a successful MCP capability/health check before attempting the user workflow.
+- No source change, task retry, or package build is authorized by this documentation entry.

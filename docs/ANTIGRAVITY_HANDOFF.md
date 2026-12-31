@@ -133,3 +133,87 @@ Report all of the following.
 - The new frozen executable self-test has not yet been run.
 - The managed Windows environment previously denied writes and returned `WinError 5` during atomic smoke-report creation.
 - External host imports and long 8K stress tests remain separate validation work.
+
+
+## 2026-12-31 Mac media-bin findings (documentation only)
+
+> This section records the current behavior and the future change plan. It does **not** authorize or describe an implemented source change. Do not modify source, build packages, or publish a release until Gavin explicitly says to start.
+
+### Observed on the current Mac build
+
+1. **Media import remains slow**
+   - Import stays on “正在检查媒体” for an unacceptably long time on real Mac material.
+   - The earlier bounded concurrent probe reduced serial work but did not remove the dominant bottleneck.
+   - Do not assume the remaining delay is only FFmpeg probing. Measure probe, thumbnail extraction, metadata parsing, filesystem I/O, and UI-thread work separately.
+
+2. **Media-bin preview interaction is inconvenient**
+   - A user wants to inspect a video before adding it to the timeline.
+   - Single click on a media card should select and preview only.
+   - Double click or an explicit “添加到时间线” action should add the selected media to the timeline.
+   - Previewing must not mutate the project, timeline, undo stack, or selection in the timeline.
+
+3. **Media thumbnails appear covered by a dark/foggy layer**
+   - A Mac screenshot showed the media-bin cards uniformly darkened while the central preview remained normally exposed.
+   - The source media is therefore not the likely cause. The likely class of defect is a media-card loading/disabled overlay, opacity effect, or stale state that is not cleared after the first frame becomes available.
+   - The bottom gradient used to keep filenames and badges readable may remain, but it must not darken the whole thumbnail.
+
+### Future implementation plan (not yet implemented)
+
+#### A. Instrument before changing behavior
+
+- Add temporary, removable timings for:
+  - filesystem enumeration
+  - media probe
+  - first-frame/thumbnail decode
+  - metadata/model parsing
+  - card creation and layout
+  - GUI-thread commit
+- Capture counts, elapsed milliseconds, cancellation state, and cache hit/miss state without recording user media paths or media contents.
+- Keep the instrumentation behind a development flag and remove or disable it before release.
+
+#### B. Split media import into stages
+
+1. Enumerate and create lightweight media records immediately.
+2. Show the card with filename, duration placeholder, and explicit “处理中” state.
+3. Generate a usable first-frame thumbnail asynchronously and replace only the image payload.
+4. Load nonessential metadata after the card is interactive.
+5. Keep all long-running work off the GUI thread, bounded and cancellable.
+6. Cache thumbnails and probe results by a stable file fingerprint (path, size, mtime, and content hash only when required).
+7. Preserve import order and ensure a failed item cannot block the rest of the batch.
+8. Never show a full-card dark overlay after the first-frame result is ready.
+
+#### C. Define media-card interaction contract
+
+- Single click: select card, update preview pane/player, no timeline mutation.
+- Double click: add to timeline using the existing add command.
+- Explicit “添加到时间线” button: same command as double click.
+- Enter/Space should follow the selected-card preview contract and must not unexpectedly add.
+- Preview selection and timeline selection must be separate state variables.
+- The preview player must show loading/error states without changing the media card into a disabled-looking state.
+
+#### D. Thumbnail rendering contract
+
+- Use a clear first frame as the default card image.
+- Use only a bottom text/badge gradient for legibility.
+- Loading state: small progress indicator or “处理中” label, not a full-card opacity veil.
+- Error state: explicit error badge and retry action, not a foggy image.
+- Selected state: border/highlight only; do not reduce thumbnail opacity.
+- Verify that disabled-state styles are not inherited by every card through a parent widget or scroll-area overlay.
+
+### Acceptance criteria for the next implementation
+
+- On a real Mac batch of representative photo/video material, first card interaction is available before the complete batch finishes.
+- No full-card fog/opacity layer remains after the first frame is ready.
+- Single click previews without adding or changing the timeline.
+- Double click and the explicit add button add exactly once and create one undo entry.
+- Canceling or failing one item does not freeze the remaining import.
+- Reopening the project preserves the media-bin preview state without mutating the timeline.
+- Targeted tests cover staging/cancellation/cache, single-click preview, double-click add, explicit add, and overlay clearing.
+- A Mac native smoke run verifies startup, preview-only click, add-on-double-click, undo, and short export.
+- Only after these checks pass may the implementation be merged into the private branch and packaged.
+
+### Non-goals until explicit approval
+
+- No source code change has been made from this section.
+- No package rebuild or public release replacement is authorized by this section.
+- Do not delete user media, project files, or existing packages.

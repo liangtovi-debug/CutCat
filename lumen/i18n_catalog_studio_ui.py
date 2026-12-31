@@ -3154,4 +3154,11 @@ ZH_CN.update({
     'Recommended (balanced)': '推荐码率（画质与体积平衡）',
     'High (detail priority)': '高码率（细节优先）',
     'Auto-repaired {count} relocated media path(s) after drive letter change.': '已自动修复 {count} 个因磁盘盘符变化导致离线的外置素材路径。',
+    # Media Ingest Placeholder & Model Hub Pinned Download UI
+    'Checking media… · {name}': '正在读取媒体… · {name}',
+    'Reading metadata…': '正在解析媒体元数据…',
+    'Download / official page…': '下载 / 官方页面…',
+    'Pinned model package: download, verify and optionally use it.': '已固定校验的模型包：一键下载、SHA-256 校验并启用。',
+    'No pinned in-app package for this model. Open the official page or import a local file; the app will not guess a download.': '该模型暂无内置固定下载包。可打开官方页面查看或导入本地模型文件，软件不会猜测下载地址。',
+    'This model has no pinned in-app download package yet. Opening its official page; import the exact local file after review.': '该模型暂无内置固定下载包，正在打开官方说明页面；核对后可导入对应本地文件。',
 })

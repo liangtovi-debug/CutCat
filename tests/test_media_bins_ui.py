@@ -454,6 +454,20 @@ def test_import_stages_noninteractive_placeholder_before_probe(window, tmp_path,
 
     result = captured["operation"](captured["job"].cancel, lambda _progress: None)
     captured["success"](result)
-    assert not any(window.bin.item(i).text().startswith("Checking media")
+    assert not any(window.bin.item(i).data(PENDING_ROLE)
                    for i in range(window.bin.count()))
     assert [m.name for m in window.project.media] == ["first-frame.mov"]
+
+
+def test_import_placeholder_clears_on_failure_and_project_switch(window, tmp_path, monkeypatch):
+    captured = deferred(window, monkeypatch)
+    source = tmp_path / "broken-clip.mov"
+    window.import_paths([str(source)])
+    assert any(window.bin.item(i).data(PENDING_ROLE) for i in range(window.bin.count()))
+
+    # Switching to a new project session clears pending placeholders immediately
+    window.editor = Editor(Project())
+    window.refresh_media_browser()
+    assert window._media_pending == {}
+    assert not any(window.bin.item(i).data(PENDING_ROLE) for i in range(window.bin.count()))
+

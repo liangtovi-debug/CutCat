@@ -327,6 +327,7 @@ class MediaBinsMixin:
         if self._media_browser_editor != (self.editor, self.editor.session_id):
             self._media_browser_editor = (self.editor, self.editor.session_id)
             self.media_scope = ALL_MEDIA
+            self._media_pending.clear()
             self.bin.clear()
             self._media_browser_signature = None
         signature = (
@@ -335,6 +336,7 @@ class MediaBinsMixin:
             self.media_search.text(),
             self.media_type_filter.currentData(),
             self.media_usage_filter.currentData(),
+            tuple(self._media_pending.items()),
             tuple((m.id, m.name, m.path, m.duration, m.width, m.height,
                    m.has_video, m.has_audio, getattr(m, 'compound_id', ''))
                   for m in self.project.media),
@@ -936,7 +938,10 @@ class MediaBinsMixin:
         lifecycle = {}
         pending_paths = tuple(str(path) for path in pending_paths)
 
-        def clear_pending():
+        def clear_pending(*_):
+            if getattr(self, 'closing', False):
+                self._media_pending.clear()
+                return
             changed = False
             for path in pending_paths:
                 changed = self._media_pending.pop(path, None) is not None or changed
@@ -977,6 +982,10 @@ class MediaBinsMixin:
 
         def started(job):
             lifecycle['job'] = job
+            if hasattr(job, 'finished'):
+                job.finished.connect(clear_pending)
+            if hasattr(job, 'failed'):
+                job.failed.connect(clear_pending)
             if lease is not None and hasattr(job, 'finished'):
                 job.finished.connect(bridge.deleteLater)
 

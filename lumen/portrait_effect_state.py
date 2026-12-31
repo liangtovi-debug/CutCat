@@ -1,6 +1,6 @@
-"""Vendor-neutral portrait effect lifecycle for CutCat.
+"""Vendor-neutral portrait effect lifecycle for CutCat Studio.
 
-This is only a controllable state machine. It does not embed Wink or any other
+This is a controllable local state machine. It does not embed any third-party
 closed implementation, model, asset, or resource. Renderers can bind their own
 local detector/retoucher to these states and report progress deterministically.
 """

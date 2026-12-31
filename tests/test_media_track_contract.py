@@ -1,5 +1,5 @@
 """Track placement contract for media drag/drop."""
-from lumen.model import Editor, Media, Project
+from lumen.model import ClipEffect, Editor, Media, Project
 
 
 def test_video_layers_are_above_audio_and_media_cannot_cross_tracks():
@@ -18,6 +18,6 @@ def test_video_layers_are_above_audio_and_media_cannot_cross_tracks():
 def test_effect_clips_are_not_media_drop_targets():
     video = Media("video", "/tmp/video.mp4", "video.mp4", 2, 640, 360, True, True)
     editor = Editor(Project(media=[video]))
-    effect = editor.add_effect_clip([], start=0, duration=12, name="grade layer")
+    effect = editor.add_effect_clip([ClipEffect(id="fx", kind="grade", amount=1.0)], start=0, duration=12, name="grade layer")
     assert effect.track not in editor.project.video_tracks
     assert effect.track not in editor.project.audio_tracks

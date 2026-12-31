@@ -308,3 +308,38 @@ Report all of the following.
 - Cancellation stops the current channel and does not start another one automatically.
 
 - No source change or tool-channel switch is authorized by this documentation entry.
+## 2026-12-31 MCP full-control correction (documentation only)
+
+> This section supersedes the earlier interpretation that Computer Use fallback must always be prohibited.
+
+### Correct product goal
+
+- CutCat's MCP should become a complete control interface for the software, not a small set of isolated tools.
+- An external Agent should be able to inspect state, import media, preview, edit the timeline, manage tracks, apply effects/color/audio changes, configure AI/API/MCP, export, save/reopen projects, and receive structured results through MCP.
+- The previous mid-task switch to Computer Use is evidence of incomplete MCP coverage or an MCP execution failure, not evidence that visual fallback is inherently forbidden.
+
+### Visual-operation fallback
+
+- Computer Use may serve as a deliberate fallback for UI actions that MCP does not yet expose, especially visual-only interactions and acceptance checks.
+- The fallback must be an explicit, typed execution mode in the task state: `mcp`, `visual_fallback`, or `manual_required`.
+- The Agent must state which MCP capability was missing or failed, what visual action will be attempted, and what result was observed.
+- The fallback must not silently replace a failed MCP call or falsely report the MCP operation as successful.
+- All fallback actions must remain within the same task correlation ID and return a structured success/failure receipt.
+
+### Future MCP coverage plan
+
+1. Publish a versioned capability manifest covering project state, media, preview, timeline, tracks, effects, color, audio, AI/API, MCP configuration, export, and project persistence.
+2. Make every mutating tool support `dry_run`, `expected_revision`, `request_id`, cancellation, and a structured receipt.
+3. Expose visual state needed by an Agent: selected item, playhead, track order/type, enabled/locked/muted state, pending operations, and visible errors.
+4. Add a capability negotiation step so the Agent knows whether to stay in MCP, request visual fallback, or stop for manual action.
+5. Keep visual fallback as a bounded bridge while expanding MCP until normal editing can be completed through MCP alone.
+
+### Acceptance criteria
+
+- A complete 8-second beauty-edit workflow can be executed and verified through MCP alone when all required capabilities are available.
+- When one capability is missing, the result identifies the exact missing capability and declares `visual_fallback` before using the UI.
+- A visual fallback receipt is not mislabeled as an MCP success.
+- MCP and fallback actions are correlated, auditable, cancellable, and safe to retry.
+- The user can see which steps were MCP-native and which used visual fallback.
+
+- No source change or fallback execution is authorized by this documentation entry.

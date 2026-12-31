@@ -283,3 +283,28 @@ Report all of the following.
 - Tests cover redaction, cancellation, offline fallback, duplicate prevention, and locale-specific error text.
 
 - No source change, automatic upload, or GitHub issue submission is authorized by this documentation entry.
+## 2026-12-31 MCP execution-channel integrity (documentation only)
+
+### Observed problem
+
+- During an external Agent's MCP operation, execution unexpectedly switched to Computer Use partway through the task.
+- This makes the operation non-deterministic: the user cannot tell which tool chain is acting, what permissions apply, or whether the MCP call actually completed.
+
+### Required behavior
+
+- An MCP task must remain on the MCP tool chain from start to finish.
+- If MCP connection, discovery, tool listing, authorization, or invocation fails, stop at that phase and report the exact phase and sanitized error.
+- Never silently fall back to Computer Use, browser automation, shell actions, or another higher-privilege channel.
+- A channel switch requires an explicit user-visible explanation and explicit authorization for the new channel; it must not be inferred from a timeout or missing result.
+- Preserve a correlation ID across MCP discovery, tool invocation, result, cancellation, and error reporting.
+- The UI must show the active execution channel and the reason for any proposed fallback before any switch occurs.
+
+### Acceptance criteria
+
+- A simulated MCP timeout remains an MCP failure and does not launch Computer Use.
+- A missing MCP tool reports “tool discovery/invocation failed” with no unrelated action.
+- A user-approved channel switch is a new, separately logged operation with its own permission check.
+- Logs record the channel, phase, tool name, result status, timeout/retry count, and correlation ID without secrets.
+- Cancellation stops the current channel and does not start another one automatically.
+
+- No source change or tool-channel switch is authorized by this documentation entry.

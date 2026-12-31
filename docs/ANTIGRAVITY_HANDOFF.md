@@ -365,3 +365,26 @@ Report all of the following.
 - A passing tool-level test suite must not be reported as full MCP coverage.
 - Until this matrix passes, the honest status is “MCP partially verified; full external-Agent control unverified.”
 - No source change or fallback execution is authorized by this documentation entry.
+## 2026-12-31 music-control and documentation gap (documentation only)
+
+### Current reproduction
+
+- The external Agent reached a macOS file chooser while trying to locate `/Volumes/嘉呈1T/Codex/music-8s-beauty.wav`.
+- The CutCat task record still showed only `list_media`; it did not report music selection, import success, or a structured MCP result.
+- Computer Use therefore became a manual file-selection fallback and still did not complete the task.
+
+### MCP capability gap
+
+- Expose music/media selection as a first-class MCP capability: list candidate audio assets, select by stable media ID, import/add to a project, place on an audio track, and return a structured receipt.
+- The receipt must include selected asset ID, project revision, target track, time range, and failure/cancellation state.
+- The Agent must not need a native file chooser for an asset already visible to CutCat.
+- Add end-to-end acceptance for selecting a music asset, importing it, placing it, saving/reopening the project, and reporting the result through MCP.
+
+### Website documentation gap
+
+- The public website currently does not provide a usable, versioned CutCat operation manual for an external Agent or user to consult.
+- Documentation must not be treated as a substitute for missing MCP capabilities, but it should document the MCP manifest, supported workflows, fallback modes, error receipts, and exact version compatibility.
+- Add a public, versioned “操作手册 / MCP 控制接口” section with examples, prerequisites, capability discovery, task receipts, and known limitations.
+- Keep API keys, local paths, private logs, and user media out of the public manual.
+
+- No source change, file selection, or package rebuild is authorized by this documentation entry.

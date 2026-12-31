@@ -343,3 +343,11 @@ Report all of the following.
 - The user can see which steps were MCP-native and which used visual fallback.
 
 - No source change or fallback execution is authorized by this documentation entry.
+## 2026-12-31 repeated Codex MCP fallback reproduction (documentation only)
+
+- Reproduction: while Codex is controlling CutCat through MCP, the task again switches to Computer Use during execution.
+- Treat this as an unresolved MCP coverage/capability-negotiation defect, not as a successful MCP workflow.
+- The next diagnostic receipt must capture: task correlation ID, last successful MCP tool, next requested capability, discovery result, failure/timeout status, fallback reason, visual action taken, and final result.
+- The UI should expose the transition and the missing capability so the team can implement that capability in MCP instead of guessing from a screenshot.
+- Do not claim the full software-control interface is complete until the same workflow finishes through MCP or the fallback is explicitly reported as partial.
+- No source change or fallback execution is authorized by this documentation entry.

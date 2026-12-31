@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import sys
 from pathlib import Path
 
@@ -842,18 +843,55 @@ class MediaBinsMixin:
                 try: identity = str(local_import_path(path).resolve())
                 except (OSError, RuntimeError, ValueError): identity = str(path)
                 seen.add(os.path.normcase(identity))
-            for i, path in enumerate(paths):
-                if cancel.is_set(): break
+            candidates = []
+            for path in paths:
+                if cancel.is_set():
+                    break
                 try:
                     canonical = str(local_import_path(path).resolve())
                     identity = os.path.normcase(canonical)
                     if identity not in seen:
-                        media = ui.probe(canonical) if input_encoding == 'rec709' else ui.probe(canonical, input_encoding=input_encoding)
-                        media.path = canonical
-                        results.append(media); seen.add(identity)
+                        candidates.append((canonical, Path(path).name))
+                        seen.add(identity)
                 except Exception as exc:
                     errors.append(tr('{name}: {error}', name=Path(path).name, error=tr_error(exc)))
-                progress((i + 1) / len(paths))
+            if not candidates:
+                return results, errors
+
+            # Media probing is dominated by one ffprobe process per source. On
+            # macOS, importing a photo/video batch serially made the UI sit on
+            # "Inspecting media…" for a long time. Probe a bounded batch in
+            # parallel, preserve the user's file order, and keep cancellation
+            # owned by the import job. The project is still committed once on
+            # the GUI thread after every probe has completed.
+            def inspect(entry):
+                canonical, display_name = entry
+                try:
+                    media = (ui.probe(canonical) if input_encoding == 'rec709'
+                             else ui.probe(canonical, input_encoding=input_encoding))
+                    media.path = canonical
+                    return canonical, display_name, media, None
+                except Exception as exc:
+                    return canonical, display_name, None, exc
+
+            workers = min(4, len(candidates))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='cutcat-media-probe') as pool:
+                futures = [pool.submit(inspect, entry) for entry in candidates]
+                ordered = {}
+                for index, future in enumerate(as_completed(futures), 1):
+                    if cancel.is_set():
+                        for pending in futures:
+                            pending.cancel()
+                        break
+                    canonical, display_name, media, error = future.result()
+                    ordered[candidates.index((canonical, display_name))] = (media, display_name, error)
+                    progress(index / len(candidates))
+            for index in sorted(ordered):
+                media, display_name, error = ordered[index]
+                if error is not None:
+                    errors.append(tr('{name}: {error}', name=display_name, error=tr_error(error)))
+                elif media is not None:
+                    results.append(media)
             return results, errors
         self._start_media_import(operation)
 

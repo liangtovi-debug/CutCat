@@ -227,7 +227,7 @@ class ModelHubDialog(QDialog):
         self.apply_btn.setVisible(speech)
         self.download_button.setEnabled(not busy and safe and (not present if speech else True)
                                        and (room if speech else True)
-                                       and (sys.platform == 'darwin' if speech else True))
+                                       and (sys.platform in {'darwin', 'win32'} if speech else True))
         self.import_btn.setEnabled(not busy and safe and not present and room)
         self.check_btn.setEnabled(not busy and safe and present)
         self.apply_btn.setEnabled(not busy and verified)

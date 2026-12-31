@@ -434,3 +434,26 @@ def test_default_bin_rail_displays_audio_library_without_scrolling(window, app):
     area = tree.visualItemRect(audio)
     assert area.isValid() and tree.viewport().rect().contains(area)
     assert tree.itemAt(area.center()) is audio
+
+
+def test_import_stages_noninteractive_placeholder_before_probe(window, tmp_path, monkeypatch):
+    captured = deferred(window, monkeypatch)
+    source = tmp_path / "first-frame.mov"
+
+    def probe(path):
+        return Media("first-frame", path, "first-frame.mov", 2, 640, 360, True, True)
+
+    monkeypatch.setattr("lumen.ui.probe", probe)
+    window.import_paths([str(source)])
+
+    pending = [window.bin.item(i) for i in range(window.bin.count())
+               if window.bin.item(i).data("pending")]
+    assert window.bin.count() == 1
+    assert window.selected_media_ids() == []
+    assert not window.project.media
+
+    result = captured["operation"](captured["job"].cancel, lambda _progress: None)
+    captured["success"](result)
+    assert not any(window.bin.item(i).text().startswith("Checking media")
+                   for i in range(window.bin.count()))
+    assert [m.name for m in window.project.media] == ["first-frame.mov"]

@@ -217,3 +217,22 @@ Report all of the following.
 - No source code change has been made from this section.
 - No package rebuild or public release replacement is authorized by this section.
 - Do not delete user media, project files, or existing packages.
+
+## 2026-12-31 additional product findings (documentation only)
+
+### Package naming is still inconsistent
+
+- The application display name has been changed to **CutCat Studio / 剪辑猫**.
+- The installer, archive, downloaded package, and other outward-facing distribution names must also use the CutCat Studio naming.
+- `LumenEdit-Draft` may remain only as an explicitly documented legacy internal identifier where binary compatibility requires it.
+- Future acceptance must check the app title, bundle display name, executable/archive name, release asset name, website download label, and README examples as one naming matrix.
+- No rename, rebuild, or release replacement is performed from this note.
+
+### Open local-model manager is not localized
+
+- In “开源本地模型管理中心”, the “下载” action and related text remain English regardless of the selected application language.
+- This is a confirmed localization defect, not a model-download authorization decision.
+- Future fix: route model-manager actions, status text, errors, progress, and empty states through the same i18n catalog as the rest of the application; switch immediately when the language preference changes.
+- Future acceptance: verify Chinese and English separately, including the download button, downloading state, completed state, failure/retry state, local-import action, and model capability labels.
+- Do not hard-code a translated label in the widget. Add stable translation keys and test both locale snapshots.
+- No source change, build, or package publication is authorized by this documentation entry.

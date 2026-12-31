@@ -150,7 +150,7 @@ def main(argv=None):
     configure_vision_workers()
     from .ui import MainWindow
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / 'assets' / 'app' / 'cutcat.png')))
-    app.setApplicationName('Lumen Edit')
+    app.setApplicationName('CutCat Studio')
     app.setApplicationDisplayName(display_name())
     app.setOrganizationName('LumenEditPrototype')
     from .ui_project_tabs import project_tab_host

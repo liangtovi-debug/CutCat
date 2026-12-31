@@ -405,3 +405,32 @@ Report all of the following.
 - Each manual version must identify the compatible CutCat build and MCP schema version.
 - Keep user-specific paths, tokens, private logs, and user media out of the public folder.
 - This is a documentation/site-structure requirement only; no website or source change is authorized by this entry.
+## 2026-12-31 Codex 8-second beauty-edit failure evidence (documentation only)
+
+### User task
+
+- Requested an 8-second portrait/beauty edit with beauty treatment, color grading, and selected music.
+- The task ended without a verified exported video or a structured completion receipt.
+
+### Evidence read from the local Codex desktop logs
+
+1. **MCP status discovery was incompatible**
+   - The Codex desktop repeatedly logged `Failed to load MCP server catalog` with `unsupported app-server method: mcpServerStatus/list`.
+   - Later `mcpServerStatus/list` responses were routed, but the earlier incompatibility and repeated catalog failures show that MCP discovery/routing was not a stable verified path for this task.
+2. **Conversation state was lost or mismatched**
+   - During the task, `host-app-server-manager` repeatedly logged `Conversation state not found` for a conversation ID while other task threads continued emitting reasoning summaries.
+   - This indicates orchestration state mismatch/stale task binding, not a normal CutCat editing error.
+3. **The Agent moved into visual/manual planning instead of completing through MCP**
+   - Reasoning summaries show plans for media/music, beauty/color parameters, export, menu coordinate clicks, export-button coordinate tests, and macOS menu shortcuts.
+   - These are planning/fallback signals, not proof that the corresponding CutCat operations succeeded.
+4. **No completion evidence was found**
+   - No verified export receipt, output video, final project revision, or structured MCP success result was found for this task.
+   - Renderer `ResizeObserver loop completed with undelivered notifications` messages were also present, but they are secondary UI noise in this evidence and not the primary proven blocker.
+
+### Correct conclusion
+
+- This run failed first at the Codex/MCP discovery and conversation-state/orchestration layer, then degraded into visual/manual attempts.
+- It cannot be classified as a CutCat export/render failure because the logs do not prove that a complete CutCat edit/export command was successfully invoked.
+- Future acceptance must fail fast when MCP discovery or conversation binding is unstable; it must not continue with unverified visual actions and then report the task as completed.
+- Required receipt fields: MCP discovery status, conversation/task ID, last successful tool, fallback mode, export command/result, output artifact hash, and final project revision.
+- No source change, task retry, or package build is authorized by this documentation entry.

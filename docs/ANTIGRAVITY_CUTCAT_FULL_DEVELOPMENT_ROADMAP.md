@@ -1,5 +1,18 @@
 # CutCat 全量竞品差距开发路线图（交给 Antigravity）
 
+## Canonical naming and release identity
+
+The product name is standardized as **CutCat Studio** (Chinese brand: **剪辑猫**).
+
+All development and release work must keep these surfaces consistent:
+
+- application title bar and About dialog;
+- Windows executable/installer and macOS app/archive names;
+- GitHub release title, download links, website, screenshots, and user-facing help;
+- project templates, generated reports, and new engineering documents.
+
+`LumenEdit-Draft` is retained only where an existing implementation path or legacy file must remain compatible. It must not be presented as the current product name, and renaming must not delete or invalidate existing projects.
+
 ## 任务结论
 
 之前整理出的竞品差距全部纳入开发范围，不只做 Final Cut Pro 工程交换。

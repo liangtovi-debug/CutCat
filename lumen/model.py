@@ -3553,7 +3553,12 @@ class Editor:
         if any(source is None for source in sources):
             raise ValueError("Some selected media are no longer in this project.")
         video = self.project.is_video_track(track)
-        if any(not (source.has_video if video else source.has_audio) for source in sources):
+        def compatible(source):
+            # A file with both picture and sound is a video asset. Keep it on a
+            # video track; audio-only assets belong on audio tracks. This avoids
+            # silently extracting a second, unlinked audio clip during drag/drop.
+            return (source.has_video if video else (source.has_audio and not source.has_video))
+        if any(not compatible(source) for source in sources):
             raise ValueError("Drop the media onto a compatible video or audio track.")
 
         position = start

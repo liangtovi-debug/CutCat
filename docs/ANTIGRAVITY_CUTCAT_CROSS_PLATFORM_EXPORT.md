@@ -1,5 +1,9 @@
 # CutCat 跨平台工程交换开发任务（交给 Antigravity）
 
+## Naming requirement
+
+The user-facing product and export entry point are **CutCat Studio（剪辑猫）**. Keep this name consistent in the export dialog, compatibility report, generated package metadata, documentation, and release notes. `LumenEdit-Draft` may appear only as a legacy internal identifier when required for backward compatibility.
+
 ## 目标
 
 让 CutCat 每个项目都可以通过一次“导出工程”操作，生成一个跨软件工程交换包：

@@ -388,3 +388,20 @@ Report all of the following.
 - Keep API keys, local paths, private logs, and user media out of the public manual.
 
 - No source change, file selection, or package rebuild is authorized by this documentation entry.
+## 2026-12-31 dedicated AI manual directory (documentation only)
+
+- The CutCat website should provide a dedicated, separate directory for AI and external-Agent operation documentation; do not mix it into the ordinary user help pages.
+- Proposed public path: `/ai-manual/` (the final path may be chosen during website implementation, but it must remain stable and versionable).
+- The directory should include:
+  - `index` / overview and supported-version matrix
+  - MCP capability manifest and discovery procedure
+  - project/media/preview/timeline/track/effect/color/audio/AI/API/export workflows
+  - request and structured receipt examples
+  - error, timeout, cancellation, retry, and revision-conflict handling
+  - `visual_fallback` rules and boundaries
+  - authentication and endpoint configuration without exposing secrets
+  - compatibility notes for CutCat versions and desktop packages
+  - machine-readable schemas alongside human-readable explanations
+- Each manual version must identify the compatible CutCat build and MCP schema version.
+- Keep user-specific paths, tokens, private logs, and user media out of the public folder.
+- This is a documentation/site-structure requirement only; no website or source change is authorized by this entry.

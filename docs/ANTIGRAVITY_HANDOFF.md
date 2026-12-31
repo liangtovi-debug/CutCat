@@ -351,3 +351,17 @@ Report all of the following.
 - The UI should expose the transition and the missing capability so the team can implement that capability in MCP instead of guessing from a screenshot.
 - Do not claim the full software-control interface is complete until the same workflow finishes through MCP or the fallback is explicitly reported as partial.
 - No source change or fallback execution is authorized by this documentation entry.
+## 2026-12-31 MCP test-scope correction (documentation only)
+
+- Previous statements that MCP was “全部测试” are too broad and must not be treated as proof of full software control.
+- Existing tests covered registered tool behavior, targeted regressions, and selected workflows. They did not prove that an external Codex Agent can complete every end-to-end editing task through MCP alone.
+- Full-control acceptance must separately cover:
+  1. capability discovery and version negotiation;
+  2. complete end-to-end workflows from media selection through export/reopen;
+  3. tool errors, timeouts, cancellation, retries, and partial results;
+  4. state synchronization between MCP receipts and the visible application;
+  5. explicit fallback negotiation and its structured receipt;
+  6. exact parity between the running package, MCP manifest, server implementation, and tests.
+- A passing tool-level test suite must not be reported as full MCP coverage.
+- Until this matrix passes, the honest status is “MCP partially verified; full external-Agent control unverified.”
+- No source change or fallback execution is authorized by this documentation entry.

@@ -18,14 +18,14 @@ from PySide6.QtGui import QImage, QPixmap
 from .media import ffmpeg_binary
 from .preview_file_input import preview_input
 
-_MAX_CACHE = 256
-_MAX_PENDING = 48
+_MAX_CACHE = 512
+_MAX_PENDING = 96
 
 
 def _run_extract(target: Path, seconds: float, width: int, height: int) -> bytes | None:
     expected = width * height * 3
-    vf = (f'scale=iw*sar:ih,scale={width}:{height}:force_original_aspect_ratio=increase,'
-          f'crop={width}:{height},setsar=1')
+    vf = (f'scale=iw*sar:ih,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+accurate_rnd,'
+          f'crop={width}:{height},unsharp=3:3:0.35:3:3:0.0,setsar=1')
     cmd = [
         ffmpeg_binary(), '-v', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe',
         '-ss', f'{max(0.0, float(seconds)):.3f}', '-i', str(target),
@@ -78,7 +78,8 @@ class ThumbnailController(QObject):
     def __init__(self, parent, on_ready):
         super().__init__(parent)
         self._on_ready = on_ready
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cutcat-thumb')
+        workers = min(4, max(2, (os.cpu_count() or 4) // 2))
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='cutcat-thumb')
         self._cache: OrderedDict[tuple, QPixmap | None] = OrderedDict()
         self._inflight: dict[tuple, object] = {}
         self._closed = False

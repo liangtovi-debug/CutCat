@@ -3603,6 +3603,126 @@ class Editor:
             return tuple(clips)
         return self._commit(change)
 
+    def plan_auto_media_drop(
+        self,
+        media_ids: tuple[str, ...],
+        preferred_track: int | None,
+        start: int,
+        *,
+        force_new_track: bool = False,
+    ) -> tuple[int | None, str, tuple[tuple[int, int], ...]]:
+        """Resolve an automatic compatible track (or None to create a new track) for timeline drag-drop.
+
+        Returns (resolved_track_or_None, kind ('video'|'audio'), spans).
+        Never crosses video onto audio tracks or audio onto video tracks.
+        """
+        self._assert_owner()
+        if not media_ids or any(not isinstance(mid, str) or not mid for mid in media_ids) or len(set(media_ids)) != len(media_ids):
+            raise ValueError("Select distinct media to drop onto the timeline.")
+        _integer(start, "drop start", 0)
+        media_by_id = {m.id: m for m in self.project.media}
+        sources = [media_by_id.get(mid) for mid in media_ids]
+        if any(source is None for source in sources):
+            raise ValueError("Some selected media are no longer in this project.")
+        all_video = all(s.has_video for s in sources)
+        all_audio = all(s.has_audio and not s.has_video for s in sources)
+        if not (all_video or all_audio):
+            raise ValueError("Drop the media onto a compatible video or audio track.")
+        kind = "video" if all_video else "audio"
+        pool = list(self.project.video_tracks if all_video else self.project.audio_tracks)
+
+        position = start
+        spans: list[tuple[int, int]] = []
+        for source in sources:
+            length = self.project.media_frames(source)
+            spans.append((position, length))
+            position += length
+
+        def _track_free(tid: int) -> bool:
+            if self.project.is_track_edit_locked(tid):
+                return False
+            return not any(c.track == tid and start < c.end and c.start < position for c in self.project.clips)
+
+        if not force_new_track:
+            ordered = []
+            if preferred_track is not None and preferred_track in pool:
+                ordered.append(preferred_track)
+            ordered.extend(t for t in pool if t != preferred_track)
+            for cand in ordered:
+                if _track_free(cand):
+                    return cand, kind, tuple(spans)
+        return None, kind, tuple(spans)
+
+    def add_media_run_auto_track(
+        self,
+        media_ids: tuple[str, ...],
+        preferred_track: int | None,
+        start: int,
+        *,
+        force_new_track: bool = False,
+    ) -> tuple[Clip, ...]:
+        """Place dropped media onto a compatible free track, automatically adding a new track in 1 Undo step if needed."""
+        resolved_track, kind, _ = self.plan_auto_media_drop(
+            media_ids, preferred_track, start, force_new_track=force_new_track
+        )
+        creates_track = resolved_track is None
+
+        def change():
+            media_by_id = {m.id: m for m in self.project.media}
+            sources = [media_by_id[mid] for mid in media_ids]
+            track = resolved_track
+            if track is None:
+                track = max(self.project.all_tracks, default=-1) + 1
+                if kind == "video":
+                    self.project.video_tracks.append(track)
+                else:
+                    self.project.audio_tracks.append(track)
+                while len(self.project.track_edit_locks) <= track:
+                    self.project.track_edit_locks.append(False)
+            if kind == "video":
+                self._maybe_auto_match_first_clip(sources[0])
+            pos = start
+            clips = []
+            for source in sources:
+                length = self.project.media_frames(source)
+                clip = Clip(uuid4().hex, source.id, track, pos, 0, length)
+                if source.input_encoding == "apple_log_bt2020":
+                    clip.grade.input_encoding = source.input_encoding
+                clips.append(clip)
+                pos += length
+            self.project.clips.extend(clips)
+            return tuple(clips)
+
+        return self.__commit(change, track_layout_change=creates_track)
+
+    def add_sound_clip_auto_track(self, media: Media, start: int) -> Clip:
+        """Place a sound clip onto a free audio track, auto-creating a new audio track in 1 Undo step if occupied."""
+        _integer(start, "drop start", 0)
+        dur_f = self.project.media_frames(media)
+        chosen = None
+        for t in self.project.audio_tracks:
+            if not self.project.is_track_edit_locked(t) and not any(
+                c.track == t and start < c.end and c.start < start + dur_f for c in self.project.clips
+            ):
+                chosen = t
+                break
+        creates_track = chosen is None
+
+        def change():
+            track = chosen
+            if track is None:
+                track = max(self.project.all_tracks, default=-1) + 1
+                self.project.audio_tracks.append(track)
+                while len(self.project.track_edit_locks) <= track:
+                    self.project.track_edit_locks.append(False)
+            source = deepcopy(media)
+            self.project.media.append(source)
+            clip = Clip(uuid4().hex, source.id, track, start, 0, self.project.media_frames(source))
+            self.project.clips.append(clip)
+            return clip
+
+        return self.__commit(change, track_layout_change=creates_track)
+
     def plan_source_overwrite(self, media_id: str, track: int, start: int,
                               source_in: int, source_out: int):
         """Capture a pure whole-project-frame, single-track overwrite preview."""

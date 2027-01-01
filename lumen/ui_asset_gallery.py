@@ -1,9 +1,9 @@
 """Responsive, keyboard-navigable thumbnails shared by the three asset browsers."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPersistentModelIndex, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPersistentModelIndex, QPointF, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QListWidget, QSizePolicy, QStyle, QStyledItemDelegate
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QSizePolicy, QStyle, QStyledItemDelegate
 
 from .i18n import tr
 
@@ -135,6 +135,7 @@ class AssetGallery(QListWidget):
         self._max_cols = int(max_cols)
         self._outer_scroll = outer_scroll
         self.playing_id = ''
+        self._drag_mime: str = ''
         self._press = QPersistentModelIndex()
         self._action_press = QPersistentModelIndex()
         self.setObjectName(name)
@@ -155,6 +156,34 @@ class AssetGallery(QListWidget):
         self.setItemDelegate(_CardPainter(self))
         self.setSpacing(0)
         self.reflow()
+
+    def enable_drag_mime(self, mime_type: str):
+        """Allow dragging cards straight onto the timeline without breaking clicks or '+' badges."""
+        self._drag_mime = str(mime_type or '')
+        if self._drag_mime:
+            self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+            self.setDefaultDropAction(Qt.DropAction.CopyAction)
+            self.setDragEnabled(True)
+
+    def startDrag(self, supported_actions):
+        if self._drag_mime and (supported_actions & Qt.DropAction.CopyAction):
+            super().startDrag(Qt.DropAction.CopyAction)
+            return
+        super().startDrag(supported_actions)
+
+    def mimeTypes(self):
+        if self._drag_mime:
+            return [self._drag_mime]
+        return super().mimeTypes()
+
+    def mimeData(self, items):
+        if self._drag_mime and items:
+            mime = QMimeData()
+            val = items[0].data(Qt.ItemDataRole.UserRole)
+            if val is not None and str(val):
+                mime.setData(self._drag_mime, str(val).encode('utf-8'))
+                return mime
+        return super().mimeData(items)
 
     def label_size(self):
         return max(11 if self.action else 12, self.fontInfo().pixelSize() - (2 if self.action else 1))

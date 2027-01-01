@@ -493,7 +493,12 @@ class Timeline(QWidget):
         self.selection_context = lambda: None
         self.media_drop_handler = None
         self.media_drop_plan = None
+        self.media_auto_drop_plan = None
+        self.media_auto_drop_handler = None
+        self.asset_drop_handler = None
+        self.external_files_drop_handler = None
         self._media_drop_preview = None
+        self._asset_drop_preview = None
         self.selection = ''
         self.preview_selection = (None, None)
         self.marker_selection = ''
@@ -1827,10 +1832,34 @@ class Timeline(QWidget):
 
         rects = self.media_drop_preview_rects()
         if rects:
-            p.setPen(QPen(QColor('#9cffe2'), 2, Qt.PenStyle.DashLine))
-            p.setBrush(QColor(156, 255, 226, 40))
+            is_new_lane = (self._media_drop_preview is not None and self._media_drop_preview[0] is None)
+            accent = QColor('#a78bfa' if is_new_lane else '#9cffe2')
+            fill = QColor(167, 139, 250, 52) if is_new_lane else QColor(156, 255, 226, 40)
+            p.setPen(QPen(accent, 2, Qt.PenStyle.DashLine))
+            p.setBrush(fill)
             for rect in rects:
                 p.drawRoundedRect(rect, 4, 4)
+            if is_new_lane and len(self._media_drop_preview) >= 3:
+                kind = self._media_drop_preview[2]
+                badge_txt = tr('+ New Video Track') if kind == 'video' else tr('+ New Audio Track')
+                r0 = rects[0]
+                bw = max(116.0, p.fontMetrics().horizontalAdvance(badge_txt) + 16)
+                pill = QRectF(r0.left() + 4, r0.top() + 3, bw, 20)
+                p.fillRect(pill, QColor('#18132E'))
+                p.setPen(accent)
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, badge_txt)
+        if self._asset_drop_preview is not None:
+            ar, acol, alabel = self._asset_drop_preview
+            c = QColor(acol)
+            fill = QColor(c); fill.setAlpha(48)
+            p.setPen(QPen(c, 2, Qt.PenStyle.DashLine))
+            p.setBrush(fill)
+            p.drawRoundedRect(ar, 5, 5)
+            bw = max(84.0, p.fontMetrics().horizontalAdvance(alabel) + 16)
+            pill = QRectF(ar.left() + 4, ar.top() + 3, min(bw, max(84.0, ar.width() - 6)), 19)
+            p.fillRect(pill, QColor('#141724'))
+            p.setPen(c)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, alabel)
 
         if self._fade_drag is not None:
             fc = next((x for x in self.project.clips if x.id == self._fade_drag['clip_id']), None)
@@ -2360,69 +2389,213 @@ class Timeline(QWidget):
                 return
         super().wheelEvent(event)
 
+    _ASSET_MIME_SPECS = (
+        ('application/x-cutcat-effect-kind', '#b794ff', 'FX'),
+        ('application/x-cutcat-livefx-kind', '#a78bfa', 'Live FX'),
+        ('application/x-cutcat-ae-plugin', '#9b7dff', 'FX Plugin'),
+        ('application/x-cutcat-sound-id', '#4fd2e8', 'Audio'),
+        ('application/x-cutcat-sticker-id', '#f5a6d4', 'Sticker'),
+        ('application/x-cutcat-title-preset', '#f6c86e', 'Title'),
+        ('application/x-cutcat-caption-style', '#f6c86e', 'Subtitle'),
+    )
+
     def _set_media_drop_preview(self, preview):
         if self._media_drop_preview != preview:
             self._media_drop_preview = preview
             self.update()
 
+    def _set_asset_drop_preview(self, preview):
+        if self._asset_drop_preview != preview:
+            self._asset_drop_preview = preview
+            self.update()
+
     def media_drop_preview_rects(self):
         if self._media_drop_preview is None:
             return ()
-        track, spans = self._media_drop_preview
-        y = self.video_tracks_top() + self.project.track_row_index(track) * self.track_stride
-        return tuple(QRectF(88 + start * self.scale, y, max(2, duration * self.scale), self.track_stride - 10)
+        track = self._media_drop_preview[0]
+        spans = self._media_drop_preview[1]
+        kind = self._media_drop_preview[2] if len(self._media_drop_preview) >= 3 else 'video'
+        vtop = self.video_tracks_top()
+        if track is None:
+            y = max(34, vtop - 30) if kind == 'video' else (vtop + self.project.track_count * self.track_stride - 2)
+            h = 26
+        else:
+            y = vtop + self.project.track_row_index(track) * self.track_stride
+            h = self.track_stride - 10
+        return tuple(QRectF(88 + start * self.scale, y, max(2, duration * self.scale), h)
                      for start, duration in spans)
 
     def _media_drop_target(self, event):
         pos = event.position()
         vtop = self.video_tracks_top()
-        if not (pos.x() >= 88 and vtop <= pos.y() < vtop + self.track_stride * self.project.track_count):
+        if pos.x() < 88 or pos.y() < 34:
             return None
         ids = media_drag_ids(event.mimeData())
         if not ids:
             return None
-        track = self.project.track_at_row(int((pos.y() - vtop) / self.track_stride))
-        start = round((pos.x() - 88) / self.scale)
-        return ids, track, start
+        start = max(0, round((pos.x() - 88) / self.scale))
+        tracks_bottom = vtop + self.track_stride * self.project.track_count
+        if vtop <= pos.y() < tracks_bottom:
+            track = self.project.track_at_row(int((pos.y() - vtop) / self.track_stride))
+            return ids, track, start, False
+        # Dropping above the top video track or below the bottom audio track auto-creates a track.
+        return ids, None, start, True
+
+    def _matched_asset_mime(self, mime):
+        for fmt, color, tag in self._ASSET_MIME_SPECS:
+            if mime.hasFormat(fmt):
+                raw = bytes(mime.data(fmt)).decode('utf-8', errors='replace').strip()
+                if raw:
+                    return fmt, raw, color, tag
+        return None
+
+    def _asset_preview_for(self, fmt: str, color: str, tag: str, pos):
+        if pos.x() < 88 or pos.y() < 34:
+            return None
+        start = max(0, round((pos.x() - 88) / self.scale))
+        dur = max(12, int(round(float(self.project.fps) * 3.0)))
+        vtop = self.video_tracks_top()
+        if fmt in ('application/x-cutcat-effect-kind', 'application/x-cutcat-ae-plugin'):
+            y, h, lbl = 38, 30, tr('+ FX Track')
+        elif fmt == 'application/x-cutcat-livefx-kind':
+            y, h, lbl = vtop + 4, self.track_stride - 12, tr('+ Live FX')
+        elif fmt == 'application/x-cutcat-sound-id':
+            a_row = self.project.track_row_index(self.project.audio_tracks[0]) if self.project.audio_tracks else 0
+            y, h, lbl = vtop + a_row * self.track_stride + 4, self.track_stride - 14, tr('+ Audio Track')
+        elif fmt == 'application/x-cutcat-sticker-id':
+            y, h, lbl = self._floating_band_top('overlays'), 24, tr('+ Sticker')
+        else:
+            y, h, lbl = self._floating_band_top('captions'), 24, tr('+ Subtitle')
+        rect = QRectF(88 + start * self.scale, y, max(44.0, dur * self.scale), h)
+        return rect, color, lbl
 
     def dragEnterEvent(self, event):
         self._set_media_drop_preview(None)
-        if any(event.mimeData().hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+        self._set_asset_drop_preview(None)
+        mime = event.mimeData()
+        if any(mime.hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
             # Keep tracking when entering over a ruler or a blocked frame;
             # dragMoveEvent will supply the actual allowed/forbidden feedback.
-            if self.media_drop_plan is not None and media_drag_ids(event.mimeData()):
+            if self.media_drop_plan is not None and media_drag_ids(mime):
                 event.acceptProposedAction()
             else:
                 event.ignore()
             return
+        if self._matched_asset_mime(mime) is not None and self.asset_drop_handler is not None:
+            event.acceptProposedAction()
+            return
+        if (self.external_files_drop_handler is not None and mime.hasUrls()
+                and any(u.isLocalFile() for u in mime.urls())):
+            event.acceptProposedAction()
+            return
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
-        if any(event.mimeData().hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+        mime = event.mimeData()
+        if any(mime.hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+            self._set_asset_drop_preview(None)
             target = self._media_drop_target(event)
-            spans = self.media_drop_plan(*target) if target is not None and self.media_drop_plan else ()
+            if target is None:
+                self._set_media_drop_preview(None)
+                event.ignore()
+                return
+            ids, track, start, force_new = target
+            use_auto = (len(ids) == 1 or force_new) and self.media_auto_drop_plan is not None
+            if use_auto:
+                plan = self.media_auto_drop_plan(ids, track, start, force_new)
+                if plan is not None:
+                    resolved_track, kind, spans = plan
+                    self._set_media_drop_preview((resolved_track, spans, kind))
+                    event.acceptProposedAction()
+                    return
+                self._set_media_drop_preview(None)
+                event.ignore()
+                return
+            spans = self.media_drop_plan(ids, track, start) if (track is not None and self.media_drop_plan) else ()
             if spans:
-                self._set_media_drop_preview((target[1], spans))
+                self._set_media_drop_preview((track, spans))
                 event.acceptProposedAction()
             else:
                 self._set_media_drop_preview(None)
                 event.ignore()
             return
+        matched = self._matched_asset_mime(mime)
+        if matched is not None and self.asset_drop_handler is not None:
+            self._set_media_drop_preview(None)
+            fmt, _raw, color, tag = matched
+            preview = self._asset_preview_for(fmt, color, tag, event.position())
+            if preview is not None:
+                self._set_asset_drop_preview(preview)
+                event.acceptProposedAction()
+            else:
+                self._set_asset_drop_preview(None)
+                event.ignore()
+            return
+        if (self.external_files_drop_handler is not None and mime.hasUrls()
+                and any(u.isLocalFile() for u in mime.urls())):
+            self._set_media_drop_preview(None)
+            pos = event.position()
+            if pos.x() >= 88 and pos.y() >= 34:
+                start = max(0, round((pos.x() - 88) / self.scale))
+                rect = QRectF(88 + start * self.scale, self.video_tracks_top() + 4, max(84.0, 45 * self.scale), 34)
+                self._set_asset_drop_preview((rect, '#7dd3fc', tr('+ Import & Place')))
+                event.acceptProposedAction()
+            else:
+                self._set_asset_drop_preview(None)
+                event.ignore()
+            return
         self._set_media_drop_preview(None)
+        self._set_asset_drop_preview(None)
         super().dragMoveEvent(event)
 
     def dragLeaveEvent(self, event):
         self._set_media_drop_preview(None)
+        self._set_asset_drop_preview(None)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
         self._set_media_drop_preview(None)
-        if any(event.mimeData().hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+        self._set_asset_drop_preview(None)
+        mime = event.mimeData()
+        if any(mime.hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
             target = self._media_drop_target(event)
-            if target is not None and self.media_drop_handler is not None and self.media_drop_handler(*target):
+            if target is None:
+                event.ignore()
+                return
+            ids, track, start, force_new = target
+            use_auto = (len(ids) == 1 or force_new) and self.media_auto_drop_handler is not None
+            if use_auto:
+                if self.media_auto_drop_handler(ids, track, start, force_new):
+                    event.acceptProposedAction()
+                else:
+                    event.ignore()
+                return
+            if track is not None and self.media_drop_handler is not None and self.media_drop_handler(ids, track, start):
                 event.acceptProposedAction()
             else:
                 event.ignore()
+            return
+        matched = self._matched_asset_mime(mime)
+        if matched is not None and self.asset_drop_handler is not None:
+            pos = event.position()
+            if pos.x() >= 88 and pos.y() >= 34:
+                fmt, payload, _color, _tag = matched
+                start = max(0, round((pos.x() - 88) / self.scale))
+                if self.asset_drop_handler(fmt, payload, start, pos):
+                    event.acceptProposedAction()
+                    return
+            event.ignore()
+            return
+        if (self.external_files_drop_handler is not None and mime.hasUrls()
+                and any(u.isLocalFile() for u in mime.urls())):
+            pos = event.position()
+            if pos.x() >= 88 and pos.y() >= 34:
+                paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+                start = max(0, round((pos.x() - 88) / self.scale))
+                if paths and self.external_files_drop_handler(paths, start):
+                    event.acceptProposedAction()
+                    return
+            event.ignore()
             return
         super().dropEvent(event)
 
@@ -3100,7 +3273,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.apple_log_import_badge.setWordWrap(True)
         self.apple_log_import_badge.setToolTip(tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2 or manufacturer LUT matching claim.'))
         drawer_target.addWidget(self.apple_log_import_badge)
-        media_help = QLabel(tr('Double-click to append.\nDrop local files to import.'))
+        media_help = QLabel(tr('Double-click to preview · Drag to timeline.\nDrop local files to import.'))
         media_help.setStyleSheet('color: #6B7187; font-size: 8pt; padding: 0 2px;')
         media_help.setWordWrap(True)
         drawer_target.addWidget(media_help)
@@ -3487,11 +3660,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         from .smart_render_cache import SmartRenderCacheController
         self.smart_cache_controller = SmartRenderCacheController(parent=self)
         self.smart_cache_controller.spans_changed.connect(self.timeline.set_smart_cache_spans)
+        self.smart_cache_controller.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 4500))
         self.timeline.roll_tool_committed.connect(self.on_timeline_roll_tool)
         self.timeline.slip_tool_committed.connect(self.on_timeline_slip_tool)
         self.timeline.slide_tool_committed.connect(self.on_timeline_slide_tool)
         self.timeline.media_drop_handler = self._drop_media_on_timeline
         self.timeline.media_drop_plan = self._preview_media_on_timeline
+        self.timeline.media_auto_drop_plan = self._preview_media_auto_on_timeline
+        self.timeline.media_auto_drop_handler = self._drop_media_auto_on_timeline
+        self.timeline.asset_drop_handler = self._drop_asset_on_timeline
+        self.timeline.external_files_drop_handler = self._drop_external_files_on_timeline
         self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100)
         self.audio_meter = AudioLevelMeter()
         self.audio_meter.attach_player(self.player)
@@ -3609,6 +3787,195 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if len(clips) > 1:
             self._apply_marquee_selection([c.id for c in clips])
         return True
+
+    def _preview_media_auto_on_timeline(
+        self, ids: tuple[str, ...], track: int | None, start: int, force_new: bool = False
+    ):
+        if self.closing or not self._preview_tab_is_current():
+            return None
+        try:
+            return self.editor.plan_auto_media_drop(ids, track, start, force_new_track=force_new)
+        except ValueError:
+            return None
+
+    def _drop_media_auto_on_timeline(
+        self, ids: tuple[str, ...], track: int | None, start: int, force_new: bool = False
+    ) -> bool:
+        if self.closing or not self._preview_tab_is_current():
+            return False
+        was_auto = bool(getattr(self.project, 'auto_match_first_clip', False))
+        prev_spec = (self.project.width, self.project.height, self.project.fps_num, self.project.fps_den)
+        prev_tracks = (len(self.project.video_tracks), len(self.project.audio_tracks))
+        try:
+            clips = self.editor.add_media_run_auto_track(ids, track, start, force_new_track=force_new)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr(str(exc)), 8000)
+            return False
+        self.changed()
+        self._notify_auto_matched_format(was_auto, prev_spec)
+        self.select_clip(clips[0].id)
+        if len(clips) > 1:
+            self._apply_marquee_selection([c.id for c in clips])
+        new_tracks = (len(self.project.video_tracks), len(self.project.audio_tracks))
+        if new_tracks != prev_tracks:
+            kind = tr('video') if new_tracks[0] > prev_tracks[0] else tr('audio')
+            self.statusBar().showMessage(tr('Automatically created a new {kind} track and placed clip.', kind=kind), 4500)
+        return True
+
+    def _drop_asset_on_timeline(self, fmt: str, payload: str, start: int, pos) -> bool:
+        """Accept direct drags from Effects, Live FX, Plugins, Sounds, Stickers, and Captions/Titles onto the timeline."""
+        if self.closing or not self._preview_tab_is_current():
+            return False
+        fps = max(1.0, float(self.project.fps))
+        default_dur = max(1, int(round(fps * 3.0)))
+        start = max(0, int(start))
+
+        if fmt == 'application/x-cutcat-effect-kind':
+            effect = self._default_effect_for_kind(payload)
+            label = tr(self._card_label(payload)) if hasattr(self, '_card_label') else payload
+            ec = self.edit(lambda: self.editor.add_effect_clip([effect], start=start, duration=default_dur, name=label))
+            if ec is not None:
+                self.select_effect_track_clip(ec.id)
+                self.statusBar().showMessage(tr('Dropped effect "{name}" onto FX track.', name=label), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-livefx-kind':
+            target_clip = None
+            for c in reversed(self.project.clips):
+                if self.project.is_video_track(c.track) and self.timeline.rect_for(c).contains(pos):
+                    target_clip = c
+                    break
+            if target_clip is None:
+                target_clip = next(
+                    (c for c in self.project.clips if self.project.is_video_track(c.track) and c.start <= start < c.end),
+                    None,
+                )
+            if target_clip is None:
+                target_clip = self.selected_parameter_clip()
+            if target_clip is None or not self.project.is_video_track(target_clip.track):
+                self.statusBar().showMessage(tr('Drop a Live FX card onto a video clip on the timeline.'), 5000)
+                return False
+            from .live_fx_stack import LiveFxNode, LiveFxStack
+            stk = copy.deepcopy(target_clip.live_fx_stack) if target_clip.live_fx_stack is not None else LiveFxStack()
+            stk = LiveFxStack(nodes=(*stk.nodes, LiveFxNode(kind=payload)))
+            updated = self.edit(lambda: self.editor.update_clip(target_clip.id, live_fx_stack=stk))
+            if updated is not None:
+                self.select_clip(target_clip.id)
+                self.statusBar().showMessage(tr('Mounted Live FX "{kind}" onto clip.', kind=payload), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-ae-plugin':
+            entry = next((e for e in getattr(self, '_ae_plugins', ()) if getattr(e, 'id', '') == payload or getattr(e, 'name', '') == payload), None)
+            if entry is None:
+                return False
+            from .ae_plugins import build_clip_effects_for_plugin
+            from .i18n import get_locale
+            fx_list = build_clip_effects_for_plugin(entry)
+            if not fx_list:
+                self.open_ae_bridge_dialog(highlight_plugin=entry)
+                return True
+            label = entry.name_zh if get_locale() == 'zh-CN' else entry.name
+            ec = self.edit(lambda: self.editor.add_effect_clip(fx_list, start=start, duration=default_dur, name=label, color='#7c6bff'))
+            if ec is not None:
+                self.select_effect_track_clip(ec.id)
+                self.statusBar().showMessage(tr('Dropped plugin "{name}" onto FX track.', name=label), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-sound-id':
+            from .i18n import get_locale
+            from .sound_library import builtin_sounds, extended_builtin_sounds, verify_sound
+            from .sound_sources import SOURCE_FIELDS
+            entries = []
+            for loader in (builtin_sounds, extended_builtin_sounds):
+                try:
+                    entries.extend(loader())
+                except (ValueError, OSError):
+                    continue
+            entry = next((e for e in entries if e.id == payload), None)
+            if entry is None:
+                return False
+            try:
+                verify_sound(entry)
+            except Exception as exc:
+                self.statusBar().showMessage(tr_error(exc), 6000)
+                return False
+            label = entry.name_zh if get_locale() == 'zh-CN' else entry.name_en
+            media = Media(
+                uuid.uuid4().hex, str(entry.path), label, entry.duration,
+                has_video=False, has_audio=True,
+                sound_provenance=SoundProvenance(
+                    entry.id, entry.origin, entry.license,
+                    entry.source_sha256, entry.sha256, entry.sample_rate, entry.sample_count,
+                    **{fld: getattr(entry, fld) for fld in SOURCE_FIELDS},
+                ),
+            )
+            clip = self.edit(lambda: self.editor.add_sound_clip_auto_track(media, start))
+            if clip is not None:
+                self.select_clip(clip.id)
+                self.statusBar().showMessage(tr('Dropped sound "{name}" onto audio track.', name=label), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-sticker-id':
+            idx = self.sticker_choice.findData(payload)
+            if idx >= 0:
+                self.sticker_choice.setCurrentIndex(idx)
+            prev_ph = self.timeline.playhead
+            self.timeline.playhead = start
+            try:
+                self.add_original_sticker()
+            finally:
+                self.timeline.playhead = prev_ph
+            return True
+
+        if fmt in ('application/x-cutcat-title-preset', 'application/x-cutcat-caption-style'):
+            end_f = start + default_dur
+            chosen_layer = 0
+            for layer in range(8):
+                if not any(cap.layer == layer and start < cap.end and cap.start < end_f for cap in self.project.captions):
+                    chosen_layer = layer
+                    break
+            text = tr('New title')
+            if fmt == 'application/x-cutcat-title-preset':
+                tpl = getattr(self, '_fancy_title_map', {}).get(payload)
+                if tpl is not None:
+                    text = tr(tpl.name)
+            cap = self.edit(lambda: self.editor.add_caption(start, default_dur, text, layer=chosen_layer))
+            if cap is not None:
+                self.select_caption(cap.id)
+                self.statusBar().showMessage(tr('Dropped subtitle onto timeline at layer {layer}.', layer=chosen_layer), 4500)
+                return True
+            return False
+
+        return False
+
+    def _drop_external_files_on_timeline(self, paths: list[str], start: int) -> bool:
+        """Drop local files from Explorer directly onto the timeline: fast-import then auto-place."""
+        if not paths or self.closing or self.import_job:
+            return False
+        before_ids = {m.id for m in self.project.media}
+        self.import_paths(paths)
+        job = getattr(self, 'import_job', None)
+        if job is not None and hasattr(job, 'finished'):
+            target_start = max(0, int(start))
+
+            def _after_import():
+                new_ids = tuple(m.id for m in self.project.media if m.id not in before_ids)
+                if not new_ids:
+                    return
+                v_ids = tuple(mid for mid in new_ids if any(m.id == mid and m.has_video for m in self.project.media))
+                a_ids = tuple(mid for mid in new_ids if any(m.id == mid and m.has_audio and not m.has_video for m in self.project.media))
+                if v_ids:
+                    self._drop_media_auto_on_timeline(v_ids, None, target_start, False)
+                if a_ids:
+                    self._drop_media_auto_on_timeline(a_ids, None, target_start, False)
+
+            job.finished.connect(lambda: QTimer.singleShot(0, _after_import))
+            return True
+        return False
 
     def _sync_canvas_preset_combo(self):
         from .project_specs import infer_aspect_label, infer_resolution_key
@@ -8655,6 +9022,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def toggle_play(self):
         self._preview_autoplay = None
         stop_source_audition(self)
+        if hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None:
+            self.docked_source_monitor.stop()
         self.sound_audition.stop()
         if self.preview_revision != self.revision or self.loaded_preview_mode != self.preview_mode:
             if self._monitor_play_kind():
@@ -9358,6 +9727,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.preview_paths.clear()
         self.scopes.clear()
         self.preview_label.setText(tr(self._unrendered_preview_hint()))
+        if hasattr(self, 'smart_cache_controller') and self.smart_cache_controller is not None:
+            self.smart_cache_controller.on_project_changed(self.project)
         try:
             self.record_current_project_in_library(mark_opened=True)
         except OSError:

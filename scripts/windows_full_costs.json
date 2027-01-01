@@ -772,6 +772,7 @@
     "tests/test_ui_style_visible_window_scope.py": 13.439,
     "tests/test_unlimited_tracks.py": 3.935,
     "tests/test_update_checker.py": 3.0,
+    "tests/test_ux_import_preview_tracks_prerender_audiospeed.py": 25.0,
     "tests/test_ux_polish_round82.py": 3.0,
     "tests/test_video_transition_model.py": 22.0,
     "tests/test_video_transition_preflight.py": 18.0,

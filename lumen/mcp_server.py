@@ -130,7 +130,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'set_clip_speed',
-        'description': 'Set playback speed (0.25x to 4x) and optional frame interpolation (none, blend, optical_flow) on a video clip.',
+        'description': 'Set playback speed (0.25x to 4x) on a video or audio clip, plus optional frame interpolation (none, blend, optical_flow) on video clips.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -1173,15 +1173,24 @@ class CutCatMCPHandler:
             return {'ok': True, 'deleted': len(ids)}
 
         if name == 'set_clip_speed':
-            targets = self._target_video_clips(proj, args.get('clip_id'))
+            cid = args.get('clip_id')
+            if cid and cid != 'all':
+                targets = [c for c in proj.clips if c.id == cid]
+                if not targets:
+                    raise ValueError(f'Clip not found: {cid}')
+            elif cid == 'all':
+                targets = list(proj.clips)
+            else:
+                sel = self._window.selected_clip() if (self._window is not None and hasattr(self._window, 'selected_clip')) else None
+                targets = [sel] if sel is not None else list(proj.clips)
             if not targets:
-                raise ValueError('No video clip available on timeline.')
+                raise ValueError('No clip available on timeline.')
             changed_ids = []
             for c in targets:
                 if 'speed' in args and args['speed'] is not None:
                     rate = Fraction(str(round(float(args['speed']), 3))).limit_denominator(100)
                     ed.set_clip_speed(c.id, rate)
-                if 'frame_interpolation' in args and args['frame_interpolation']:
+                if 'frame_interpolation' in args and args['frame_interpolation'] and proj.is_video_track(c.track):
                     ed.update_clip(c.id, frame_interpolation=str(args['frame_interpolation']))
                 changed_ids.append(c.id)
             self._notify()

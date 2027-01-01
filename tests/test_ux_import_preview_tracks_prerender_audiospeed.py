@@ -253,3 +253,38 @@ def test_audio_clip_speed_up_and_slow_down_ui_mcp_and_render(window, tmp_path):
     a_streams = [s for s in info['streams'] if s.get('codec_type') == 'audio']
     assert len(a_streams) == 1
     assert 3.6 <= float(info['format']['duration']) <= 4.4
+
+
+def test_media_bin_thumbnail_true_brightness_no_gray_veil_and_hdr_log_tonemap(window):
+    """Ensure media bin cards never leak a dark badge brush over the image and tone-map HDR/Log cleanly."""
+    from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
+    from lumen.model import Media
+    from lumen.ui_thumbnails import _apply_apple_log_preview, _hdr_or_gamut_filter, thumbnail_color_info
+
+    # 1) Regression guard against dark brush leak in _decorate_media_card:
+    # A bright (220, 180, 120) source frame must stay exact (220, 180, 120) across the upper 65% of the card!
+    m = Media(
+        id='hdr1', name='clip_hlg.mp4', path='clip_hlg.mp4', duration=6.0,
+        width=3840, height=2160, has_video=True, has_audio=True,
+        color_space='bt2020nc', color_transfer='arib-std-b67', color_primaries='bt2020', color_range='tv',
+    )
+    src = QPixmap(312, 176)
+    src.fill(QColor(220, 180, 120))
+    icon = window._decorate_media_card(src, m, 156, 88)
+    for mode in (QIcon.Mode.Normal, QIcon.Mode.Selected, QIcon.Mode.Active):
+        img = icon.pixmap(156, 88, mode).toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        r, g, b, a = img.pixelColor(img.width() // 2, 22).getRgb()
+        assert abs(r - 220) <= 3 and abs(g - 180) <= 3 and abs(b - 120) <= 3 and a == 255
+
+    # 2) HLG / PQ HDR metadata produces a Mobius Rec.709 tone-mapping chain
+    cinfo = thumbnail_color_info(m)
+    assert cinfo == ('bt2020nc', 'arib-std-b67', 'bt2020', 'tv', 'rec709')
+    vf = _hdr_or_gamut_filter(cinfo)
+    assert 'arib-std-b67' in vf and 'tonemap=tonemap=mobius' in vf and 'p=709:t=709' in vf
+
+    # 3) Apple Log mid-gray input lifts into natural SDR range instead of staying flat muddy gray
+    flat_log = bytes([110, 110, 110] * (8 * 8))
+    lifted = _apply_apple_log_preview(flat_log, 8, 8)
+    assert len(lifted) == len(flat_log)
+    assert lifted != flat_log
+

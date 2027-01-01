@@ -77,7 +77,7 @@ from .shortcuts import ShortcutController, COMMANDS
 from .audio_waveform import map_peaks
 from .ui_audio_waveform import WaveformController
 from .ui_audio_meter import AudioLevelMeter
-from .ui_thumbnails import ThumbnailController
+from .ui_thumbnails import ThumbnailController, thumbnail_color_info
 from .ui_video_transition import VideoTransitionMixin, transition_rect, paint_transitions
 from .ui_audio_analysis import open_audio_analysis, close_audio_analysis
 from .ui_master_gain import open_master_gain, close_master_gain
@@ -1351,7 +1351,7 @@ class Timeline(QWidget):
                 continue
             frac = (i + 0.5) / count
             sec = float(clip.source_in + clip.duration * frac * clip.speed) / fps
-            pixmap = self.thumbnails.get(media.path, sec, tile_w, tile_h)
+            pixmap = self.thumbnails.get(media.path, sec, tile_w, tile_h, color_info=thumbnail_color_info(media))
             if pixmap is not None:
                 painter.drawPixmap(QRectF(tx, inner.top(), step_x + 0.5, inner.height()), pixmap, QRectF(pixmap.rect()))
         painter.restore()

@@ -14,7 +14,7 @@ from shiboken6 import isValid
 from PySide6.QtWidgets import QAbstractItemView, QListView, QSizePolicy, QSplitter, QTreeWidget, QTreeWidgetItem, QInputDialog, QMessageBox, QFileDialog
 from .i18n import tr, tr_error
 from .i18n_widgets import QWidget, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QLabel
-from .ui_thumbnails import ThumbnailController
+from .ui_thumbnails import ThumbnailController, thumbnail_color_info
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout
 
 # Model IDs are strings; integer virtual scopes cannot collide with user IDs.
@@ -679,9 +679,10 @@ class MediaBinsMixin:
             sx = max(0, (scaled.width() - pw) // 2)
             sy = max(0, (scaled.height() - ph) // 2)
             p.drawPixmap(QRectF(0.0, 0.0, float(w), float(h)), scaled, QRectF(float(sx), float(sy), float(pw), float(ph)))
-            scrim = QLinearGradient(0, h * 0.54, 0, h)
+            # Keep 70% of the picture completely unobstructed; add only a light bottom gradient behind badges.
+            scrim = QLinearGradient(0, h * 0.70, 0, h)
             scrim.setColorAt(0.0, QColor(8, 8, 16, 0))
-            scrim.setColorAt(1.0, QColor(8, 8, 16, 150))
+            scrim.setColorAt(1.0, QColor(8, 8, 16, 88))
             p.fillRect(rect, scrim)
         elif getattr(media, 'compound_id', ''):
             bg = QLinearGradient(0, 0, w, h)
@@ -723,10 +724,10 @@ class MediaBinsMixin:
         bw = fm.horizontalAdvance(dur_text) + 9
         bh = fm.height() + 3
         brect = QRectF(5, h - bh - 4, bw, bh)
-        p.setPen(QPen(QColor(255, 255, 255, 30), 0.7))
-        p.setBrush(QColor(10, 12, 18, 215))
+        p.setPen(QPen(QColor(255, 255, 255, 42), 0.7))
+        p.setBrush(QColor(8, 10, 16, 178))
         p.drawRoundedRect(brect, 4.0, 4.0)
-        p.setPen(QColor('#f4f2ff'))
+        p.setPen(QColor('#FFFFFF'))
         p.drawText(brect, Qt.AlignmentFlag.AlignCenter, dur_text)
         if media.has_video and getattr(media, 'width', 0) and getattr(media, 'height', 0):
             long_edge = max(int(media.width), int(media.height))
@@ -734,14 +735,16 @@ class MediaBinsMixin:
             if res_tag:
                 rw = fm.horizontalAdvance(res_tag) + 8
                 rrect = QRectF(w - rw - 5, h - bh - 4, rw, bh)
-                p.setPen(QPen(QColor(255, 255, 255, 30), 0.7))
-                p.setBrush(QColor(10, 12, 18, 215))
+                p.setPen(QPen(QColor(255, 255, 255, 42), 0.7))
+                p.setBrush(QColor(8, 10, 16, 178))
                 p.drawRoundedRect(rrect, 4.0, 4.0)
-                p.setPen(QColor('#C7D0E8'))
+                p.setPen(QColor('#E2E8FA'))
                 p.drawText(rrect, Qt.AlignmentFlag.AlignCenter, res_tag)
 
         p.setClipping(False)
-        p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#3c395e' if media.has_video else '#2b6173')), 1))
+        # Reset brush to NoBrush before stroking the outer card frame so the badge fill never tints the thumbnail!
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#4A4F6B' if media.has_video else '#3596AD')), 1))
         p.drawRoundedRect(rect, 7.0, 7.0)
         p.end()
         # Bind the crisp HiDPI pixmap to Normal, Selected, and Active modes so Qt
@@ -765,7 +768,7 @@ class MediaBinsMixin:
         dpr = self._thumbnail_dpr()
         pw, ph = max(2, (int(round(w * dpr)) // 2) * 2), max(2, (int(round(h * dpr)) // 2) * 2)
         ts = self._representative_thumb_second(media.duration)
-        pixmap = (self._media_thumbnails.get(media.path, ts, pw, ph)
+        pixmap = (self._media_thumbnails.get(media.path, ts, pw, ph, color_info=thumbnail_color_info(media))
                   if media.has_video and not getattr(media, 'compound_id', '') else None)
         item.setIcon(self._decorate_media_card(pixmap, media, w, h))
 

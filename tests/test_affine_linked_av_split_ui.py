@@ -22,7 +22,7 @@ from test_linked_av_ui import app, window, pair_window
 from test_linked_av_split_ui import (split_window, verified_worker, open_dialog,
     preview, assert_two_off_gui_verifications)
 from test_clip_copy_paste_ui import state, settle
-from test_shortcuts_dispatch import activate, CTRL
+from test_shortcuts_dispatch import activate, CTRL, CMD
 
 
 def test_dialog_ime_and_keys_keep_native_window_method(split_window, app, monkeypatch):
@@ -76,7 +76,11 @@ def test_affine_entry_preview_apply_own_edges_one_history(
     assert w.shortcuts.actions['edit.split'].isEnabled()
     if entry == 'button': w.split_clip_button.click()
     elif entry == 'menu': w.shortcuts.actions['edit.split'].trigger()
-    elif entry == 'shortcut': QTest.keyClick(w.timeline, Qt.Key.Key_K, CTRL)
+    elif entry == 'shortcut':
+        # The app's primary modifier is Cmd on macOS and Ctrl elsewhere.
+        # ``CTRL`` in the shared shortcut fixture names the physical Control
+        # key on macOS so that the negative-profile test can exercise it.
+        QTest.keyClick(w.timeline, Qt.Key.Key_K, CMD if sys.platform == 'darwin' else CTRL)
     else: w.split_selected()
     app.processEvents(); d = w.linked_av_split_dialog
     assert d is not None and d.clip_id == role

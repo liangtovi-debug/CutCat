@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
+from . import media_process as subprocess
 import time
 from typing import TYPE_CHECKING
 

@@ -67,17 +67,24 @@ def cocoa_application_class():
     except (ImportError, AttributeError):
         return None
 
-    class _CocoaSafeApplication(QApplication):
-        def notify(self, receiver, event):  # noqa: N802 - Qt virtual method
-            # Qt's Cocoa bridge posts an unstable AX notification from the
-            # enabled-state change path for several widget wrappers.  In the
-            # crash-safe mode the accessibility bridge is intentionally
-            # inactive, so do not dispatch this event into Qt's Cocoa wrapper.
-            # The enabled property is already updated by the caller and the
-            # editor does not depend on the widget's changeEvent side effects.
-            if event.type() == QEvent.Type.EnabledChange:
-                return True
-            return super().notify(receiver, event)
+    # A few embedding/test hosts replace QApplication with a factory function
+    # while exercising the entry point.  The Cocoa guard is only meaningful
+    # with the real Qt class, so fall back to that host-provided application
+    # factory instead of trying to subclass a non-type.
+    try:
+        class _CocoaSafeApplication(QApplication):
+            def notify(self, receiver, event):  # noqa: N802 - Qt virtual method
+                # Qt's Cocoa bridge posts an unstable AX notification from the
+                # enabled-state change path for several widget wrappers.  In
+                # the crash-safe mode the accessibility bridge is intentionally
+                # inactive, so do not dispatch this event into Qt's Cocoa wrapper.
+                # The enabled property is already updated by the caller and the
+                # editor does not depend on the widget's changeEvent side effects.
+                if event.type() == QEvent.Type.EnabledChange:
+                    return True
+                return super().notify(receiver, event)
+    except TypeError:
+        return None
 
     return _CocoaSafeApplication
 

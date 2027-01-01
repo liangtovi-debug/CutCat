@@ -67,6 +67,9 @@ def _make_test_video(path: Path, *, width: int = 320, height: int = 180, frames:
         cv2.circle(frame, (30 + (i * 7) % (width - 60), height // 2), 22, (255, 220, 70), -1)
         proc.stdin.write(frame.tobytes())
     proc.stdin.close()
+    # Avoid CPython 3.12 flushing an already-closed input pipe in
+    # ``communicate``.
+    proc.stdin = None
     _, err = proc.communicate(timeout=60)
     assert proc.returncode == 0, err.decode('utf-8', 'replace')
     return path

@@ -58,6 +58,10 @@ def _make_tiny_video(path: Path, *, width: int = 320, height: int = 180, frames:
         cv2.circle(frame, (40 + i * 10, height // 2), 20, (255, 220, 80), -1)
         proc.stdin.write(frame.tobytes())
     proc.stdin.close()
+    # Python 3.12's ``Popen.communicate`` attempts to flush ``stdin`` even
+    # after the caller has closed it.  Detach the closed pipe before waiting
+    # so the helper remains portable across CPython releases.
+    proc.stdin = None
     _, err = proc.communicate(timeout=60)
     assert proc.returncode == 0, err.decode('utf-8', 'replace')
     return path

@@ -4,19 +4,19 @@
 
 # CutCat · 剪辑猫 Studio
 
-**免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 4K 原画实时预览 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置多模态剪辑 Agent 与 18 工具本机 MCP**
+**免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 居中主轨共轨时间线 · 4K HDR 清晰预览与智能预渲染 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置深度推理多模态剪辑 Agent 与 28 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.11-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.12-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
 ![DirectML](https://img.shields.io/badge/AI%20Matting-DirectML%20%2B%20MODNet-0078D4)
-![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20(18%20Tools)-8A6BFF)
+![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20(28%20Tools)-8A6BFF)
 ![AI Policy](https://img.shields.io/badge/AI%20Policy-No%20Claude%20%2F%20Anthropic-E11D48)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.11 性能引擎、六大自研引擎与生产力闭环大升级](#-v090-beta11-性能引擎飞跃主画布直操全覆盖与创作者生产力大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.12 居中共轨时间线、HDR 缩略图、28 工具 MCP 与深度推理 Agent](#-v090-beta12-居中共轨时间线hdr-缩略图28-工具-mcp-与深度推理-agent-大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -31,7 +31,7 @@
 **CutCat（剪辑猫 Studio）** 是一款完全免费、纯本地运行的专业桌面非线性视频剪辑软件，基于 **Python 3.12 + PySide6 原生桌面框架 + QtAV/OpenGL 实时管线 + DirectML/OpenColorIO 2.6 + FFmpeg 高精度渲染引擎** 构建：
 
 - **无水印、无会员墙、无强制云端上传**：所有工程、素材、美颜抠像、预览与导出 100% 在本机完成，保护创作者隐私。
-- **一体化专业剪辑工作流**：集可视化工程管理、左右分离高效素材与检查器架构、多布局（横屏 / 9:16 竖屏 / 双屏专业四联示波器）、电影级多组色轮/曲线/3D LUT 调色、蒙版与空间抠像、全维度人像精修美颜与保守边界美体、独立特效轨道与复合片段，以及面向 AI 时代的 **内置剪辑 Agent + 标准 18 工具 MCP 服务端** 于一身。
+- **一体化专业剪辑工作流**：集可视化工程管理、左右分离高效素材与检查器架构、多布局（横屏 / 9:16 竖屏 / 双屏专业四联示波器）、居中主轨与上方共轨时间线、电影级多组色轮/曲线/3D LUT 调色、蒙版与空间抠像、全维度人像精修美颜与保守边界美体、独立特效轨道与复合片段，以及面向 AI 时代的 **内置深度推理剪辑 Agent + 标准 28 工具全控 MCP 服务端** 于一身。
 - **广色域与 HDR 通用兼容**：开箱兼容主流相机与手机实拍的 **HLG HDR (`arib-std-b67`)、PQ HDR10 (`smpte2084`)、Apple Log 1、BT.2020、Display P3、BT.601 及 90°/270° 竖拍旋转素材**，预览与导出全自动执行色调映射与正确方向还原。
 
 ---
@@ -44,6 +44,26 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.12 居中共轨时间线、HDR 缩略图、28 工具 MCP 与深度推理 Agent 大升级
+
+1. **居中主轨 + 上方多元素统一共轨时间线（Center-Anchored Unified Co-Track Timeline）**
+   - **`V1` 主视频轨道视觉居中**：上下两侧保留清晰空白拖放区，将视频/音频/音效直接拖入空白区自动新增轨道（单步 `Ctrl+Z` 撤销），轨道清空后自动精简多余扩展轨，彻底告别手工按钮增减轨。
+   - **上方统一共轨与自动避让堆叠**：画中画视频（`V2+`）、字幕、贴纸与特效调整层全部聚合在 `V1` 上方共用水平轨道，不重叠时同行紧凑排布、重叠时自动向上堆叠（`✦ 层 2 / 3…`）；字幕与贴纸支持鼠标直接拖动与边缘修剪，主轨 `V1` 磁吸工具栏按钮与轨道高亮实时同步。
+2. **极速大工程媒体导入 · 双击源素材全画布预看 · HDR/Log 鲜明高清缩略图**
+   - **非阻塞占位导入 + 持久化探测缓存**：大批量素材导入先展示占位卡、后台并行探测并缓存元数据（12 段 4K 相机素材二次探测总耗时仅 `12 ms`），避免反复卡死在「正在读取媒体」。
+   - **双击源预览**：媒体库双击视频进入独立源素材监视器全画布预看，不再误将片段直接插入时间线。
+   - **告别发灰缩略图**：修复媒体卡片绘制时深色画刷状态泄漏遮罩，并接入 **HLG HDR (`arib-std-b67`) / PQ HDR10 (`smpte2084`) / BT.2020 / Display-P3 / Apple Log** 轻量级 Rec.709 色调映射，媒体库与时间线缩略图亮度对比鲜明清晰。
+3. **智能后台预渲染激活与音频全范围倍速/慢放**
+   - 完整打通空闲触发的智能后台预渲染调度与蓝色缓存播放回读，编辑停顿后自动分片段预渲染；
+   - 音频与音画片段全面支持 **`0.25× – 4.0×` 变速/慢放**（多级链式 `atempo` 保持自然音高，导出与时间线时长精确一致）。
+4. **全控 28 工具零弹窗 MCP 服务端 + 内置 AI Agent 深度推理升级**
+   - 本机 HTTP / stdio MCP 服务端扩充至 **28 项工具**（新增零弹窗 `import_media` / `list_sound_library` / `insert_builtin_sound` / `save_project` / `open_project` / `export_video` / `get_mcp_capabilities`），配备会话管理与 SHA-256 回执，同时在并发压测下保持对 Claude / Anthropic 客户端 100% `HTTP 403` 主动拦截。
+   - 模型 API 设置新增 **推理强度选择器**（含 **`极限（Ultra / Max）`**，自动兼容映射 `ultra → max`、扩容至 `16,384` 输出 tokens 与 `120s` 超时，并经 Windows DPAPI 加密持久化）；内置剪辑 Agent 支持单轮并行执行多项剪辑工具且**单步 `Ctrl+Z` 原子撤销**。
+5. **全量功能回归（2,700+ 用例）与 5 维度实机压测加固**
+   - 修复 Windows 工程保存相对路径序列化、升级 Windows FFmpeg/FFprobe 流式校验分片至 `16 MiB`（消除后台线程卡顿并将冻结包原生冒烟提速至 `112.6s`）、优化大屏示波器高度比例与编组撤回选区契约；实测通过 271 项海量共轨时间线（`0.6 ms` 排布 / `0.0 MB` 内存泄漏）、12 段 1.42 GB 4K HLG 批量缩略图、100 帧 1080p 调色美颜 + 多倍速真实导出、120 路并发 MCP 与 5 轮在线深度推理 Agent 压测。
 
 ---
 
@@ -182,7 +202,7 @@
 | 🎭 **蒙版 · 透明度 · 空间抠像** | 7 种羽化/反转几何蒙版（椭圆/矩形/线性/镜面/爱心/星形）、不透明度、7 种混合模式（滤色/正片叠底/叠加/变亮/变暗/线性减淡）、色度/色彩/亮度空间抠像与智能去溢色 |
 | 🎞️ **多轨剪辑 · 独立特效轨 · 嵌套复合片段** | 独立可自由拉伸/分割的 **特效轨道（`+FX`）**、**嵌套复合片段**（双击进入子时间线编辑并保存返回、递归嵌套与一键拆解）、视频编组、音画联动/分离/J-L 剪辑、曲线变速、**光流法 / 帧融合智能补帧** |
 | 🎧 **波形音效库 & 智能音频精修** | 109+ CC0 分类音效库配 2 列宽幅渐变波形试听卡；右侧音频面板集成增益快捷档位、实时电平表、淡入淡出，以及 **一键去静音气口 / -14 LUFS 响度标准化 / 人声自动闪避 / 自动音乐卡点** 2×2 智能卡片 |
-| 🤖 **多模态内置剪辑 Agent + 标准 MCP 服务** | 左侧 **「AI」面板内置剪辑 Agent** 与顶栏 **「AI剪片」** 共用双层决策引擎，支持 **🎙️ 语音直接剪片**、**👁️ 画面视觉感知** 与离线/自定义模型规划；内置 **18 项剪辑工具的 JSON-RPC 2.0 MCP 服务**（`127.0.0.1:18765/mcp` + stdio），API 凭据在 Windows 上经 **DPAPI 加密**持久化 |
+| 🤖 **多模态内置剪辑 Agent + 标准 28 工具 MCP 服务** | 左侧 **「AI」面板内置剪辑 Agent** 与顶栏 **「AI剪片」** 共用双层决策引擎，支持 **🎙️ 语音直接剪片**、**👁️ 画面视觉感知**、**推理强度调节（含 Ultra / Max）** 与单轮并行多步剪辑（单步 `Ctrl+Z` 原子撤销）；内置 **28 项剪辑工具的 JSON-RPC 2.0 MCP 服务**（`127.0.0.1:18765/mcp` + stdio，含免弹窗导入/导出/存盘与 SHA-256 回执），API 凭据在 Windows 上经 **DPAPI 加密**持久化 |
 | 🪄 **分类图标特效库 · 贴纸 · 字幕 · 插件兼容** | 画面/人物/面部/转场分类图标特效库与外部视觉插件预设兼容；花字字幕预设 + 离线语音识别（Whisper）+ 离线配音（Kokoro）+ 本地字幕校对与语义检索 |
 | 🎥 **全格式导入与专业导出** | 兼容 MP4 / MOV / MKV / MXF / TS / FLV / WebM 及 HLG / PQ / Apple Log / BT.2020 / P3 / 旋转元数据；支持 **H.264 / HEVC / AV1 / ProRes 422 HQ 10-bit / 4K & 8K** 及 **XML / EDL / SRT / 音频混音** 导出 |
 
@@ -266,8 +286,8 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
   python -m lumen.mcp_server --project path/to/your_project.lumen
   ```
 
-**已开放的 18 项可撤销 MCP 剪辑工具**：
-`get_project_state` · `list_media` · `set_canvas_size` · `add_clip` · `split_clip` · `trim_clip` · `delete_clips` · `set_clip_speed` · `apply_color_grade` · `apply_mask_and_key` · `apply_beauty` · `add_fx_track_clip` · `add_caption` · `group_clips` · `create_compound_clip` · `assemble_movie_draft` · `undo` · `redo`
+**已开放的 28 项可撤销 / 全控 MCP 剪辑工具**：
+`get_project_state` · `list_media` · `set_canvas_size` · `add_clip` · `split_clip` · `trim_clip` · `delete_clips` · `set_clip_speed` · `apply_color_grade` · `apply_mask_and_key` · `apply_beauty` · `add_fx_track_clip` · `add_caption` · `group_clips` · `create_compound_clip` · `assemble_movie_draft` · `set_layer_motion` · `set_effect_mix` · `create_storyboard_draft` · `get_mcp_capabilities` · `import_media` · `list_sound_library` · `insert_builtin_sound` · `save_project` · `open_project` · `export_video` · `undo` · `redo`
 
 ---
 
@@ -275,11 +295,11 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载预编译测试版安装包（Windows x64 / macOS Apple Silicon，免配 Python 环境）
 
-前往本仓库 **[v0.9.0-beta.11 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
-- **Windows 11 x64**（`CutCat-Studio-Beta-Windows-34e6c8b.zip`，约 166.4 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
+前往本仓库 **[v0.9.0-beta.12 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.12)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
+- **Windows 11 x64（最新 `v0.9.0-beta.12`）**：`CutCat-Studio-Beta-Windows-6da17be.zip`（约 **166.5 MB**，SHA-256: `ae34c8aba1c346e4001876bc1b0f5335452c4f1c78a0ea7726679446ff226a4a`，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
   1. 解压压缩包到本地目录；
   2. 双击 `CutCat Studio.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
-- **macOS Apple Silicon (arm64)**（`LumenEdit-Draft-macOS.tar.gz`，约 129.2 MB，未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 准备 FFmpeg）。
+- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.12` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
 
 ### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
 

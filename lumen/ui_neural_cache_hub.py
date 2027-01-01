@@ -182,7 +182,7 @@ class NeuralCacheHubDialog(QDialog):
 
     def _prerender_now(self):
         if self._controller is not None:
-            started = self._controller.start_prerender_now()
+            started = self._controller.start_prerender_now(retry_failed=True)
             if started > 0:
                 self.status_lbl.setText(tr('Started background smart cache render for {n} Red clip(s)…', n=started))
             else:

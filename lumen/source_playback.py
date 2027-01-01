@@ -784,6 +784,7 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
     filters += [f'{v_concat}concat=n={count}:v=1:a=0,settb={time_base},setpts=N[v]',
                 f'{va_concat}concat=n={count}:v=0:a=1[amix0]']
     mix_labels = ['[amix0]']
+    from .timing import atempo_factors
     for j, aclip in enumerate(audio_clips, start=1):
         amedia = media_by_id[aclip.media_id]
         seg_start = max(start, aclip.start)
@@ -792,11 +793,15 @@ def capture_music_proxy_playback(project, start, end, *, cancel=None):
         delay = sample_boundary(seg_start, fps, 48000) - sample_boundary(start, fps, 48000)
         offset = max(Fraction(0), (aclip.timing.source_in + (seg_start - aclip.start) * aclip.speed) / fps)
         duration = Fraction(seg_end - seg_start, 1) / fps
+        source_duration = duration * aclip.speed
         command += ['-protocol_whitelist', 'file,pipe', '-format_whitelist', SAFE_INPUT_FORMATS,
-                    '-threads', '2', '-ss', _n(offset), '-t', _n(duration + Fraction(1, 2)), '-i', paths[amedia.path]]
+                    '-threads', '2', '-ss', _n(offset), '-t', _n(source_duration + Fraction(1, 2)), '-i', paths[amedia.path]]
+        tempo_chain = ''.join(f',atempo={float(f):.12g}' for f in atempo_factors(aclip.speed))
+        gain_chain = f',volume={float(aclip.gain_db):.6g}dB' if aclip.gain_db else ''
         delay_filter = f',adelay={delay}S:all=1' if delay > 0 else ''
         filters.append(
-            f'[{idx}:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo,'
+            f'[{idx}:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_rates=48000:channel_layouts=stereo'
+            f'{tempo_chain}{gain_chain},'
             f'apad,atrim=end_sample={seg_samples},asetpts=N/SR/TB{delay_filter},'
             f'apad,atrim=end_sample={total_samples}[amix{j}]'
         )

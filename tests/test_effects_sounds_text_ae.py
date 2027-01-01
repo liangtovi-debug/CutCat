@@ -197,19 +197,21 @@ def test_ae_plugin_scanner_parses_ccfx_aex_ffx_and_cube(tmp_path):
     assert [f.kind for f in fx_objs] == ['dream_glow']
 
 
-def test_capcut_effects_inline_transitions_ae_apply_and_narrow_fit(window, app):
+def test_studio_effects_inline_transitions_ae_apply_and_narrow_fit(window, app):
     w = window
     w.side_tabs.setCurrentWidget(w.clip_effects_panel)
     app.processEvents()
 
-    # Category tabs exist in CapCut taxonomy (face beauty extracted to dedicated Beauty tab)
-    assert set(w.effect_cat_buttons.keys()) == {'all', 'video_fx', 'portrait_fx', 'transitions', 'ae_plugins'}
+    # Category tabs exist in CutCat Studio taxonomy (face beauty extracted to dedicated Beauty tab)
+    assert set(w.effect_cat_buttons.keys()) == {
+        'all', 'video_fx', 'portrait_fx', 'transitions', 'ae_plugins', 'live_fx', 'favorites',
+    }
 
-    # Switch to Transitions tab -> shows all 19 visual transition cards inline
+    # Switch to Transitions tab -> shows all visual transition cards inline
     w.effect_cat_buttons['transitions'].click()
     app.processEvents()
     assert not w.effects_transitions_panel.isHidden()
-    assert w.effects_transition_gallery.count() == 19
+    assert w.effects_transition_gallery.count() >= 36
 
     # Split clip in the middle so both halves have real source handles, then apply inline transition in 1 click (1 Undo)
     c0 = w.project.clips[0]

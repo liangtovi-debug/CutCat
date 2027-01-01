@@ -154,6 +154,27 @@ class ApiSettingsDialog(QDialog):
         model.addWidget(self.catalog_notice)
         model.addWidget(_label(tr('If your provider does not list models, enter its exact model ID below.'), muted=True))
         self._field(model, 'model', tr('Model ID'), tr('For example: gpt-4.1-mini'))
+        model.addWidget(_label(tr('Reasoning effort')))
+        self.reasoning_effort = QComboBox()
+        self.reasoning_effort.setAccessibleName(tr('Reasoning effort'))
+        for effort_val, effort_label in (
+            ('', 'Automatic (provider default)'),
+            ('none', 'None (fastest)'),
+            ('minimal', 'Minimal'),
+            ('low', 'Low'),
+            ('medium', 'Medium'),
+            ('high', 'High'),
+            ('xhigh', 'Extra High (xhigh)'),
+            ('max', 'Ultra / Max (deepest)'),
+        ):
+            self.reasoning_effort.addItem(tr(effort_label), effort_val)
+        orig_effort = getattr(self.original_session, 'reasoning_effort', '') or ''
+        if orig_effort == 'ultra':
+            orig_effort = 'max'
+        eff_idx = self.reasoning_effort.findData(orig_effort)
+        self.reasoning_effort.setCurrentIndex(max(0, eff_idx))
+        self.reasoning_effort.currentIndexChanged.connect(self.invalidate)
+        model.addWidget(self.reasoning_effort)
         self.step_bodies[3].layout().addWidget(_label(tr('The Agent starts in local mode. In API mode, sending a frame is optional.')))
         self.step_bodies[3].layout().addWidget(_label(tr('The applied API model can be used for movie editing. Choose API beside the movie buttons.')))
         self.step_bodies[3].show()
@@ -263,7 +284,11 @@ class ApiSettingsDialog(QDialog):
             return False
 
     def _candidate(self):
-        return validated_session(**self._checked_values(), protocol=self.protocol.currentData())
+        return validated_session(
+            **self._checked_values(),
+            protocol=self.protocol.currentData(),
+            reasoning_effort=self.reasoning_effort.currentData() or '',
+        )
 
     def _refresh_steps(self):
         ready = self._provider_ready()

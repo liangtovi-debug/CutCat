@@ -198,3 +198,28 @@ def test_local_http_api_requires_no_secret_and_refuses_redirects():
         finally:
             http.shutdown()
             svc.join(timeout=2)
+
+
+def test_agent_sends_ultra_mapped_to_max_and_executes_parallel_edits_atomically(server):
+    base, requests, outcomes, _, _ = server
+    reply = openai_output(None, tool_calls=[
+        {'type': 'function', 'function': {'name': 'set_canvas_size', 'arguments': json.dumps({'width': 1080, 'height': 1920})}},
+        {'type': 'function', 'function': {'name': 'add_caption', 'arguments': json.dumps({'text': 'Ultra 测试字幕', 'start_seconds': 0.0, 'duration_seconds': 2.0})}},
+    ])
+    outcomes.append((200, reply))
+    editor = Editor(Project())
+    agent = CutCatAgent(CutCatMCPHandler(lambda: editor))
+    ultra_session = session(base + '/v1', 'openai', 'gpt-6.3-astra', 'ultra')
+    res = agent.run_prompt('改成竖屏并加字幕', api_session=ultra_session, prefer_api=True)
+    assert res.changed and res.backend == 'api:gpt-6.3-astra'
+    assert editor.project.width == 1080 and editor.project.height == 1920
+    assert len(editor.project.captions) == 1 and editor.project.captions[0].text == 'Ultra 测试字幕'
+    # Both edits committed in a single undo step.
+    assert editor.can_undo
+    editor.undo()
+    assert editor.project.width == 1280 and editor.project.height == 720 and not editor.project.captions
+    (_, _, body), = requests
+    wire = json.loads(body)
+    assert wire['model'] == 'gpt-6.3-astra'
+    assert wire['reasoning_effort'] == 'max'
+    assert wire['max_tokens'] == 16384

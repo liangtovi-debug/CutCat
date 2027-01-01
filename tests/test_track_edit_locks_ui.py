@@ -25,12 +25,13 @@ def test_four_header_buttons_mouse_keyboard_and_history(window, app):
     assert len(w.editor._undo) == before + 2
     w.undo(); assert w.project.track_edit_locks == [True, False, False, False]
     w.redo(); assert w.project.track_edit_locks == [True, False, True, False]
+    vtop = w.timeline.video_tracks_top()
     for i, button in enumerate(buttons):
         assert button.isChecked() == w.project.track_edit_locks[i]
         assert button.accessibleName() and button.accessibleDescription()
         assert button.geometry().right() < 88
         row = w.project.track_row_index(i)
-        assert 34+row*53 <= button.y() < 34+row*53+45
+        assert vtop+row*53 <= button.y() < vtop+row*53+45
 
 
 @pytest.mark.parametrize('edge', [None, 'left', 'right'])
@@ -79,7 +80,7 @@ def test_cross_track_locked_target_preview_is_invalid(window):
     from PySide6.QtCore import QPointF
     from test_clip_multiselection_timeline import mouse
     from PySide6.QtCore import QEvent
-    target = QPointF(p.x()+40, 34+53*w.project.track_row_index(1)+20)
+    target = QPointF(p.x()+40, w.timeline.video_tracks_top()+53*w.project.track_row_index(1)+20)
     mouse(w.timeline, QEvent.Type.MouseMove, target, buttons=Qt.MouseButton.LeftButton)
     assert w.timeline.drag is not None and w.timeline.drag.error
     release(w.timeline, target)

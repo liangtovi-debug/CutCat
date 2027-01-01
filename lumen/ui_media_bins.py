@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from shiboken6 import isValid
 from PySide6.QtWidgets import QAbstractItemView, QListView, QSizePolicy, QSplitter, QTreeWidget, QTreeWidgetItem, QInputDialog, QMessageBox, QFileDialog
 from .i18n import tr, tr_error
 from .i18n_widgets import QWidget, QLineEdit, QComboBox, QListWidget, QListWidgetItem, QLabel
-from .ui_thumbnails import ThumbnailController
+from .ui_thumbnails import ThumbnailController, thumbnail_color_info
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout
 
 # Model IDs are strings; integer virtual scopes cannot collide with user IDs.
@@ -23,6 +24,7 @@ UNFILED_MEDIA = -2
 # audio library must be present in every project and must not affect old files.
 AUDIO_MEDIA = -3
 ROLE = Qt.ItemDataRole.UserRole
+PENDING_ROLE = ROLE + 1
 MEDIA_MIME = 'application/x-cutcat-media-id'
 MEDIA_BATCH_MIME = 'application/x-cutcat-media-ids'
 MAX_MEDIA_DRAG_BYTES = 2 * 1024 * 1024
@@ -163,6 +165,9 @@ class MediaBinsMixin:
         self._media_status_closed = False
         self._media_status_close_pending = False
         self._media_status_delete_pending = False
+        # Paths staged here appear immediately as non-interactive placeholders.
+        # They never enter the timeline until metadata validation commits them.
+        self._media_pending: dict[str, str] = {}
         # Keep the media browser widgets stable while timeline-only edits are
         # being applied.  Rebuilding an unchanged QListWidget during a macOS
         # Cocoa AX observation destroys its row delegates and can trip Qt's
@@ -237,13 +242,10 @@ class MediaBinsMixin:
         self.bin.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.bin.setAccessibleName(tr('Media results'))
         self.bin.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        # Do the edit after Qt finishes dispatching the native double-click.
-        # On macOS, changing the timeline and refreshing enabled controls from
-        # inside the QListWidget mouse event can race a Cocoa accessibility
-        # observer while it is releasing the row's native proxy.  Queueing the
-        # existing operation keeps the edit atomic and leaves other platforms
-        # unchanged.
-        self.bin.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.add_selected_media))
+        # Double-clicking a media card previews it in the Source Monitor
+        # (non-destructive; never silently appends to the timeline). Drag to
+        # timeline or use the context menu / Add button to place on a track.
+        self.bin.itemDoubleClicked.connect(lambda _: QTimer.singleShot(0, self.preview_selected_media))
         self.bin.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.bin.customContextMenuRequested.connect(self._open_media_bin_context_menu)
         self._media_thumbnails = ThumbnailController(self, self._refresh_media_icons)
@@ -322,6 +324,7 @@ class MediaBinsMixin:
         if self._media_browser_editor != (self.editor, self.editor.session_id):
             self._media_browser_editor = (self.editor, self.editor.session_id)
             self.media_scope = ALL_MEDIA
+            self._media_pending.clear()
             self.bin.clear()
             self._media_browser_signature = None
         signature = (
@@ -330,6 +333,7 @@ class MediaBinsMixin:
             self.media_search.text(),
             self.media_type_filter.currentData(),
             self.media_usage_filter.currentData(),
+            tuple(self._media_pending.items()),
             tuple((m.id, m.name, m.path, m.duration, m.width, m.height,
                    m.has_video, m.has_audio, getattr(m, 'compound_id', ''))
                   for m in self.project.media),
@@ -410,24 +414,41 @@ class MediaBinsMixin:
             details += ' · ' + tr('Saved ranges: {count}', count=saved_count)
         return f'{prefix}{media.name}\n{details}'
 
-    def request_media_status_scan(self):
-        """Coalesce actual browser refreshes; filter keystrokes never call this."""
+    def request_media_status_scan(self, *, force: bool = False):
+        """Coalesce actual browser refreshes; filter keystrokes never call this.
+
+        Avoid re-scanning and flashing 'Checking…' on already-verified media items
+        when editing the timeline or adding clips to large projects.
+        """
         if self._media_status_closed or self.closing: return
         snapshot = (self.editor, self.editor.session_id,
                     tuple((m.id, m.path) for m in self.project.media))
         valid = {(snapshot[0], snapshot[1], mid, path) for mid, path in snapshot[2]}
-        self._media_status_cache = {key: value for key, value in self._media_status_cache.items() if key in valid}
-        self._media_status_uncertain.intersection_update(valid)
+        if force:
+            self._media_status_cache.clear()
+            self._media_status_uncertain.clear()
+        else:
+            self._media_status_cache = {key: value for key, value in self._media_status_cache.items() if key in valid}
+            self._media_status_uncertain.intersection_update(valid)
+        uncached_pairs = tuple(
+            (mid, path) for mid, path in snapshot[2]
+            if (snapshot[0], snapshot[1], mid, path) not in self._media_status_cache
+        )
+        if not uncached_pairs:
+            self._media_status_waiting.clear()
+            self._media_status_pending = None
+            return
+        waiting_keys = {(snapshot[0], snapshot[1], mid, path) for mid, path in uncached_pairs}
         active = self._media_status_job
         if active is not None:
             if snapshot == active.media_snapshot and not active.cancel.is_set(): return
-            self._media_status_waiting = valid
-            self._media_status_pending = snapshot
+            self._media_status_waiting = waiting_keys
+            self._media_status_pending = (snapshot[0], snapshot[1], uncached_pairs)
             active.cancel.set()
             return
-        self._media_status_waiting = valid
+        self._media_status_waiting = waiting_keys
         self._media_status_pending = None
-        if snapshot[2]: self._start_media_status_batch(snapshot, snapshot[2])
+        self._start_media_status_batch(snapshot, uncached_pairs)
 
     def _start_media_status_batch(self, snapshot, remaining):
         from .ui import Job
@@ -556,19 +577,37 @@ class MediaBinsMixin:
         self.request_media_status_scan()
 
     def refresh_media_results(self, *_):
-        selected = {item.data(ROLE) for item in self.bin.selectedItems()}
+        selected = {item.data(ROLE) for item in self.bin.selectedItems()
+                    if not item.data(PENDING_ROLE)}
         current = self.bin.currentItem().data(ROLE) if self.bin.currentItem() else None
         self.bin.clear()
         media = visible_media(self.project, self.media_scope, self.media_search.text(),
                               self.media_type_filter.currentData(), self.media_usage_filter.currentData())
+        pending_count = 0
+        # Show an immediate, non-selectable placeholder for each staged path.
+        # This removes the long empty/grey import wait while ffprobe runs.
+        if self.media_scope in (ALL_MEDIA, UNFILED_MEDIA):
+            needle = self.media_search.text().casefold().strip()
+            for path, name in self._media_pending.items():
+                if needle and needle not in name.casefold() and needle not in path.casefold():
+                    continue
+                item = QListWidgetItem(tr('Checking media… · {name}', name=name))
+                item.setData(ROLE, path)
+                item.setData(PENDING_ROLE, True)
+                item.setToolTip(tr('Reading metadata…'))
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable & ~Qt.ItemFlag.ItemIsDragEnabled)
+                self.bin.addItem(item)
+                pending_count += 1
         for m in media:
             item = QListWidgetItem(self._media_result_text(m)); item.setData(ROLE, m.id)
+            item.setData(PENDING_ROLE, False)
             item.setToolTip(m.path)
             self._apply_media_icon(item, m)
             self.bin.addItem(item)
             if m.id == current: self.bin.setCurrentItem(item, QtCoreSelection.NoUpdate)
             item.setSelected(m.id in selected)
-        self.media_count.setText(tr('{shown} of {total} media', shown=len(media), total=len(self.project.media)))
+        self.media_count.setText(tr('{shown} of {total} media', shown=len(media) + pending_count,
+                                    total=len(self.project.media) + pending_count))
 
     def toggle_media_view_mode(self, *_):
         self._media_grid_mode = not getattr(self, '_media_grid_mode', False)
@@ -580,16 +619,16 @@ class MediaBinsMixin:
             self.bin.setMovement(QListView.Movement.Static)
             self.bin.setWrapping(True)
             self.bin.setWordWrap(True)
-            self.bin.setIconSize(QSize(124, 70))
-            self.bin.setGridSize(QSize(134, 102))
-            self.bin.setSpacing(5)
+            self.bin.setIconSize(QSize(156, 88))
+            self.bin.setGridSize(QSize(166, 118))
+            self.bin.setSpacing(6)
         else:
             self.bin.setViewMode(QListView.ViewMode.ListMode)
             self.bin.setWrapping(False)
             self.bin.setWordWrap(False)
-            self.bin.setIconSize(QSize(64, 36))
+            self.bin.setIconSize(QSize(88, 50))
             self.bin.setGridSize(QSize())
-            self.bin.setSpacing(1)
+            self.bin.setSpacing(2)
         # QListView's mode/movement presets can disable outgoing dragging.
         self.bin.configure_timeline_drag()
         self._refresh_media_icons()
@@ -601,25 +640,49 @@ class MediaBinsMixin:
         m, s = divmod(rem, 60)
         return f'{h}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
 
+    def _thumbnail_dpr(self) -> float:
+        try:
+            dpr = float(self.devicePixelRatioF())
+        except Exception:
+            dpr = 1.0
+        return max(2.0, min(3.0, dpr))
+
     def _decorate_media_card(self, source_pixmap: QPixmap | None, media, w: int, h: int) -> QIcon:
-        card = QPixmap(w, h)
+        dpr = self._thumbnail_dpr()
+        pw = max(1, int(round(w * dpr)))
+        ph = max(1, int(round(h * dpr)))
+        card = QPixmap(pw, ph)
+        card.setDevicePixelRatio(dpr)
         card.fill(Qt.GlobalColor.transparent)
         p = QPainter(card)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         rect = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         clip_path = QPainterPath()
         clip_path.addRoundedRect(rect, 7.0, 7.0)
         p.setClipPath(clip_path)
         if media.has_video and source_pixmap is not None and not source_pixmap.isNull():
-            scaled = source_pixmap.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                          Qt.TransformationMode.SmoothTransformation)
-            sx = max(0, (scaled.width() - w) // 2)
-            sy = max(0, (scaled.height() - h) // 2)
-            p.drawPixmap(0, 0, scaled, sx, sy, w, h)
-            scrim = QLinearGradient(0, h * 0.48, 0, h)
+            # Keep physical high-resolution pixels intact when painting onto the HiDPI card.
+            if source_pixmap.width() >= pw and source_pixmap.height() >= ph:
+                scaled = source_pixmap.scaled(
+                    pw, ph,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            else:
+                scaled = source_pixmap.scaled(
+                    pw, ph,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            sx = max(0, (scaled.width() - pw) // 2)
+            sy = max(0, (scaled.height() - ph) // 2)
+            p.drawPixmap(QRectF(0.0, 0.0, float(w), float(h)), scaled, QRectF(float(sx), float(sy), float(pw), float(ph)))
+            # Keep 70% of the picture completely unobstructed; add only a light bottom gradient behind badges.
+            scrim = QLinearGradient(0, h * 0.70, 0, h)
             scrim.setColorAt(0.0, QColor(8, 8, 16, 0))
-            scrim.setColorAt(1.0, QColor(8, 8, 16, 155))
+            scrim.setColorAt(1.0, QColor(8, 8, 16, 88))
             p.fillRect(rect, scrim)
         elif getattr(media, 'compound_id', ''):
             bg = QLinearGradient(0, 0, w, h)
@@ -655,16 +718,16 @@ class MediaBinsMixin:
 
         # Studio 2.2 sleek bottom-left duration badge + bottom-right resolution badge (4K / 1080p)
         dur_text = self._format_badge_duration(media.duration)
-        bf = QFont(p.font()); bf.setPointSize(max(6, min(8, h // 6))); bf.setWeight(QFont.Weight.DemiBold)
+        bf = QFont(p.font()); bf.setPointSize(max(6, min(8, h // 7))); bf.setWeight(QFont.Weight.DemiBold)
         p.setFont(bf)
         fm = p.fontMetrics()
         bw = fm.horizontalAdvance(dur_text) + 9
         bh = fm.height() + 3
         brect = QRectF(5, h - bh - 4, bw, bh)
-        p.setPen(QPen(QColor(255, 255, 255, 30), 0.7))
-        p.setBrush(QColor(10, 12, 18, 215))
+        p.setPen(QPen(QColor(255, 255, 255, 42), 0.7))
+        p.setBrush(QColor(8, 10, 16, 178))
         p.drawRoundedRect(brect, 4.0, 4.0)
-        p.setPen(QColor('#f4f2ff'))
+        p.setPen(QColor('#FFFFFF'))
         p.drawText(brect, Qt.AlignmentFlag.AlignCenter, dur_text)
         if media.has_video and getattr(media, 'width', 0) and getattr(media, 'height', 0):
             long_edge = max(int(media.width), int(media.height))
@@ -672,17 +735,25 @@ class MediaBinsMixin:
             if res_tag:
                 rw = fm.horizontalAdvance(res_tag) + 8
                 rrect = QRectF(w - rw - 5, h - bh - 4, rw, bh)
-                p.setPen(QPen(QColor(255, 255, 255, 30), 0.7))
-                p.setBrush(QColor(10, 12, 18, 215))
+                p.setPen(QPen(QColor(255, 255, 255, 42), 0.7))
+                p.setBrush(QColor(8, 10, 16, 178))
                 p.drawRoundedRect(rrect, 4.0, 4.0)
-                p.setPen(QColor('#C7D0E8'))
+                p.setPen(QColor('#E2E8FA'))
                 p.drawText(rrect, Qt.AlignmentFlag.AlignCenter, res_tag)
 
         p.setClipping(False)
-        p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#3c395e' if media.has_video else '#2b6173')), 1))
+        # Reset brush to NoBrush before stroking the outer card frame so the badge fill never tints the thumbnail!
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#4A4F6B' if media.has_video else '#3596AD')), 1))
         p.drawRoundedRect(rect, 7.0, 7.0)
         p.end()
-        return QIcon(card)
+        # Bind the crisp HiDPI pixmap to Normal, Selected, and Active modes so Qt
+        # never washes selected video thumbnails with a blurry purple highlight overlay.
+        icon = QIcon()
+        icon.addPixmap(card, QIcon.Mode.Normal)
+        icon.addPixmap(card, QIcon.Mode.Selected)
+        icon.addPixmap(card, QIcon.Mode.Active)
+        return icon
 
     @staticmethod
     def _representative_thumb_second(duration: float) -> float:
@@ -693,11 +764,43 @@ class MediaBinsMixin:
         return min(3.0, dur * 0.15)
 
     def _apply_media_icon(self, item, media):
-        w, h = (124, 70) if getattr(self, '_media_grid_mode', False) else (64, 36)
+        w, h = (156, 88) if getattr(self, '_media_grid_mode', False) else (88, 50)
+        dpr = self._thumbnail_dpr()
+        pw, ph = max(2, (int(round(w * dpr)) // 2) * 2), max(2, (int(round(h * dpr)) // 2) * 2)
         ts = self._representative_thumb_second(media.duration)
-        pixmap = (self._media_thumbnails.get(media.path, ts, w, h)
+        pixmap = (self._media_thumbnails.get(media.path, ts, pw, ph, color_info=thumbnail_color_info(media))
                   if media.has_video and not getattr(media, 'compound_id', '') else None)
         item.setIcon(self._decorate_media_card(pixmap, media, w, h))
+
+    def preview_selected_media(self):
+        """Preview the double-clicked media clip in the docked Source Monitor without adding it to the timeline."""
+        ids = self.selected_media_ids()
+        if not ids:
+            cur = self.bin.currentItem()
+            if cur is not None and not cur.data(PENDING_ROLE):
+                mid = cur.data(ROLE)
+                if isinstance(mid, str) and mid:
+                    ids = [mid]
+        if not ids:
+            return False
+        media = next((m for m in self.project.media if m.id == ids[0]), None)
+        if media is None or getattr(media, 'compound_id', ''):
+            return False
+        if hasattr(self, 'player'):
+            self.player.pause()
+        if hasattr(self, 'quick_monitor'):
+            self.quick_monitor.stop()
+        monitor = getattr(self, 'docked_source_monitor', None)
+        if monitor is not None:
+            monitor.preview_media(media.id, autoplay=True)
+            self.statusBar().showMessage(
+                tr('Previewing source "{name}" · Press I/O to mark range, or drag to timeline.', name=media.name),
+                5000,
+            )
+            return True
+        if hasattr(self, 'open_source_viewer'):
+            return self.open_source_viewer() is not None
+        return False
 
     def _refresh_media_icons(self):
         if not isValid(self) or self.closing:
@@ -715,6 +818,8 @@ class MediaBinsMixin:
         menu = QMenu(self)
         sel = [m for m in self.project.media if m.id in set(self.selected_media_ids())]
         has_vid = any(m.has_video and not m.compound_id and m.input_encoding == 'rec709' for m in sel)
+        act_prev = menu.addAction(tr('Preview in Source Monitor'), self.preview_selected_media)
+        act_prev.setEnabled(bool(sel) and not getattr(sel[0], 'compound_id', ''))
         act_add = menu.addAction(tr('Add to timeline'), self.add_selected_media)
         act_add.setEnabled(bool(sel))
         menu.addSeparator()
@@ -831,6 +936,10 @@ class MediaBinsMixin:
         known = {os.path.normcase(m.path) for m in self.project.media}
         paths = tuple(p for p in paths if os.path.normcase(str(p)) not in known)
         if not paths: return
+        # Stage visible placeholders before any filesystem probe. They are
+        # intentionally not Media objects and cannot be dragged or appended.
+        self._media_pending.update({str(path): Path(path).name for path in paths})
+        self.refresh_media_results()
         # Snapshot strings only. Filesystem canonicalization/probing is worker-only.
         existing_paths = tuple(m.path for m in self.project.media)
         from . import ui
@@ -842,22 +951,66 @@ class MediaBinsMixin:
                 try: identity = str(local_import_path(path).resolve())
                 except (OSError, RuntimeError, ValueError): identity = str(path)
                 seen.add(os.path.normcase(identity))
-            for i, path in enumerate(paths):
-                if cancel.is_set(): break
+            candidates = []
+            for path in paths:
+                if cancel.is_set():
+                    break
                 try:
                     canonical = str(local_import_path(path).resolve())
                     identity = os.path.normcase(canonical)
                     if identity not in seen:
-                        media = ui.probe(canonical) if input_encoding == 'rec709' else ui.probe(canonical, input_encoding=input_encoding)
-                        media.path = canonical
-                        results.append(media); seen.add(identity)
+                        candidates.append((canonical, Path(path).name))
+                        seen.add(identity)
                 except Exception as exc:
                     errors.append(tr('{name}: {error}', name=Path(path).name, error=tr_error(exc)))
-                progress((i + 1) / len(paths))
-            return results, errors
-        self._start_media_import(operation)
+            if not candidates:
+                return results, errors
 
-    def _start_media_import(self, operation, *, audio=False, share=False, accept_if=None, require_all=False):
+            # Media probing is dominated by one ffprobe process per source. On
+            # macOS, importing a photo/video batch serially made the UI sit on
+            # "Inspecting media…" for a long time. Probe a bounded batch in
+            # parallel, preserve the user's file order, and keep cancellation
+            # owned by the import job. The project is still committed once on
+            # the GUI thread after every probe has completed.
+            from .media import probe as _real_probe
+
+            def inspect(entry):
+                canonical, display_name = entry
+                try:
+                    if ui.probe is _real_probe:
+                        media = (ui.probe(canonical, fast=True) if input_encoding == 'rec709'
+                                 else ui.probe(canonical, input_encoding=input_encoding, fast=True))
+                    else:
+                        media = (ui.probe(canonical) if input_encoding == 'rec709'
+                                 else ui.probe(canonical, input_encoding=input_encoding))
+                    media.path = canonical
+                    return canonical, display_name, media, None
+                except Exception as exc:
+                    return canonical, display_name, None, exc
+
+            workers = min(8, max(4, os.cpu_count() or 4), len(candidates))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='cutcat-media-probe') as pool:
+                futures = [pool.submit(inspect, entry) for entry in candidates]
+                ordered = {}
+                for index, future in enumerate(as_completed(futures), 1):
+                    if cancel.is_set():
+                        for pending in futures:
+                            pending.cancel()
+                        break
+                    canonical, display_name, media, error = future.result()
+                    ordered[candidates.index((canonical, display_name))] = (media, display_name, error)
+                    progress(index / len(candidates))
+            for index in sorted(ordered):
+                media, display_name, error = ordered[index]
+                if error is not None:
+                    errors.append(tr('{name}: {error}', name=display_name, error=tr_error(error)))
+                elif media is not None:
+                    results.append(media)
+            return results, errors
+        self._start_media_import(operation, pending_paths=paths)
+
+    def _start_media_import(self, operation, *, audio=False, share=False, accept_if=None,
+                            require_all=False, pending_paths=()):
         """Use the shared import slot for progress, cancellation and one commit."""
         editor = self.editor
         session = editor.session_id
@@ -869,6 +1022,18 @@ class MediaBinsMixin:
             label = tr('Reading public Douyin music details… This can take up to 45 seconds.')
         warning = tr('Some audio could not be imported') if audio else tr('Some media could not be imported')
         lifecycle = {}
+        pending_paths = tuple(str(path) for path in pending_paths)
+
+        def clear_pending(*_):
+            if getattr(self, 'closing', False):
+                self._media_pending.clear()
+                return
+            changed = False
+            for path in pending_paths:
+                changed = self._media_pending.pop(path, None) is not None or changed
+            if changed:
+                self.refresh_media_results()
+
         from .audio_links import AudioImportError
         lease = None
         if audio:
@@ -903,6 +1068,10 @@ class MediaBinsMixin:
 
         def started(job):
             lifecycle['job'] = job
+            if hasattr(job, 'finished'):
+                job.finished.connect(clear_pending)
+            if hasattr(job, 'failed'):
+                job.failed.connect(clear_pending)
             if lease is not None and hasattr(job, 'finished'):
                 job.finished.connect(bridge.deleteLater)
 
@@ -912,10 +1081,12 @@ class MediaBinsMixin:
                     and self.editor is editor and editor.session_id == session
                     and generation == self._media_import_generation)
         def success(result):
+            clear_pending()
             if lease is None:
                 receive(result)
             elif result:
                 QMessageBox.warning(self, warning, tr(result))
+            self.refresh_media_results()
 
         def receive(result):
             job = lifecycle.get('job')
@@ -951,6 +1122,13 @@ class MediaBinsMixin:
             except Exception as exc:
                 added = []; errors.append(tr_error(exc))
             if added:
+                # Newly probed local media is already verified on disk — pre-seed
+                # the status cache so large projects never flash 'Checking…'.
+                for item_m in added:
+                    skey = (editor, session, item_m.id, item_m.path)
+                    self._media_status_cache[skey] = True
+                    self._media_status_waiting.discard(skey)
+                    self._media_status_uncertain.discard(skey)
                 if audio:
                     self.media_scope = AUDIO_MEDIA
                     self.media_search.clear()

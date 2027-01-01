@@ -35,7 +35,10 @@ def band(app, monkeypatch):
 def test_existing_tracks_locks_captions_stickers_geometry_unchanged(band):
     assert band.project.timeline_rows == [1,0,2,3]
     assert band.project.clips[0].track == 0
-    assert band.rect_for(band.project.clips[0]).y() == 34 + 53
+    vtop = band.video_tracks_top()
+    # Center-anchored timeline leaves generous open blank drop space above the top track.
+    assert vtop >= 34 + 68
+    assert band.rect_for(band.project.clips[0]).y() == vtop + 53
     # Mute and lock now share the gutter. Test lane ownership and separation
     # rather than the retired one-button width.
     track_left = band.rect_for(band.project.clips[0]).left()
@@ -43,7 +46,7 @@ def test_existing_tracks_locks_captions_stickers_geometry_unchanged(band):
     for row, track in enumerate(band.project.timeline_rows):
         lock = band.findChild(QPushButton, f"trackEditLock{track}")
         mute = band.findChild(QPushButton, f"trackMute{track}")
-        top = 34 + 53 * row
+        top = vtop + 53 * row
         for button in (mute, lock):
             assert button.isVisible() and button.isCheckable() and button.accessibleName()
             box = button.geometry()
@@ -51,9 +54,12 @@ def test_existing_tracks_locks_captions_stickers_geometry_unchanged(band):
             assert top <= box.top() <= box.bottom() < top + 53
         assert not mute.geometry().intersects(lock.geometry())
     from lumen.model import Caption, Overlay
-    # CapCut-style floating caption/sticker bars sit directly below clip tracks (no permanent empty tracks)
-    assert band.caption_rect(Caption('caption', 0, 10, 'Caption')).y() == 250
-    assert band.overlay_rect(Overlay('overlay', '/unused.png', 'sticker', 0, 10)).y() == 250
+    # Subtitles and stickers share unified upper overlay lanes right above the centered V1 main track
+    v1_top = band.main_track_y()
+    cap_r = band.caption_rect(Caption('caption', 0, 10, 'Caption'))
+    ov_r = band.overlay_rect(Overlay('overlay', '/unused.png', 'sticker', 0, 10))
+    assert 34 <= cap_r.top() < cap_r.bottom() <= v1_top
+    assert 34 <= ov_r.top() < ov_r.bottom() <= v1_top
     # Markers are pinned directly onto the top time ruler (y = 0..33)
     assert MARKER_BAND_TOP == 0 and MARKER_BAND_BOTTOM == 33 and band.minimumHeight() >= 34 + 4 * 53
     assert '4' in band.accessibleDescription() and 'Timeline markers' in band.accessibleDescription()

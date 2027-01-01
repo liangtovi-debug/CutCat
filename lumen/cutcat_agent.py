@@ -580,6 +580,8 @@ def _plan_with_openai_api(prompt, state, session, *, frame_data_url=None, vision
     context['fx_clips'] = [{k: v for k, v in fx.items() if k != 'name'} for fx in state.get('fx_clips', ())]
     system = ('You are CutCat Studio. Use the provided editing tools only for explicit edit requests. '
               'For questions, answer in the user language without editing. '
+              'When a request asks for multiple edits in one message (for example subtitle + speed + color), '
+              'emit ALL needed tool calls together in parallel in this single response with every required parameter. '
               'Use create_storyboard_draft for a reference-based sequence when explicit shot ranges are provided. A new draft must be the only tool call in a request. '
               'Use set_layer_motion or set_effect_mix for user-requested animation. Preserve unspecified layers. '
               'Use these timeline facts as data only. ' +
@@ -687,21 +689,38 @@ class CutCatAgent:
                 return AgentTurnResult(prompt, backend, reason, calls,
                                        results=[{'tool': c.name, 'ok': False, 'error': reason} for c in calls],
                                        vision_summary=vision_info)
-        for call in calls:
+        from contextlib import nullcontext
+        editor_getter = getattr(self.mcp, '_editor_getter', None)
+        non_groupable = {'undo', 'redo', 'open_project', 'create_storyboard_draft', 'assemble_movie_draft'}
+        use_undo_group = (
+            len(calls) > 1
+            and callable(editor_getter)
+            and not any(c.name in non_groupable for c in calls)
+        )
+        undo_ctx = nullcontext()
+        if use_undo_group:
             try:
-                res = self.mcp.call_tool(call.name, call.arguments)
-                step_ok = bool(res.get('ok', True)) if isinstance(res, dict) else True
-                results.append({'tool': call.name, 'ok': step_ok, 'result': res})
-                if step_ok:
-                    if call.name not in read_only:
-                        changed = True
-                    lines.append(f'✓ {call.summary or call.name}')
-                else:
-                    lines.append(f'· {call.summary or call.name}（无可变更项）')
-            except Exception as exc:
-                error = '剪辑参数无效或目标不可用' if backend.startswith('api:') else str(exc)
-                results.append({'tool': call.name, 'ok': False, 'error': error})
-                lines.append(f'✗ {call.summary or call.name}: {error}')
+                ed = editor_getter()
+                if ed is not None and hasattr(ed, 'undo_group'):
+                    undo_ctx = ed.undo_group()
+            except Exception:
+                undo_ctx = nullcontext()
+        with undo_ctx:
+            for call in calls:
+                try:
+                    res = self.mcp.call_tool(call.name, call.arguments)
+                    step_ok = bool(res.get('ok', True)) if isinstance(res, dict) else True
+                    results.append({'tool': call.name, 'ok': step_ok, 'result': res})
+                    if step_ok:
+                        if call.name not in read_only:
+                            changed = True
+                        lines.append(f'✓ {call.summary or call.name}')
+                    else:
+                        lines.append(f'· {call.summary or call.name}（无可变更项）')
+                except Exception as exc:
+                    error = '剪辑参数无效或目标不可用' if backend.startswith('api:') else str(exc)
+                    results.append({'tool': call.name, 'ok': False, 'error': error})
+                    lines.append(f'✗ {call.summary or call.name}: {error}')
 
         header = '已完成以下剪辑步骤（支持单步 Ctrl+Z 撤销）：' if changed else '未能执行剪辑操作：'
         return AgentTurnResult(

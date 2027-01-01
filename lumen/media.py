@@ -2,14 +2,141 @@
 from __future__ import annotations
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 from . import media_process as subprocess
+import threading
 import uuid
 import tempfile
+from collections import OrderedDict
 from fractions import Fraction
 from .model import Media
 from .color_source import APPLE_LOG_ENCODING, UNKNOWN_TAGS, source_color_from_stream
+
+_PROBE_CACHE_LOCK = threading.RLock()
+_PROBE_MEM_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_MAX_PROBE_MEM_CACHE = 512
+_PROBE_DISK_LOADED = False
+_PROBE_DISK_CACHE: OrderedDict[str, dict] = OrderedDict()
+_MAX_PROBE_DISK_CACHE = 1024
+_PROBE_DISK_PATH = Path.home() / '.cutcat' / 'media_probe_cache.json'
+
+
+def _load_disk_probe_cache_locked() -> None:
+    global _PROBE_DISK_LOADED
+    if _PROBE_DISK_LOADED:
+        return
+    _PROBE_DISK_LOADED = True
+    try:
+        if _PROBE_DISK_PATH.is_file() and _PROBE_DISK_PATH.stat().st_size <= 4 * 1024 * 1024:
+            raw = json.loads(_PROBE_DISK_PATH.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                for k, v in list(raw.items())[-_MAX_PROBE_DISK_CACHE:]:
+                    if isinstance(k, str) and isinstance(v, dict):
+                        _PROBE_DISK_CACHE[k] = v
+    except Exception:
+        pass
+
+
+def _save_disk_probe_cache_locked() -> None:
+    try:
+        _PROBE_DISK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _PROBE_DISK_PATH.with_suffix('.tmp')
+        tmp.write_text(json.dumps(dict(_PROBE_DISK_CACHE), ensure_ascii=False), encoding='utf-8')
+        tmp.replace(_PROBE_DISK_PATH)
+    except Exception:
+        pass
+
+
+def _probe_cache_lookup(path: Path, input_encoding: str, fast: bool) -> Media | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    canonical = str(path)
+    mem_key = (canonical, st.st_size, st.st_mtime_ns, input_encoding, bool(fast))
+    disk_key = f'{canonical}|{st.st_size}|{st.st_mtime_ns}|{input_encoding}|{int(bool(fast))}'
+    with _PROBE_CACHE_LOCK:
+        entry = _PROBE_MEM_CACHE.get(mem_key)
+        if entry is None and not fast:
+            entry = None
+        if entry is None and fast:
+            # A full (fast=False) cached probe is strictly richer and satisfies fast=True.
+            entry = _PROBE_MEM_CACHE.get((canonical, st.st_size, st.st_mtime_ns, input_encoding, False))
+        if entry is None:
+            _load_disk_probe_cache_locked()
+            entry = _PROBE_DISK_CACHE.get(disk_key)
+            if entry is None and fast:
+                full_disk_key = f'{canonical}|{st.st_size}|{st.st_mtime_ns}|{input_encoding}|0'
+                entry = _PROBE_DISK_CACHE.get(full_disk_key)
+            if entry is not None:
+                _PROBE_MEM_CACHE[mem_key] = entry
+        if entry is None:
+            return None
+        _PROBE_MEM_CACHE.move_to_end(mem_key, last=True)
+        data = dict(entry)
+    try:
+        return Media(
+            id=uuid.uuid4().hex,
+            path=canonical,
+            name=path.name,
+            duration=float(data['duration']),
+            width=int(data['width']),
+            height=int(data['height']),
+            has_video=bool(data['has_video']),
+            has_audio=bool(data['has_audio']),
+            fps_num=int(data['fps_num']),
+            fps_den=int(data['fps_den']),
+            decoded_video_end_num=data.get('decoded_video_end_num'),
+            decoded_video_end_den=data.get('decoded_video_end_den'),
+            color_space=str(data.get('color_space', 'unknown')),
+            audio_offset=float(data.get('audio_offset', 0.0)),
+            color_transfer=str(data.get('color_transfer', 'unknown')),
+            color_primaries=str(data.get('color_primaries', 'unknown')),
+            color_range=str(data.get('color_range', 'unknown')),
+            input_encoding=str(data.get('input_encoding', input_encoding)),
+        )
+    except Exception:
+        return None
+
+
+def _probe_cache_store(path: Path, input_encoding: str, fast: bool, media: Media) -> None:
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    canonical = str(path)
+    entry = {
+        'duration': float(media.duration),
+        'width': int(media.width),
+        'height': int(media.height),
+        'has_video': bool(media.has_video),
+        'has_audio': bool(media.has_audio),
+        'fps_num': int(media.fps_num),
+        'fps_den': int(media.fps_den),
+        'decoded_video_end_num': media.decoded_video_end_num,
+        'decoded_video_end_den': media.decoded_video_end_den,
+        'color_space': media.color_space,
+        'audio_offset': float(media.audio_offset),
+        'color_transfer': media.color_transfer,
+        'color_primaries': media.color_primaries,
+        'color_range': media.color_range,
+        'input_encoding': media.input_encoding,
+    }
+    mem_key = (canonical, st.st_size, st.st_mtime_ns, input_encoding, bool(fast))
+    disk_key = f'{canonical}|{st.st_size}|{st.st_mtime_ns}|{input_encoding}|{int(bool(fast))}'
+    with _PROBE_CACHE_LOCK:
+        _PROBE_MEM_CACHE[mem_key] = entry
+        _PROBE_MEM_CACHE.move_to_end(mem_key)
+        while len(_PROBE_MEM_CACHE) > _MAX_PROBE_MEM_CACHE:
+            _PROBE_MEM_CACHE.popitem(last=False)
+        _load_disk_probe_cache_locked()
+        _PROBE_DISK_CACHE[disk_key] = entry
+        _PROBE_DISK_CACHE.move_to_end(disk_key)
+        while len(_PROBE_DISK_CACHE) > _MAX_PROBE_DISK_CACHE:
+            _PROBE_DISK_CACHE.popitem(last=False)
+        _save_disk_probe_cache_locked()
 
 APPLE_CUSTOM_GAMMA_TAG = "com.apple.proapps.customgamma"
 APPLE_LOG1_GAMMA = "com.apple.rec2020.apple-log"
@@ -213,12 +340,16 @@ def _safe_float_tag(mapping: dict, key: str, default: float = 0.0) -> float:
         return default
 
 
-def _probe(path, input_encoding="rec709", *, run_process=None) -> Media:
+def _probe(path, input_encoding="rec709", *, run_process=None, fast: bool = False) -> Media:
     if input_encoding not in ("rec709", "apple_log_bt2020"):
         raise MediaError("Unsupported media input encoding")
     path = Path(path).expanduser().resolve(strict=True)
     if not path.is_file():
         raise MediaError('Select a media file.')
+    if run_process is None:
+        cached = _probe_cache_lookup(path, input_encoding, fast)
+        if cached is not None:
+            return cached
     if not ffmpeg_available():
         raise MediaError(ffmpeg_report())
     p = (run_process or subprocess.run)([ffprobe_binary(), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', '-protocol_whitelist', 'file,pipe', str(path)], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
@@ -271,8 +402,11 @@ def _probe(path, input_encoding="rec709", *, run_process=None) -> Media:
     audio_offset = (_safe_float_tag(audios[0], 'start_time', anchor) - anchor) if audios else 0.0
     if not math.isfinite(audio_offset):
         raise MediaError('Invalid audio timestamp offset.')
-    video_end = (_decoded_video_end(path, v, anchor, duration,
-                     **({'run_process': run_process} if run_process is not None else {})) if videos else None)
+    video_end = (
+        None if (fast and duration > 0) else
+        (_decoded_video_end(path, v, anchor, duration,
+         **({'run_process': run_process} if run_process is not None else {})) if videos else None)
+    )
     if video_end is not None and not audios:
         # Some containers report an absolute EOF in format.duration for shifted
         # timestamps. A verified video-only endpoint is relative to its origin.
@@ -283,7 +417,7 @@ def _probe(path, input_encoding="rec709", *, run_process=None) -> Media:
         raise MediaError('Video stream has invalid dimensions.')
     if videos and abs(_stream_rotation_degrees(v)) % 180 == 90:
         raw_w, raw_h = raw_h, raw_w
-    return Media(id=uuid.uuid4().hex, path=str(path), name=path.name, duration=duration,
+    result = Media(id=uuid.uuid4().hex, path=str(path), name=path.name, duration=duration,
                  width=raw_w, height=raw_h, has_video=bool(videos),
                  has_audio=bool(audios), fps_num=fps.numerator, fps_den=fps.denominator,
                  decoded_video_end_num=video_end.numerator if video_end is not None else None,
@@ -294,13 +428,16 @@ def _probe(path, input_encoding="rec709", *, run_process=None) -> Media:
                  color_primaries=v.get('color_primaries', 'unknown'),
                  color_range=v.get('color_range', 'unknown'),
                  input_encoding=input_encoding)
+    if run_process is None:
+        _probe_cache_store(path, input_encoding, fast, result)
+    return result
 
 
-def probe(path, input_encoding="rec709", *, run_process=None) -> Media:
+def probe(path, input_encoding="rec709", *, run_process=None, fast: bool = False) -> Media:
     try:
         if run_process is not None:
-            return _probe(path, input_encoding=input_encoding, run_process=run_process)
-        return _probe(path) if input_encoding == "rec709" else _probe(path, input_encoding=input_encoding)
+            return _probe(path, input_encoding=input_encoding, run_process=run_process, fast=fast)
+        return _probe(path, input_encoding=input_encoding, fast=fast)
     except MediaError:
         raise
     except (ValueError, TypeError, KeyError, OverflowError, OSError, subprocess.SubprocessError) as exc:

@@ -214,9 +214,20 @@ class ModelHubDialog(QDialog):
         speech = self.choice[1] is not None
         for widget in (self.models, self.choose_btn, self.default_btn, self.diag_btn, self.page_btn):
             widget.setEnabled(not busy)
-        for button in (self.download_button, self.check_btn, self.apply_btn):
-            button.setVisible(speech)
-        self.download_button.setEnabled(not busy and safe and not present and room and sys.platform == 'darwin')
+        # Every registered model now has an explicit next action. Only pinned
+        # Whisper packs can be downloaded and verified inside the app; other
+        # models are license/source-specific and must be imported locally or
+        # opened at their official page rather than silently guessed.
+        self.download_button.setVisible(True)
+        self.download_button.setText(tr('Download model…') if speech else tr('Download / official page…'))
+        self.download_button.setToolTip(
+            tr('Pinned model package: download, verify and optionally use it.') if speech else
+            tr('No pinned in-app package for this model. Open the official page or import a local file; the app will not guess a download.'))
+        self.check_btn.setVisible(speech)
+        self.apply_btn.setVisible(speech)
+        self.download_button.setEnabled(not busy and safe and (not present if speech else True)
+                                       and (room if speech else True)
+                                       and (sys.platform in {'darwin', 'win32'} if speech else True))
         self.import_btn.setEnabled(not busy and safe and not present and room)
         self.check_btn.setEnabled(not busy and safe and present)
         self.apply_btn.setEnabled(not busy and verified)
@@ -414,8 +425,15 @@ class ModelHubDialog(QDialog):
         super().closeEvent(event)
 
     def _download(self):
-        if self.download_button.isEnabled() and self.choice[1] and sys.platform == 'darwin':
+        if not self.download_button.isEnabled():
+            return
+        if self.choice[1] and sys.platform == 'darwin':
             self._transfer(None)
+            return
+        # Unpinned models must not be auto-downloaded from an invented URL.
+        # Give the user a visible, honest route instead of hiding the button.
+        self.status.setText(tr('This model has no pinned in-app download package yet. Opening its official page; import the exact local file after review.'))
+        self._open_homepage()
 
     def _import_selected(self):
         if not self.import_btn.isEnabled():

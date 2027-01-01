@@ -33,7 +33,7 @@ _ORIGINAL_QINPUT_GET_ITEM = QInputDialog.getItem
 
 from .color_widgets import ColorWheel, ResolveMasterWheel, WheelControl, CurveEditor, ResolveSliderBar
 from .ui_selective_color import SelectiveCurveControl, SELECTIVE_CURVE_KEYS
-from .model import Project, Editor, Grade, Clip, CaptionStyle, ProjectCopyUnsupportedError
+from .model import Project, Editor, Grade, Clip, CaptionStyle, ProjectCopyUnsupportedError, MAX_CAPTION_FRAME
 from .ui_component_setup import open_component_setup, restore_component_preferences
 from .stabilization_settings import StabilizationSettings
 from .restoration_settings import RestorationSettings
@@ -77,7 +77,7 @@ from .shortcuts import ShortcutController, COMMANDS
 from .audio_waveform import map_peaks
 from .ui_audio_waveform import WaveformController
 from .ui_audio_meter import AudioLevelMeter
-from .ui_thumbnails import ThumbnailController
+from .ui_thumbnails import ThumbnailController, thumbnail_color_info
 from .ui_video_transition import VideoTransitionMixin, transition_rect, paint_transitions
 from .ui_audio_analysis import open_audio_analysis, close_audio_analysis
 from .ui_master_gain import open_master_gain, close_master_gain
@@ -421,6 +421,7 @@ class _MoveGesture:
     candidates: tuple[Clip, ...] = ()
     delta: int = 0
     target_track: int = 0
+    create_new_track: str = ''
     dragged: bool = False
     horizontal_dragged: bool = False
     snap_frame: int | None = None
@@ -437,6 +438,10 @@ def _timeline_zoom_scale(step: int) -> float:
 
 
 class Timeline(QWidget):
+    _RULER_HEIGHT = 34
+    _MIN_UPPER_BLANK = 68
+    _MIN_LOWER_BLANK = 72
+
     marker_selected = Signal(str)
     marker_edit_requested = Signal(str)
     transition_selected = Signal(str)
@@ -446,8 +451,11 @@ class Timeline(QWidget):
     selection_toggled = Signal(str)
     seeked = Signal(int)
     moved = Signal(str, int, int)
+    moved_to_new_track = Signal(str, int, str)
     magnetic_moved = Signal(str, int)
     group_moved = Signal(object, int)
+    caption_drag_committed = Signal(str, int, int, int)
+    overlay_drag_committed = Signal(str, int, int, int)
     trimmed = Signal(str, str, int)
     grouped_trim_blocked = Signal()
     linked_trim_blocked = Signal()
@@ -493,7 +501,12 @@ class Timeline(QWidget):
         self.selection_context = lambda: None
         self.media_drop_handler = None
         self.media_drop_plan = None
+        self.media_auto_drop_plan = None
+        self.media_auto_drop_handler = None
+        self.asset_drop_handler = None
+        self.external_files_drop_handler = None
         self._media_drop_preview = None
+        self._asset_drop_preview = None
         self.selection = ''
         self.preview_selection = (None, None)
         self.marker_selection = ''
@@ -502,6 +515,8 @@ class Timeline(QWidget):
         self.effect_clip_selection = ''
         self._min_fx_tracks = 0
         self._fx_drag = None
+        self._caption_drag = None
+        self._overlay_drag = None
         self.sticker_names = {}
         self.playhead = 0
         self.ruler_drag = False
@@ -522,7 +537,7 @@ class Timeline(QWidget):
         self._razor_hover_rect = None
         self.track_stride = 53
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setMinimumHeight(self.timeline_content_bottom() + 10)
+        self.setMinimumHeight(self.min_content_height())
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.track_lock_buttons = []
@@ -618,9 +633,15 @@ class Timeline(QWidget):
         if stride != self.track_stride:
             self.track_stride = stride
             self.refresh_track_lock_buttons()
-            self.setMinimumHeight(self.timeline_content_bottom() + 10)
+            self.setMinimumHeight(self.min_content_height())
             self.updateGeometry()
             self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'track_lock_buttons'):
+            self.refresh_track_lock_buttons()
+        self.update()
 
     def cycle_track_height(self) -> int:
         cycle = (53, 72, 40)
@@ -753,11 +774,117 @@ class Timeline(QWidget):
         highest = (max(indices) + 1) if indices else 0
         return max(highest, getattr(self, '_min_fx_tracks', 0))
 
+    def _upper_lane_layout(self) -> dict:
+        """Pack non-main video clips, subtitles, stickers, and FX layers onto unified lanes above V1."""
+        video_tracks = self.project.video_tracks
+        base_upper = max(1, len(video_tracks) - 1)
+        vid_to_lane = {tid: idx for idx, tid in enumerate(video_tracks[1:])}
+        occupied: dict[int, list[tuple[int, int]]] = {}
+
+        def _lane_free(lane: int, start: int, end: int) -> bool:
+            for s, e in occupied.get(lane, ()):
+                if s < end and start < e:
+                    return False
+            return True
+
+        def _reserve(lane: int, start: int, end: int) -> None:
+            occupied.setdefault(lane, []).append((start, end))
+
+        for clip in self.project.clips:
+            lane = vid_to_lane.get(clip.track)
+            if lane is not None:
+                _reserve(lane, clip.start, clip.end)
+
+        caption_lanes: dict[str, int] = {}
+        for cap in sorted(self.project.captions, key=lambda c: (c.layer, c.start, c.id)):
+            lane = max(0, int(cap.layer))
+            while not _lane_free(lane, cap.start, cap.end):
+                lane += 1
+            _reserve(lane, cap.start, cap.end)
+            caption_lanes[cap.id] = lane
+
+        overlay_lanes: dict[str, int] = {}
+        for ov in sorted(self.project.overlays, key=lambda o: (o.z_order, o.start, o.id)):
+            lane = max(0, int(ov.z_order)) if ov.z_order >= 0 else 0
+            while not _lane_free(lane, ov.start, ov.end):
+                lane += 1
+            _reserve(lane, ov.start, ov.end)
+            overlay_lanes[ov.id] = lane
+
+        fx_lanes: dict[str, int] = {}
+        for ec in sorted(getattr(self.project, 'effect_clips', ()), key=lambda e: (e.track, e.start, e.id)):
+            lane = max(0, int(ec.track))
+            while not _lane_free(lane, ec.start, ec.end):
+                lane += 1
+            _reserve(lane, ec.start, ec.end)
+            fx_lanes[ec.id] = lane
+
+        # When user explicitly clicks +FX, guarantee an extra unified upper lane above existing tracks
+        min_fx_lanes = base_upper + getattr(self, '_min_fx_tracks', 0) if getattr(self, '_min_fx_tracks', 0) > 0 else 0
+        max_used = max(
+            [base_upper - 1, min_fx_lanes - 1,
+             *caption_lanes.values(), *overlay_lanes.values(), *fx_lanes.values()],
+            default=0,
+        )
+        upper_count = max(base_upper, max_used + 1)
+        return {
+            'upper_count': upper_count,
+            'base_upper': base_upper,
+            'caption_lanes': caption_lanes,
+            'overlay_lanes': overlay_lanes,
+            'fx_lanes': fx_lanes,
+        }
+
+    def upper_lane_count(self) -> int:
+        return self._upper_lane_layout()['upper_count']
+
+    def _effective_viewport_height(self) -> int:
+        parent = self.parentWidget()
+        if parent is not None and parent.height() > 120:
+            return parent.height()
+        return max(self.height(), 320)
+
+    def _upper_blank_height(self) -> int:
+        vp_h = self._effective_viewport_height()
+        if vp_h < 180:
+            return 12
+        return self._MIN_UPPER_BLANK
+
+    def main_track_y(self) -> int:
+        """Anchor the main storyline V1 near the vertical center with open drop space above and below."""
+        stride = self.track_stride
+        upper = self.upper_lane_count()
+        min_v1_y = self._RULER_HEIGHT + self._upper_blank_height() + upper * stride
+        vp_h = self._effective_viewport_height()
+        desired_v1_y = int(round(vp_h * 0.46 - stride * 0.5))
+        return max(min_v1_y, desired_v1_y)
+
+    def upper_tracks_top(self) -> int:
+        return self.main_track_y() - self.upper_lane_count() * self.track_stride
+
+    def upper_lane_y(self, lane: int) -> int:
+        return self.main_track_y() - (max(0, int(lane)) + 1) * self.track_stride
+
+    def upper_lane_at_y(self, y: float) -> int:
+        if y >= self.main_track_y():
+            return 0
+        return max(0, min(7, int((self.main_track_y() - y) // self.track_stride)))
+
     def video_tracks_top(self) -> int:
-        return 34 + self.fx_track_count() * 44
+        return self.main_track_y() - max(0, len(self.project.video_tracks) - 1) * self.track_stride
+
+    def tracks_bottom(self) -> int:
+        return self.main_track_y() + (1 + len(self.project.audio_tracks)) * self.track_stride
+
+    def min_content_height(self) -> int:
+        upper = self.upper_lane_count()
+        audio = len(self.project.audio_tracks)
+        return self._RULER_HEIGHT + self._MIN_UPPER_BLANK + (upper + 1 + audio) * self.track_stride + self._MIN_LOWER_BLANK
 
     def effect_clip_rect(self, ec) -> QRectF:
-        return QRectF(88 + ec.start * self.scale, 34 + ec.track * 44 + 4, max(8.0, ec.duration * self.scale), 34)
+        lane = self._upper_lane_layout()['fx_lanes'].get(ec.id, max(0, int(ec.track)))
+        top = self.upper_lane_y(lane) + max(2, (self.track_stride - 10 - 32) // 2)
+        return QRectF(88 + ec.start * self.scale, top, max(8.0, ec.duration * self.scale), 32.0)
 
     def effect_clip_edge_at(self, ec, pos):
         rect = self.effect_clip_rect(ec)
@@ -786,8 +913,8 @@ class Timeline(QWidget):
         self._move_is_current()
         if self.marker_selection not in {m.id for m in project.timeline_markers}:
             self.marker_selection = ''
+        self.setMinimumHeight(self.min_content_height())
         self._retranslate_timeline()
-        self.setMinimumHeight(self.timeline_content_bottom() + 10)
         self.setMinimumWidth(max(700, int(150 + max(project.duration_frames, 120) * self.scale)))
         self.refresh_waveforms()
         self.update()
@@ -850,6 +977,11 @@ class Timeline(QWidget):
         self._ruler_seek_frame = None
         if self._fx_drag is not None:
             self._fx_drag = None
+            self.unsetCursor()
+            self.update()
+        if self._caption_drag is not None or self._overlay_drag is not None:
+            self._caption_drag = None
+            self._overlay_drag = None
             self.unsetCursor()
             self.update()
         if self._fade_drag is not None or self._gain_drag is not None or self._env_drag is not None or self._pro_edit_drag is not None:
@@ -942,18 +1074,29 @@ class Timeline(QWidget):
         gesture.horizontal_dragged |= abs(distance) >= 4
         anchor = next(c for c in gesture.originals if c.id == gesture.anchor_id)
         target_track = anchor.track
+        create_new_track = ''
         if len(gesture.clip_ids) == 1 and (
                 gesture.horizontal_dragged or abs(pos.y() - gesture.press_y) >= 4):
-            relative_y = pos.y() - self.video_tracks_top()
-            # A drag outside the track stack keeps its original lane. Clamping
-            # to the first/last row made clips jump unexpectedly when users
-            # moved through the ruler or below the timeline.
+            vtop = self.video_tracks_top()
+            tracks_bottom = self.tracks_bottom()
+            relative_y = pos.y() - vtop
+            # A drag in the ruler (y < 34) keeps its original lane.
             if 0 <= relative_y < self.track_stride * self.project.track_count:
                 row = int(relative_y / self.track_stride)
                 track = self.project.track_at_row(row)
                 if self.project.is_video_track(anchor.track) == self.project.is_video_track(track):
                     target_track = track
-        gesture.dragged |= gesture.horizontal_dragged or target_track != anchor.track
+            elif (self.project.is_video_track(anchor.track)
+                  and self._RULER_HEIGHT <= pos.y() < vtop
+                  and pos.y() <= gesture.press_y - 12):
+                # Dragging a video clip into the open upper blank zone auto-creates a new video track.
+                create_new_track = 'video'
+            elif (self.project.is_audio_track(anchor.track)
+                  and pos.y() >= tracks_bottom
+                  and pos.y() >= gesture.press_y + 12):
+                # Dragging an audio clip into the open lower blank zone auto-creates a new audio track.
+                create_new_track = 'audio'
+        gesture.dragged |= gesture.horizontal_dragged or target_track != anchor.track or bool(create_new_track)
         # Changing lanes alone must not snap to a different time.
         delta = round(distance / gesture.scale) if gesture.horizontal_dragged else 0
         raw_delta = delta
@@ -978,9 +1121,17 @@ class Timeline(QWidget):
             if abs(nearest - delta) * gesture.scale <= 8:
                 delta, snap_frame = nearest, frame
         if (delta == gesture.delta and target_track == gesture.target_track
+                and create_new_track == gesture.create_new_track
                 and snap_frame == gesture.snap_frame and gesture.candidates):
             return
         def preview(amount):
+            if create_new_track:
+                gesture.editor.guard_track_editable(anchor.track)
+                if anchor.start + amount < 0:
+                    raise ValueError("Selected clips cannot start before frame zero")
+                candidate = copy.deepcopy(anchor)
+                candidate.start += amount
+                return (candidate,)
             if (self.magnetic_enabled and len(gesture.clip_ids) == 1
                     and anchor.track == target_track == self.project.video_tracks[0]):
                 return tuple(gesture.editor.magnetic_move(anchor.id, amount, preview=True))
@@ -1037,7 +1188,7 @@ class Timeline(QWidget):
             gesture.candidates = attempted
             gesture.error = str(exc)
             snap_frame = None
-        gesture.delta, gesture.target_track = delta, target_track
+        gesture.delta, gesture.target_track, gesture.create_new_track = delta, target_track, create_new_track
         gesture.snap_frame = snap_frame
         self.update()
 
@@ -1047,6 +1198,12 @@ class Timeline(QWidget):
             return ''
         if gesture.error:
             return tr('Cannot move: {error} · Esc to cancel', error=tr_error(gesture.error))
+        if gesture.create_new_track == 'video':
+            return tr('+ Release to create Video Track V{n} · {delta} frames · Esc to cancel',
+                      n=len(self.project.video_tracks) + 1, delta=f'{gesture.delta:+d}')
+        if gesture.create_new_track == 'audio':
+            return tr('+ Release to create Audio Track A{n} · {delta} frames · Esc to cancel',
+                      n=len(self.project.audio_tracks) + 1, delta=f'{gesture.delta:+d}')
         if self._magnetic_drag(gesture):
             return tr('Reorder V1 · {count} clips · connected items follow', count=len(gesture.candidates))
         return tr('{count} clips · {delta} frames · Esc to cancel',
@@ -1245,6 +1402,22 @@ class Timeline(QWidget):
                         self,
                     )
                     return True
+            for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id), reverse=True):
+                if self.overlay_rect(overlay).contains(event.pos()):
+                    QtWidgets.QToolTip.showText(
+                        event.globalPos(),
+                        tr('Sticker · drag body to move in time, drag edges to adjust duration.'),
+                        self,
+                    )
+                    return True
+            for caption in reversed(self.project.captions):
+                if self.caption_rect(caption).contains(event.pos()):
+                    QtWidgets.QToolTip.showText(
+                        event.globalPos(),
+                        tr('Subtitle · drag to move or stack across layers, drag edges to adjust duration.'),
+                        self,
+                    )
+                    return True
             for clip in reversed(self.project.clips):
                 if self.rect_for(clip).contains(event.pos()):
                     text = self.group_tooltip(clip.id)
@@ -1258,7 +1431,8 @@ class Timeline(QWidget):
 
     def keyPressEvent(self, event):
         if (event.key() == Qt.Key.Key_Escape and
-                (self.trim_drag is not None or self.drag is not None or self.marquee_origin is not None or self._fx_drag is not None)):
+                (self.trim_drag is not None or self.drag is not None or self.marquee_origin is not None
+                 or self._fx_drag is not None or self._caption_drag is not None or self._overlay_drag is not None)):
             self.cancel_gestures()
             event.accept()
             return
@@ -1291,7 +1465,7 @@ class Timeline(QWidget):
                 continue
             frac = (i + 0.5) / count
             sec = float(clip.source_in + clip.duration * frac * clip.speed) / fps
-            pixmap = self.thumbnails.get(media.path, sec, tile_w, tile_h)
+            pixmap = self.thumbnails.get(media.path, sec, tile_w, tile_h, color_info=thumbnail_color_info(media))
             if pixmap is not None:
                 painter.drawPixmap(QRectF(tx, inner.top(), step_x + 0.5, inner.height()), pixmap, QRectF(pixmap.rect()))
         painter.restore()
@@ -1367,24 +1541,74 @@ class Timeline(QWidget):
                     p.setBrush(QColor(col_hex))
                     p.drawRoundedRect(bar_r, 1.5, 1.5)
             p.restore()
-        # Dedicated FX adjustment tracks above video tracks (when present)
-        fx_count = self.fx_track_count()
+        # Center-anchored unified overlay layout:
+        #   [Ruler 0..33]
+        #   [Open Upper Blank Drop Zone: 34..utop]
+        #   [Unified Upper Overlay Lanes above V1: video PiP + subtitles + stickers + FX]
+        #   [★ Main Track V1 centered vertically]
+        #   [Audio Lanes below V1: A1, A2, ...]
+        #   [Open Lower Blank Drop Zone: tbot..bottom]
+        upper_layout = self._upper_lane_layout()
+        upper_count = upper_layout['upper_count']
+        base_upper = upper_layout['base_upper']
+        utop = self.upper_tracks_top()
         vtop = self.video_tracks_top()
-        for fx_row in range(fx_count):
-            fy = 34 + fx_row * 44
-            fx_bg = QColor('#12101D') if fx_row % 2 == 0 else QColor('#0F0D18')
-            p.fillRect(88, fy, max(0, self.width() - 88), 40, fx_bg)
-            p.setPen(QColor('#1E1B2E')); p.drawLine(88, fy + 40, self.width(), fy + 40)
-        # Subtle alternating permanent clip track lanes
+        v1_y = self.main_track_y()
+        tbot = self.tracks_bottom()
+        canvas_bottom = max(self.height(), track_bottom)
         lane_h = self.track_stride - 7
+
+        # Upper open blank drop zone (drag video / subtitle / sticker / FX here to auto-add upper lane)
+        if utop > self._RULER_HEIGHT:
+            p.fillRect(0, self._RULER_HEIGHT, self.width(), utop - self._RULER_HEIGHT, QColor('#080A0F'))
+            p.setPen(QPen(QColor('#1D2234'), 1, Qt.PenStyle.DashLine))
+            p.drawLine(88, utop - 2, self.width(), utop - 2)
+            if utop - self._RULER_HEIGHT >= 30:
+                p.setPen(QColor('#3E4661'))
+                hint_r = QRectF(100, self._RULER_HEIGHT + 4, max(120, self.width() - 120), utop - self._RULER_HEIGHT - 8)
+                p.drawText(hint_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           tr('↑ Drop video, subtitle, sticker, or FX into open space to add an upper lane'))
+
+        # Extra dynamic overlay-only unified upper lanes (when overlapping subtitles/stickers/FX stack above V_top)
+        for lane in range(upper_count - 1, base_upper - 1, -1):
+            ly = self.upper_lane_y(lane)
+            lane_bg = QColor('#10111B') if lane % 2 == 0 else QColor('#0D0E17')
+            p.fillRect(88, ly, max(0, self.width() - 88), lane_h, lane_bg)
+            p.setPen(QColor('#1A1D2B')); p.drawLine(88, ly + lane_h, self.width(), ly + lane_h)
+
+        # Permanent clip track lanes (upper shared video/overlay lanes, centered V1 main spine, audio lanes below)
+        main_v1 = self.project.video_tracks[0] if self.project.video_tracks else -1
         for row_idx in range(self.project.track_count):
             ry = vtop + row_idx * self.track_stride
-            lane_bg = QColor('#101218') if row_idx % 2 == 0 else QColor('#0D0F15')
+            tid = self.project.track_at_row(row_idx)
+            is_main_v1 = (tid == main_v1)
+            if is_main_v1:
+                lane_bg = QColor('#17142C') if self.magnetic_enabled else QColor('#131624')
+            else:
+                lane_bg = QColor('#101218') if row_idx % 2 == 0 else QColor('#0D0F15')
             p.fillRect(88, ry, max(0, self.width() - 88), lane_h, lane_bg)
-            p.setPen(QColor('#191D28')); p.drawLine(88, ry + lane_h, self.width(), ry + lane_h)
+            if is_main_v1:
+                guide_c = QColor('#7C5CFF') if self.magnetic_enabled else QColor('#343054')
+                p.setPen(QPen(guide_c, 1.4 if self.magnetic_enabled else 1.0))
+                p.drawLine(88, ry, self.width(), ry)
+                p.drawLine(88, ry + lane_h, self.width(), ry + lane_h)
+            else:
+                p.setPen(QColor('#191D28')); p.drawLine(88, ry + lane_h, self.width(), ry + lane_h)
+
+        # Lower open blank drop zone (drag audio / SFX here to auto-add audio track)
+        if canvas_bottom > tbot:
+            p.fillRect(0, tbot, self.width(), canvas_bottom - tbot, QColor('#080A0F'))
+            p.setPen(QPen(QColor('#172A30'), 1, Qt.PenStyle.DashLine))
+            p.drawLine(88, tbot + 1, self.width(), tbot + 1)
+            if canvas_bottom - tbot >= 30:
+                p.setPen(QColor('#2E4C56'))
+                lhint_r = QRectF(100, tbot + 6, max(120, self.width() - 120), min(46, canvas_bottom - tbot - 10))
+                p.drawText(lhint_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           tr('↓ Drop audio or sound effects into open space to add an audio track'))
+
         for sec in ticks:
             x = 88 + sec * fps * self.scale
-            p.setPen(QColor('#171B25')); p.drawLine(int(x), 34, int(x), track_bottom)
+            p.setPen(QColor('#151923')); p.drawLine(int(x), 34, int(x), canvas_bottom)
             p.setPen(QColor('#353B4E')); p.drawLine(int(x), 23, int(x), 33)
             p.setPen(QColor('#7A8198')); p.drawText(int(x) + 4, 15, f'{sec // 60}:{sec % 60:02}')
             # Minor half-step tick
@@ -1403,29 +1627,40 @@ class Timeline(QWidget):
                 p.drawLine(int(x), 2, int(x), 32)
                 p.drawText(int(x) + 3, 11, label)
         p.restore()
-        # Left headers for dedicated FX adjustment tracks
-        for fx_row in range(fx_count):
-            fy = 34 + fx_row * 44
-            p.fillRect(0, fy, 87, 40, QColor('#13111E'))
+        # Left gutter separator
+        p.setPen(QColor('#1B2030')); p.drawLine(87, 34, 87, canvas_bottom)
+        # Left headers for extra dynamic unified overlay lanes (above V_top)
+        for lane in range(upper_count - 1, base_upper - 1, -1):
+            ly = self.upper_lane_y(lane)
+            p.fillRect(0, ly, 87, lane_h, QColor('#11121D'))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor('#A855F7'))
-            p.drawRoundedRect(QRectF(2, fy + 4, 3.0, 32), 1.5, 1.5)
-            p.setPen(QColor('#1F2230')); p.drawLine(0, fy + 40, 87, fy + 40)
-            p.setPen(QColor('#DFD3FF'))
-            p.drawText(QRectF(11, fy, 74, 40), Qt.AlignmentFlag.AlignVCenter,
-                       f'✦ {tr("FX")} {fx_row + 1}')
+            p.setBrush(QColor('#A78BFA'))
+            p.drawRoundedRect(QRectF(2, ly + 6, 3.0, max(16, lane_h - 12)), 1.5, 1.5)
+            p.setPen(QColor('#1E2130')); p.drawLine(0, ly + lane_h, 87, ly + lane_h)
+            p.setPen(QColor('#CFC7EE'))
+            p.drawText(QRectF(10, ly, 72, lane_h), Qt.AlignmentFlag.AlignVCenter,
+                       f'✦ {tr("Layer {n}", n=lane + 1)}')
         # Permanent left track headers: ONLY Video & Audio tracks
         lane_h = self.track_stride - 7
         for row_idx, tid in enumerate(self.project.timeline_rows):
             y = vtop + row_idx * self.track_stride
-            p.fillRect(0, y, 87, lane_h, QColor('#11141C'))
-            accent = QColor('#7C5CFF') if self.project.is_video_track(tid) else QColor('#1F9D8B')
+            is_main_v1 = (tid == main_v1)
+            header_bg = (QColor('#18152D') if self.magnetic_enabled else QColor('#141724')) if is_main_v1 else QColor('#11141C')
+            p.fillRect(0, y, 87, lane_h, header_bg)
+            if is_main_v1:
+                accent = QColor('#9D7BFF') if self.magnetic_enabled else QColor('#8B6AFF')
+            else:
+                accent = QColor('#7C5CFF') if self.project.is_video_track(tid) else QColor('#1F9D8B')
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(accent)
-            p.drawRoundedRect(QRectF(2, y + 6, 3.0, max(16, lane_h - 12)), 1.5, 1.5)
-            p.setPen(QColor('#1D212D')); p.drawLine(0, y + lane_h, 87, y + lane_h)
-            p.setPen(QColor('#C8CEDF'))
+            p.drawRoundedRect(QRectF(2, y + 6, 3.5 if is_main_v1 else 3.0, max(16, lane_h - 12)), 1.5, 1.5)
+            p.setPen(QColor('#2B254A') if is_main_v1 else QColor('#1D212D')); p.drawLine(0, y + lane_h, 87, y + lane_h)
+            p.setPen(QColor('#EDE9FE') if is_main_v1 else QColor('#C8CEDF'))
             p.drawText(QRectF(7, y, 22, lane_h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._track_short_badge(tid))
+            if is_main_v1 and self.magnetic_enabled:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor('#A78BFA'))
+                p.drawEllipse(QRectF(10, y + lane_h - 8, 5, 5))
             # Live per-track mini vertical LED audio meter on unmuted audio tracks
             if not self.project.is_video_track(tid):
                 trk_muted = tid in getattr(self.project, 'muted_tracks', ())
@@ -1720,44 +1955,42 @@ class Timeline(QWidget):
                     p.drawLine(xr.bottomLeft() + self._point(2, -2), xr.topRight() + self._point(-2, 2))
                 p.restore()
         paint_transitions(self, p)
-        if self.project.captions:
-            cy = self._floating_band_top('captions')
-            p.save()
-            p.setPen(QColor('#d4b8ff'))
-            p.drawText(QRectF(10, cy, 74, 24), Qt.AlignmentFlag.AlignVCenter,
-                       p.fontMetrics().elidedText(f'T  {tr("Subtitles")}', Qt.TextElideMode.ElideRight, 74))
-            for layer in range(1, self._caption_rows()):
-                p.drawText(QRectF(10, cy+28*layer, 74, 24), Qt.AlignmentFlag.AlignVCenter,
-                           tr('Title layer {n}', n=layer))
-            p.restore()
-            for caption in self.project.captions:
-                r = self.caption_rect(caption)
-                if not region.intersects(r):
-                    continue
-                p.setBrush(QColor('#593F1A')); p.setPen(QPen(QColor('#F6C86E' if caption.id == self.caption_selection else '#A37029'), 1.8 if caption.id == self.caption_selection else 1.0))
-                p.drawRoundedRect(r, 5, 5)
-                p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#FFF8E7'))
-                p.drawText(r.adjusted(6, 0, -3, 0), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(caption.text.replace('\n', ' / '), Qt.TextElideMode.ElideRight, max(0, int(r.width() - 9)))); p.restore()
-        if self.project.overlays:
-            oy = self._floating_band_top('overlays')
-            p.save()
-            p.setPen(QColor('#f5a6d4'))
-            p.drawText(QRectF(10, oy, 74, 24), Qt.AlignmentFlag.AlignVCenter,
-                       p.fontMetrics().elidedText(f'✦  {tr("Stickers")}', Qt.TextElideMode.ElideRight, 74))
-            p.restore()
-            for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id)):
-                r = self.overlay_rect(overlay)
-                if not region.intersects(r):
-                    continue
-                p.setBrush(QColor('#56418a' if overlay.enabled else '#31303f'))
-                p.setPen(QPen(QColor('#cfb8ff' if overlay.id == self.overlay_selection else '#8469bf'), 2 if overlay.id == self.overlay_selection else 1))
-                p.drawRoundedRect(r, 5, 5)
-                p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#f5f0ff'))
-                p.drawText(r.adjusted(6, 0, -3, 0), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(self.sticker_names.get(overlay.asset_path, Path(overlay.asset_path).stem) + (tr(' · hidden') if not overlay.enabled else ''), Qt.TextElideMode.ElideRight, max(0, int(r.width() - 9)))); p.restore()
+        # Subtitles and Stickers render directly inside the unified upper lanes above V1!
+        for caption in self.project.captions:
+            r = self.caption_rect(caption)
+            if not region.intersects(r):
+                continue
+            cap_sel = caption.id == self.caption_selection
+            p.setBrush(QColor('#593F1A')); p.setPen(QPen(QColor('#F6C86E' if cap_sel else '#B57F32'), 1.8 if cap_sel else 1.1))
+            p.drawRoundedRect(r, 5, 5)
+            p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#FFF8E7'))
+            cap_txt = f'T  {caption.text.replace(chr(10), " / ")}'
+            p.drawText(r.adjusted(6, 0, -5, 0), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(cap_txt, Qt.TextElideMode.ElideRight, max(0, int(r.width() - 11)))); p.restore()
+            if cap_sel and r.width() >= 14:
+                p.setPen(QPen(QColor('#FFE6A8'), 1.8))
+                inset = min(3.0, r.width() / 4.0)
+                for hx in (r.left() + inset, r.right() - inset):
+                    p.drawLine(self._point(hx, r.top() + 5), self._point(hx, r.bottom() - 5))
+        for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id)):
+            r = self.overlay_rect(overlay)
+            if not region.intersects(r):
+                continue
+            ov_sel = overlay.id == self.overlay_selection
+            p.setBrush(QColor('#5A3878' if overlay.enabled else '#31303f'))
+            p.setPen(QPen(QColor('#F5A6D4' if ov_sel else '#9B6EC4'), 2 if ov_sel else 1.1))
+            p.drawRoundedRect(r, 5, 5)
+            p.save(); p.setClipRect(r.adjusted(4, 0, -4, 0)); p.setPen(QColor('#FFF0FA'))
+            ov_txt = f'✦  {self.sticker_names.get(overlay.asset_path, Path(overlay.asset_path).stem)}' + (tr(' · hidden') if not overlay.enabled else '')
+            p.drawText(r.adjusted(6, 0, -5, 0), Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(ov_txt, Qt.TextElideMode.ElideRight, max(0, int(r.width() - 11)))); p.restore()
+            if ov_sel and r.width() >= 14:
+                p.setPen(QPen(QColor('#f5d0fe'), 1.8))
+                inset = min(3.0, r.width() / 4.0)
+                for hx in (r.left() + inset, r.right() - inset):
+                    p.drawLine(self._point(hx, r.top() + 5), self._point(hx, r.bottom() - 5))
         paint_marker_band(self, p)
         x = 88 + self.playhead * self.scale
-        p.setPen(QPen(QColor(124, 92, 255, 55), 5)); p.drawLine(int(x), 24, int(x), track_bottom)
-        p.setPen(QPen(QColor('#7C5CFF'), 1.8)); p.drawLine(int(x), 23, int(x), track_bottom)
+        p.setPen(QPen(QColor(124, 92, 255, 55), 5)); p.drawLine(int(x), 24, int(x), canvas_bottom)
+        p.setPen(QPen(QColor('#7C5CFF'), 1.8)); p.drawLine(int(x), 23, int(x), canvas_bottom)
         cap = QPainterPath()
         cap.moveTo(x - 5.5, 16)
         cap.lineTo(x + 5.5, 16)
@@ -1772,7 +2005,10 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor('#a285ff'), 1.5, Qt.PenStyle.DashLine))
             p.drawRect(self.marquee_rect)
         if not self.project.clips:
-            p.setPen(QColor('#7f7c96')); p.drawText(125, 100, tr('Import media, then add it to a track. Your source files stay untouched.'))
+            p.setPen(QColor('#7f7c96'))
+            p.drawText(QRectF(112, v1_y, max(200, self.width() - 130), lane_h),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       tr('Import media, then add it to a track. Your source files stay untouched.'))
         gesture = self.trim_drag
         if gesture is not None:
             original = next(c for c in self.project.clips if c.id == gesture.clip_id)
@@ -1792,45 +2028,144 @@ class Timeline(QWidget):
                        p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(label.width() - 16))))
         gesture = self.drag
         if gesture is not None and gesture.dragged and gesture.candidates:
-            color = QColor('#ff9a8b' if gesture.error else '#9cffe2')
+            # Show glowing drop-strip inside the open upper or lower blank zone during single-clip drag
+            if len(gesture.clip_ids) == 1:
+                orig_anchor = gesture.originals[0]
+                is_vid_drag = self.project.is_video_track(orig_anchor.track)
+                armed = bool(gesture.create_new_track)
+                if is_vid_drag:
+                    strip_y = max(float(self._RULER_HEIGHT + 6), float(utop) - 36.0)
+                    strip_r = QRectF(88.0, strip_y, max(120.0, float(self.width() - 92)), 28.0)
+                    strip_col = QColor('#A78BFA')
+                    strip_txt = tr('+ New Video Track V{n}', n=len(self.project.video_tracks) + 1)
+                else:
+                    strip_y = float(tbot + 8)
+                    strip_r = QRectF(88.0, strip_y, max(120.0, float(self.width() - 92)), 28.0)
+                    strip_col = QColor('#2DD4BF')
+                    strip_txt = tr('+ New Audio Track A{n}', n=len(self.project.audio_tracks) + 1)
+                p.save()
+                bg_strip = QColor(strip_col); bg_strip.setAlpha(52 if armed else 20)
+                pen_strip = QColor(strip_col); pen_strip.setAlpha(235 if armed else 110)
+                p.setBrush(bg_strip)
+                p.setPen(QPen(pen_strip, 1.6 if armed else 1.0, Qt.PenStyle.DashLine))
+                p.drawRoundedRect(strip_r, 5, 5)
+                p.setPen(QColor('#F5F3FF' if is_vid_drag else '#CCFBF1') if armed else pen_strip)
+                p.drawText(strip_r.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, strip_txt)
+                p.restore()
+            color = QColor('#ff9a8b' if gesture.error else ('#a78bfa' if gesture.create_new_track == 'video' else ('#2dd4bf' if gesture.create_new_track == 'audio' else '#9cffe2')))
             fill = QColor(color)
-            fill.setAlpha(35)
+            fill.setAlpha(52 if gesture.create_new_track else 35)
             p.setBrush(fill)
             p.setPen(QPen(color, 2, Qt.PenStyle.DashLine))
-            for candidate in gesture.candidates:
-                p.drawRoundedRect(self.rect_for(candidate), 4, 4)
+            if gesture.create_new_track:
+                cand = gesture.candidates[0]
+                ghost_y = max(float(self._RULER_HEIGHT + 6), float(utop) - 36.0) if gesture.create_new_track == 'video' else float(tbot + 8)
+                ghost_h = 28.0
+                ghost_r = QRectF(88.0 + cand.start * self.scale, ghost_y, max(24.0, cand.duration * self.scale), ghost_h)
+                p.drawRoundedRect(ghost_r, 5, 5)
+                rect = ghost_r
+            else:
+                for candidate in gesture.candidates:
+                    p.drawRoundedRect(self.rect_for(candidate), 4, 4)
+                anchor = next(c for c in gesture.candidates if c.id == gesture.anchor_id)
+                rect = self.rect_for(anchor)
             if gesture.snap_frame is not None and not gesture.error:
-                self._paint_snap_guide(p, gesture.snap_frame, track_bottom, color)
-            anchor = next(c for c in gesture.candidates if c.id == gesture.anchor_id)
-            rect = self.rect_for(anchor)
+                self._paint_snap_guide(p, gesture.snap_frame, canvas_bottom, color)
             text = self.move_preview_text()
             visible = QRectF(self.visibleRegion().boundingRect())
             width = min(p.fontMetrics().horizontalAdvance(text) + 28, max(1, visible.width() - 12))
             left = max(visible.left() + 6, min(rect.left(), visible.right() - width - 6))
-            label = QRectF(left, rect.top() + 3, width, 25)
+            label_y = (rect.bottom() + 4) if gesture.create_new_track == 'video' else (rect.top() + 3)
+            label = QRectF(left, label_y, width, 24)
             p.fillRect(label, QColor('#111820'))
             p.setPen(color)
             p.drawText(label.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(0, int(width - 16))))
 
+        if self._caption_drag is not None and self._caption_drag.get('dragged'):
+            cd = self._caption_drag
+            cap_top = max(float(self._RULER_HEIGHT + 6), float(self.upper_lane_y(cd['layer'])) + max(4, (self.track_stride - 10 - 26) // 2))
+            cr = QRectF(88.0 + cd['start'] * self.scale, cap_top,
+                        max(6.0, cd['duration'] * self.scale), 26.0)
+            col = QColor('#ff9a8b' if cd.get('blocked') else '#F6C86E')
+            fill = QColor(col); fill.setAlpha(48)
+            p.setBrush(fill)
+            p.setPen(QPen(col, 2, Qt.PenStyle.DashLine))
+            p.drawRoundedRect(cr, 5, 5)
+            if cd.get('snap_frame') is not None and not cd.get('blocked'):
+                self._paint_snap_guide(p, cd['snap_frame'], canvas_bottom, col)
+            tag = (tr_error(cd['blocked']) if cd.get('blocked')
+                   else f'{cd["start"] / fps:.2f}s · {cd["duration"] / fps:.2f}s'
+                   + (f' · L{cd["layer"] + 1}' if cd['layer'] > 0 else ''))
+            pw = max(72.0, p.fontMetrics().horizontalAdvance(tag) + 16)
+            pill = QRectF(max(92.0, cr.left()), max(36.0, cr.top() - 22.0), pw, 20.0)
+            p.fillRect(pill, QColor('#1A140B'))
+            p.setPen(col)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+
+        if self._overlay_drag is not None and self._overlay_drag.get('dragged'):
+            od = self._overlay_drag
+            ov_lane = max(0, int(od.get('z_order', 0)))
+            ov_top = max(float(self._RULER_HEIGHT + 6), float(self.upper_lane_y(ov_lane)) + max(4, (self.track_stride - 10 - 26) // 2))
+            or_r = QRectF(88.0 + od['start'] * self.scale, ov_top,
+                          max(6.0, od['duration'] * self.scale), 26.0)
+            col = QColor('#F5A6D4')
+            fill = QColor(col); fill.setAlpha(48)
+            p.setBrush(fill)
+            p.setPen(QPen(col, 2, Qt.PenStyle.DashLine))
+            p.drawRoundedRect(or_r, 5, 5)
+            if od.get('snap_frame') is not None:
+                self._paint_snap_guide(p, od['snap_frame'], canvas_bottom, col)
+            tag = f'{od["start"] / fps:.2f}s · {od["duration"] / fps:.2f}s' + (f' · L{ov_lane + 1}' if ov_lane > 0 else '')
+            pw = max(72.0, p.fontMetrics().horizontalAdvance(tag) + 16)
+            pill = QRectF(max(92.0, or_r.left()), max(36.0, or_r.top() - 22.0), pw, 20.0)
+            p.fillRect(pill, QColor('#1E1328'))
+            p.setPen(col)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+
         if self._fx_drag is not None:
             fd = self._fx_drag
-            fr = QRectF(88 + fd['start'] * self.scale, 34 + fd['track'] * 44 + 4,
-                        max(8.0, fd['duration'] * self.scale), 34)
+            fx_top = max(float(self._RULER_HEIGHT + 6), float(self.upper_lane_y(fd['track'])) + max(2, (self.track_stride - 10 - 32) // 2))
+            fr = QRectF(88 + fd['start'] * self.scale, fx_top,
+                        max(8.0, fd['duration'] * self.scale), 32.0)
             color = QColor('#9cffe2')
             fill = QColor(color); fill.setAlpha(45)
             p.setBrush(fill)
             p.setPen(QPen(color, 2, Qt.PenStyle.DashLine))
             p.drawRoundedRect(fr, 6, 6)
             if fd.get('snap_frame') is not None:
-                self._paint_snap_guide(p, fd['snap_frame'], track_bottom, color)
+                self._paint_snap_guide(p, fd['snap_frame'], canvas_bottom, color)
 
         rects = self.media_drop_preview_rects()
         if rects:
-            p.setPen(QPen(QColor('#9cffe2'), 2, Qt.PenStyle.DashLine))
-            p.setBrush(QColor(156, 255, 226, 40))
+            is_new_lane = (self._media_drop_preview is not None and self._media_drop_preview[0] is None)
+            accent = QColor('#a78bfa' if is_new_lane else '#9cffe2')
+            fill = QColor(167, 139, 250, 52) if is_new_lane else QColor(156, 255, 226, 40)
+            p.setPen(QPen(accent, 2, Qt.PenStyle.DashLine))
+            p.setBrush(fill)
             for rect in rects:
                 p.drawRoundedRect(rect, 4, 4)
+            if is_new_lane and len(self._media_drop_preview) >= 3:
+                kind = self._media_drop_preview[2]
+                badge_txt = tr('+ New Video Track') if kind == 'video' else tr('+ New Audio Track')
+                r0 = rects[0]
+                bw = max(116.0, p.fontMetrics().horizontalAdvance(badge_txt) + 16)
+                pill = QRectF(r0.left() + 4, r0.top() + 3, bw, 20)
+                p.fillRect(pill, QColor('#18132E'))
+                p.setPen(accent)
+                p.drawText(pill, Qt.AlignmentFlag.AlignCenter, badge_txt)
+        if self._asset_drop_preview is not None:
+            ar, acol, alabel = self._asset_drop_preview
+            c = QColor(acol)
+            fill = QColor(c); fill.setAlpha(48)
+            p.setPen(QPen(c, 2, Qt.PenStyle.DashLine))
+            p.setBrush(fill)
+            p.drawRoundedRect(ar, 5, 5)
+            bw = max(84.0, p.fontMetrics().horizontalAdvance(alabel) + 16)
+            pill = QRectF(ar.left() + 4, ar.top() + 3, min(bw, max(84.0, ar.width() - 6)), 19)
+            p.fillRect(pill, QColor('#141724'))
+            p.setPen(c)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, alabel)
 
         if self._fade_drag is not None:
             fc = next((x for x in self.project.clips if x.id == self._fade_drag['clip_id']), None)
@@ -1900,24 +2235,62 @@ class Timeline(QWidget):
     def _caption_rows(self):
         return max((c.layer for c in self.project.captions), default=-1) + 1
 
+    def _overlay_row_map(self) -> dict[str, int]:
+        return dict(self._upper_lane_layout()['overlay_lanes'])
+
+    def _overlay_rows(self) -> int:
+        if not self.project.overlays:
+            return 0
+        return max(self._overlay_row_map().values(), default=0) + 1
+
     def _floating_band_top(self, kind: str) -> int:
-        base = self.video_tracks_top() + self.project.track_count * self.track_stride + 4
-        if kind == 'captions':
-            return base
-        return base + self._caption_rows()*28
+        # Kept for compatibility: floating subtitles/stickers now live in the unified upper lanes above V1.
+        return self.upper_lane_y(0)
 
     def timeline_content_bottom(self) -> int:
-        bottom = self.video_tracks_top() + self.project.track_count * self.track_stride
-        bottom += self._caption_rows()*28
-        if self.project.overlays:
-            bottom += 28
-        return bottom
+        return self.tracks_bottom() + self._MIN_LOWER_BLANK
 
     def caption_rect(self, caption):
-        return QRectF(88 + caption.start * self.scale, self._floating_band_top('captions') + 28*caption.layer, max(2, caption.duration * self.scale), 24)
+        lane = self._upper_lane_layout()['caption_lanes'].get(caption.id, max(0, int(caption.layer)))
+        top = self.upper_lane_y(lane) + max(4, (self.track_stride - 10 - 26) // 2)
+        return QRectF(88 + caption.start * self.scale, top, max(4.0, caption.duration * self.scale), 26.0)
 
     def overlay_rect(self, overlay):
-        return QRectF(88 + overlay.start * self.scale, self._floating_band_top('overlays'), max(2, overlay.duration * self.scale), 24)
+        default_lane = max(0, int(overlay.z_order)) if overlay.z_order >= 0 else 0
+        lane = self._upper_lane_layout()['overlay_lanes'].get(overlay.id, default_lane)
+        top = self.upper_lane_y(lane) + max(4, (self.track_stride - 10 - 26) // 2)
+        return QRectF(88 + overlay.start * self.scale, top, max(4.0, overlay.duration * self.scale), 26.0)
+
+    def caption_edge_at(self, caption, pos):
+        rect = self.caption_rect(caption)
+        if not rect.contains(pos):
+            return None
+        left, right = abs(pos.x() - rect.left()), abs(pos.x() - rect.right())
+        if min(left, right) > 6:
+            return None
+        return 'left' if left <= right else 'right'
+
+    def overlay_edge_at(self, overlay, pos):
+        rect = self.overlay_rect(overlay)
+        if not rect.contains(pos):
+            return None
+        left, right = abs(pos.x() - rect.left()), abs(pos.x() - rect.right())
+        if min(left, right) > 6:
+            return None
+        return 'left' if left <= right else 'right'
+
+    def _snap_edges_for_floating(self, *, exclude_caption_id: str = '', exclude_overlay_id: str = '') -> list[int]:
+        edges = [0, self.playhead]
+        edges.extend(m.start_frame for m in self.project.timeline_markers)
+        for clip in self.project.clips:
+            edges.extend((clip.start, clip.end))
+        for cap in self.project.captions:
+            if cap.id != exclude_caption_id:
+                edges.extend((cap.start, cap.end))
+        for ov in self.project.overlays:
+            if ov.id != exclude_overlay_id:
+                edges.extend((ov.start, ov.end))
+        return edges
 
     def paint_clip_feature_badges(self, painter, clip, rect):
         """Draw sleek studio clip badges (Compound, Beauty, Mask, Spatial Key, Effects, Interp)."""
@@ -2194,10 +2567,38 @@ class Timeline(QWidget):
         self.transition_selection = ""
         for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id), reverse=True):
             if self.overlay_rect(overlay).contains(pos):
-                self.overlay_selection = overlay.id; self.overlay_selected.emit(overlay.id); self.update(); return
+                edge = self.overlay_edge_at(overlay, pos)
+                ov_id, ov_start, ov_dur, ov_z = overlay.id, overlay.start, overlay.duration, overlay.z_order
+                self.overlay_selection = ov_id
+                self.overlay_selected.emit(ov_id)
+                if any(o.id == ov_id for o in self.project.overlays):
+                    self._overlay_drag = {
+                        'id': ov_id, 'mode': edge or 'move',
+                        'press_x': pos.x(), 'press_y': pos.y(),
+                        'orig_start': ov_start, 'orig_duration': ov_dur, 'orig_z_order': ov_z,
+                        'start': ov_start, 'duration': ov_dur, 'z_order': ov_z,
+                        'snap_frame': None, 'dragged': False,
+                    }
+                    if edge:
+                        self.setCursor(Qt.CursorShape.SizeHorCursor)
+                self.update(); return
         for caption in reversed(self.project.captions):
             if self.caption_rect(caption).contains(pos):
-                self.caption_selection = caption.id; self.caption_selected.emit(caption.id); self.update(); return
+                edge = self.caption_edge_at(caption, pos)
+                cap_id, cap_start, cap_dur, cap_layer = caption.id, caption.start, caption.duration, caption.layer
+                self.caption_selection = cap_id
+                self.caption_selected.emit(cap_id)
+                if any(c.id == cap_id for c in self.project.captions):
+                    self._caption_drag = {
+                        'id': cap_id, 'mode': edge or 'move',
+                        'press_x': pos.x(), 'press_y': pos.y(),
+                        'orig_start': cap_start, 'orig_duration': cap_dur, 'orig_layer': cap_layer,
+                        'start': cap_start, 'duration': cap_dur, 'layer': cap_layer,
+                        'snap_frame': None, 'dragged': False, 'blocked': '',
+                    }
+                    if edge:
+                        self.setCursor(Qt.CursorShape.SizeHorCursor)
+                self.update(); return
         for c in reversed(self.project.clips):
             if self.rect_for(c).contains(pos):
                 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
@@ -2360,69 +2761,222 @@ class Timeline(QWidget):
                 return
         super().wheelEvent(event)
 
+    _ASSET_MIME_SPECS = (
+        ('application/x-cutcat-effect-kind', '#b794ff', 'FX'),
+        ('application/x-cutcat-livefx-kind', '#a78bfa', 'Live FX'),
+        ('application/x-cutcat-ae-plugin', '#9b7dff', 'FX Plugin'),
+        ('application/x-cutcat-sound-id', '#4fd2e8', 'Audio'),
+        ('application/x-cutcat-sticker-id', '#f5a6d4', 'Sticker'),
+        ('application/x-cutcat-title-preset', '#f6c86e', 'Title'),
+        ('application/x-cutcat-caption-style', '#f6c86e', 'Subtitle'),
+    )
+
     def _set_media_drop_preview(self, preview):
         if self._media_drop_preview != preview:
             self._media_drop_preview = preview
             self.update()
 
+    def _set_asset_drop_preview(self, preview):
+        if self._asset_drop_preview != preview:
+            self._asset_drop_preview = preview
+            self.update()
+
     def media_drop_preview_rects(self):
         if self._media_drop_preview is None:
             return ()
-        track, spans = self._media_drop_preview
-        y = self.video_tracks_top() + self.project.track_row_index(track) * self.track_stride
-        return tuple(QRectF(88 + start * self.scale, y, max(2, duration * self.scale), self.track_stride - 10)
+        track = self._media_drop_preview[0]
+        spans = self._media_drop_preview[1]
+        kind = self._media_drop_preview[2] if len(self._media_drop_preview) >= 3 else 'video'
+        vtop = self.video_tracks_top()
+        utop = self.upper_tracks_top()
+        tbot = self.tracks_bottom()
+        if track is None:
+            y = max(self._RULER_HEIGHT + 6, utop - 36) if kind == 'video' else (tbot + 8)
+            h = 28
+        else:
+            y = vtop + self.project.track_row_index(track) * self.track_stride
+            h = self.track_stride - 10
+        return tuple(QRectF(88 + start * self.scale, y, max(2, duration * self.scale), h)
                      for start, duration in spans)
 
     def _media_drop_target(self, event):
         pos = event.position()
         vtop = self.video_tracks_top()
-        if not (pos.x() >= 88 and vtop <= pos.y() < vtop + self.track_stride * self.project.track_count):
+        if pos.x() < 88 or pos.y() < self._RULER_HEIGHT:
             return None
         ids = media_drag_ids(event.mimeData())
         if not ids:
             return None
-        track = self.project.track_at_row(int((pos.y() - vtop) / self.track_stride))
-        start = round((pos.x() - 88) / self.scale)
-        return ids, track, start
+        start = max(0, round((pos.x() - 88) / self.scale))
+        tbot = self.tracks_bottom()
+        if vtop <= pos.y() < tbot:
+            track = self.project.track_at_row(int((pos.y() - vtop) / self.track_stride))
+            return ids, track, start, False
+        # Dropping anywhere in the open blank canvas above video tracks or below audio tracks auto-creates a track.
+        return ids, None, start, True
+
+    def _matched_asset_mime(self, mime):
+        for fmt, color, tag in self._ASSET_MIME_SPECS:
+            if mime.hasFormat(fmt):
+                raw = bytes(mime.data(fmt)).decode('utf-8', errors='replace').strip()
+                if raw:
+                    return fmt, raw, color, tag
+        return None
+
+    def _asset_preview_for(self, fmt: str, color: str, tag: str, pos):
+        if pos.x() < 88 or pos.y() < self._RULER_HEIGHT:
+            return None
+        start = max(0, round((pos.x() - 88) / self.scale))
+        dur = max(12, int(round(float(self.project.fps) * 3.0)))
+        utop = self.upper_tracks_top()
+        v1_y = self.main_track_y()
+        tbot = self.tracks_bottom()
+        hover_upper_lane = self.upper_lane_at_y(pos.y()) if pos.y() < v1_y else 0
+        upper_y = max(self._RULER_HEIGHT + 6, self.upper_lane_y(hover_upper_lane) + 6)
+        if fmt in ('application/x-cutcat-effect-kind', 'application/x-cutcat-ae-plugin'):
+            y, h, lbl = upper_y, 32, tr('+ FX Track')
+        elif fmt == 'application/x-cutcat-livefx-kind':
+            y, h, lbl = v1_y + 4, self.track_stride - 12, tr('+ Live FX')
+        elif fmt == 'application/x-cutcat-sound-id':
+            if pos.y() >= tbot:
+                y, h, lbl = tbot + 8, 28, tr('+ New Audio Track')
+            else:
+                a_row = self.project.track_row_index(self.project.audio_tracks[0]) if self.project.audio_tracks else 0
+                y, h, lbl = self.video_tracks_top() + a_row * self.track_stride + 4, self.track_stride - 14, tr('+ Audio Track')
+        elif fmt == 'application/x-cutcat-sticker-id':
+            y, h, lbl = max(self._RULER_HEIGHT + 6, utop - 34) if pos.y() < utop else upper_y, 26, tr('+ Sticker')
+        else:
+            y, h, lbl = max(self._RULER_HEIGHT + 6, utop - 34) if pos.y() < utop else upper_y, 26, tr('+ Subtitle')
+        rect = QRectF(88 + start * self.scale, y, max(44.0, dur * self.scale), h)
+        return rect, color, lbl
 
     def dragEnterEvent(self, event):
         self._set_media_drop_preview(None)
-        if any(event.mimeData().hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+        self._set_asset_drop_preview(None)
+        mime = event.mimeData()
+        if any(mime.hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
             # Keep tracking when entering over a ruler or a blocked frame;
             # dragMoveEvent will supply the actual allowed/forbidden feedback.
-            if self.media_drop_plan is not None and media_drag_ids(event.mimeData()):
+            if self.media_drop_plan is not None and media_drag_ids(mime):
                 event.acceptProposedAction()
             else:
                 event.ignore()
             return
+        if self._matched_asset_mime(mime) is not None and self.asset_drop_handler is not None:
+            event.acceptProposedAction()
+            return
+        if (self.external_files_drop_handler is not None and mime.hasUrls()
+                and any(u.isLocalFile() for u in mime.urls())):
+            event.acceptProposedAction()
+            return
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
-        if any(event.mimeData().hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+        mime = event.mimeData()
+        if any(mime.hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+            self._set_asset_drop_preview(None)
             target = self._media_drop_target(event)
-            spans = self.media_drop_plan(*target) if target is not None and self.media_drop_plan else ()
+            if target is None:
+                self._set_media_drop_preview(None)
+                event.ignore()
+                return
+            ids, track, start, force_new = target
+            use_auto = (len(ids) == 1 or force_new) and self.media_auto_drop_plan is not None
+            if use_auto:
+                plan = self.media_auto_drop_plan(ids, track, start, force_new)
+                if plan is not None:
+                    resolved_track, kind, spans = plan
+                    self._set_media_drop_preview((resolved_track, spans, kind))
+                    event.acceptProposedAction()
+                    return
+                self._set_media_drop_preview(None)
+                event.ignore()
+                return
+            spans = self.media_drop_plan(ids, track, start) if (track is not None and self.media_drop_plan) else ()
             if spans:
-                self._set_media_drop_preview((target[1], spans))
+                self._set_media_drop_preview((track, spans))
                 event.acceptProposedAction()
             else:
                 self._set_media_drop_preview(None)
                 event.ignore()
             return
+        matched = self._matched_asset_mime(mime)
+        if matched is not None and self.asset_drop_handler is not None:
+            self._set_media_drop_preview(None)
+            fmt, _raw, color, tag = matched
+            preview = self._asset_preview_for(fmt, color, tag, event.position())
+            if preview is not None:
+                self._set_asset_drop_preview(preview)
+                event.acceptProposedAction()
+            else:
+                self._set_asset_drop_preview(None)
+                event.ignore()
+            return
+        if (self.external_files_drop_handler is not None and mime.hasUrls()
+                and any(u.isLocalFile() for u in mime.urls())):
+            self._set_media_drop_preview(None)
+            pos = event.position()
+            if pos.x() >= 88 and pos.y() >= self._RULER_HEIGHT:
+                start = max(0, round((pos.x() - 88) / self.scale))
+                rect = QRectF(88 + start * self.scale, self.main_track_y() + 4, max(84.0, 45 * self.scale), 34)
+                self._set_asset_drop_preview((rect, '#7dd3fc', tr('+ Import & Place')))
+                event.acceptProposedAction()
+            else:
+                self._set_asset_drop_preview(None)
+                event.ignore()
+            return
         self._set_media_drop_preview(None)
+        self._set_asset_drop_preview(None)
         super().dragMoveEvent(event)
 
     def dragLeaveEvent(self, event):
         self._set_media_drop_preview(None)
+        self._set_asset_drop_preview(None)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
         self._set_media_drop_preview(None)
-        if any(event.mimeData().hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
+        self._set_asset_drop_preview(None)
+        mime = event.mimeData()
+        if any(mime.hasFormat(fmt) for fmt in (MEDIA_MIME, MEDIA_BATCH_MIME)):
             target = self._media_drop_target(event)
-            if target is not None and self.media_drop_handler is not None and self.media_drop_handler(*target):
+            if target is None:
+                event.ignore()
+                return
+            ids, track, start, force_new = target
+            use_auto = (len(ids) == 1 or force_new) and self.media_auto_drop_handler is not None
+            if use_auto:
+                if self.media_auto_drop_handler(ids, track, start, force_new):
+                    event.acceptProposedAction()
+                else:
+                    event.ignore()
+                return
+            if track is not None and self.media_drop_handler is not None and self.media_drop_handler(ids, track, start):
                 event.acceptProposedAction()
             else:
                 event.ignore()
+            return
+        matched = self._matched_asset_mime(mime)
+        if matched is not None and self.asset_drop_handler is not None:
+            pos = event.position()
+            if pos.x() >= 88 and pos.y() >= 34:
+                fmt, payload, _color, _tag = matched
+                start = max(0, round((pos.x() - 88) / self.scale))
+                if self.asset_drop_handler(fmt, payload, start, pos):
+                    event.acceptProposedAction()
+                    return
+            event.ignore()
+            return
+        if (self.external_files_drop_handler is not None and mime.hasUrls()
+                and any(u.isLocalFile() for u in mime.urls())):
+            pos = event.position()
+            if pos.x() >= 88 and pos.y() >= 34:
+                paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+                start = max(0, round((pos.x() - 88) / self.scale))
+                if paths and self.external_files_drop_handler(paths, start):
+                    event.acceptProposedAction()
+                    return
+            event.ignore()
             return
         super().dropEvent(event)
 
@@ -2518,8 +3072,23 @@ class Timeline(QWidget):
                     raw_start, snap_frame = cand_s, cand_s
                 elif abs(cand_e - (raw_start + dur)) * self.scale <= 8:
                     raw_start, snap_frame = max(0, cand_e - dur), cand_e
-            max_row = min(MAX_FX_TRACKS - 1, max(0, self.fx_track_count()))
-            new_track = max(0, min(max_row, int((pos.y() - 34) // 44)))
+            max_row = min(MAX_FX_TRACKS - 1, max(0, self.upper_lane_count()))
+            desired_track = max(0, min(max_row, self.upper_lane_at_y(pos.y())))
+            end_f = raw_start + dur
+
+            def _fx_lane_free(t_idx: int) -> bool:
+                return not any(
+                    other.id != fd['id'] and other.track == t_idx
+                    and other.start < end_f and raw_start < other.end
+                    for other in getattr(self.project, 'effect_clips', ())
+                )
+
+            new_track = desired_track
+            if not _fx_lane_free(desired_track):
+                search = list(range(desired_track + 1, MAX_FX_TRACKS)) + list(range(0, desired_track))
+                free_t = next((t for t in search if _fx_lane_free(t)), None)
+                if free_t is not None:
+                    new_track = free_t
             fd['start'], fd['duration'], fd['track'], fd['delta'], fd['snap_frame'] = raw_start, dur, new_track, raw_start - fd['orig_start'], snap_frame
         elif fd['mode'] == 'left':
             raw_start = max(0, min(fd['orig_start'] + fd['orig_duration'] - 1, fd['orig_start'] + delta))
@@ -2543,6 +3112,116 @@ class Timeline(QWidget):
             fd['duration'] = fd['orig_duration'] + actual_delta
             fd['delta'] = actual_delta
             fd['snap_frame'] = snap_frame
+        self.update()
+
+    def _update_caption_drag(self, pos):
+        cd = self._caption_drag
+        if cd is None:
+            return
+        dx = pos.x() - cd['press_x']
+        dy = pos.y() - cd['press_y']
+        if not cd['dragged'] and abs(dx) < 4 and (cd['mode'] != 'move' or abs(dy) < 10):
+            return
+        cd['dragged'] = True
+        delta = round(dx / max(0.001, self.scale))
+        snap_frame = None
+        edges = self._snap_edges_for_floating(exclude_caption_id=cd['id']) if self.snapping_enabled else []
+        others = [c for c in self.project.captions if c.id != cd['id']]
+        if cd['mode'] == 'move':
+            raw_start = max(0, min(MAX_CAPTION_FRAME - cd['orig_duration'], cd['orig_start'] + delta))
+            dur = cd['orig_duration']
+            if self.snapping_enabled and edges and abs(dx) >= 4:
+                cand_s = min(edges, key=lambda e: abs(e - raw_start))
+                cand_e = min(edges, key=lambda e: abs(e - (raw_start + dur)))
+                if abs(cand_s - raw_start) * self.scale <= 8:
+                    raw_start, snap_frame = max(0, min(MAX_CAPTION_FRAME - dur, cand_s)), cand_s
+                elif abs(cand_e - (raw_start + dur)) * self.scale <= 8:
+                    raw_start, snap_frame = max(0, min(MAX_CAPTION_FRAME - dur, cand_e - dur)), cand_e
+            if abs(dx) < 4:
+                raw_start = cd['orig_start']
+            desired_layer = self.upper_lane_at_y(pos.y()) if abs(dy) >= 10 else cd['orig_layer']
+            end_f = raw_start + dur
+
+            def _layer_free(lyr: int) -> bool:
+                return not any(o.layer == lyr and o.start < end_f and raw_start < o.end for o in others)
+
+            if _layer_free(desired_layer):
+                cd['layer'], cd['blocked'] = desired_layer, ''
+            else:
+                search = list(range(desired_layer + 1, 8)) + list(range(desired_layer - 1, -1, -1))
+                free_lyr = next((lyr for lyr in search if _layer_free(lyr)), None)
+                if free_lyr is not None:
+                    cd['layer'], cd['blocked'] = free_lyr, ''
+                else:
+                    cd['layer'], cd['blocked'] = desired_layer, 'Captions on the subtitle track may not overlap'
+            cd['start'], cd['duration'], cd['snap_frame'] = raw_start, dur, snap_frame
+        elif cd['mode'] == 'left':
+            orig_end = cd['orig_start'] + cd['orig_duration']
+            left_limit = max((o.end for o in others if o.layer == cd['orig_layer'] and o.end <= cd['orig_start']), default=0)
+            raw_start = max(left_limit, min(orig_end - 1, cd['orig_start'] + delta))
+            if self.snapping_enabled and edges:
+                cand = min(edges, key=lambda e: abs(e - raw_start))
+                if abs(cand - raw_start) * self.scale <= 8 and left_limit <= cand < orig_end:
+                    raw_start, snap_frame = cand, cand
+            cd['start'] = raw_start
+            cd['duration'] = orig_end - raw_start
+            cd['layer'] = cd['orig_layer']
+            cd['snap_frame'] = snap_frame
+            cd['blocked'] = ''
+        else:
+            right_limit = min((o.start for o in others if o.layer == cd['orig_layer'] and o.start >= cd['orig_start'] + cd['orig_duration']),
+                              default=MAX_CAPTION_FRAME)
+            raw_end = max(cd['orig_start'] + 1, min(right_limit, cd['orig_start'] + cd['orig_duration'] + delta))
+            if self.snapping_enabled and edges:
+                cand = min(edges, key=lambda e: abs(e - raw_end))
+                if abs(cand - raw_end) * self.scale <= 8 and cd['orig_start'] < cand <= right_limit:
+                    raw_end, snap_frame = cand, cand
+            cd['start'] = cd['orig_start']
+            cd['duration'] = raw_end - cd['orig_start']
+            cd['layer'] = cd['orig_layer']
+            cd['snap_frame'] = snap_frame
+            cd['blocked'] = ''
+        self.update()
+
+    def _update_overlay_drag(self, pos):
+        od = self._overlay_drag
+        if od is None:
+            return
+        dx = pos.x() - od['press_x']
+        dy = pos.y() - od['press_y']
+        if not od['dragged'] and abs(dx) < 4 and (od['mode'] != 'move' or abs(dy) < 10):
+            return
+        od['dragged'] = True
+        delta = round(dx / max(0.001, self.scale))
+        snap_frame = None
+        edges = self._snap_edges_for_floating(exclude_overlay_id=od['id']) if self.snapping_enabled else []
+        if od['mode'] == 'move':
+            raw_start = max(0, od['orig_start'] + delta) if abs(dx) >= 4 else od['orig_start']
+            dur = od['orig_duration']
+            if self.snapping_enabled and edges and abs(dx) >= 4:
+                cand_s = min(edges, key=lambda e: abs(e - raw_start))
+                cand_e = min(edges, key=lambda e: abs(e - (raw_start + dur)))
+                if abs(cand_s - raw_start) * self.scale <= 8:
+                    raw_start, snap_frame = max(0, cand_s), cand_s
+                elif abs(cand_e - (raw_start + dur)) * self.scale <= 8:
+                    raw_start, snap_frame = max(0, cand_e - dur), cand_e
+            new_z = self.upper_lane_at_y(pos.y()) if abs(dy) >= 10 else od['orig_z_order']
+            od['start'], od['duration'], od['z_order'], od['snap_frame'] = raw_start, dur, new_z, snap_frame
+        elif od['mode'] == 'left':
+            orig_end = od['orig_start'] + od['orig_duration']
+            raw_start = max(0, min(orig_end - 1, od['orig_start'] + delta))
+            if self.snapping_enabled and edges:
+                cand = min(edges, key=lambda e: abs(e - raw_start))
+                if abs(cand - raw_start) * self.scale <= 8 and 0 <= cand < orig_end:
+                    raw_start, snap_frame = cand, cand
+            od['start'], od['duration'], od['snap_frame'] = raw_start, orig_end - raw_start, snap_frame
+        else:
+            raw_end = max(od['orig_start'] + 1, od['orig_start'] + od['orig_duration'] + delta)
+            if self.snapping_enabled and edges:
+                cand = min(edges, key=lambda e: abs(e - raw_end))
+                if abs(cand - raw_end) * self.scale <= 8 and cand > od['orig_start']:
+                    raw_end, snap_frame = cand, cand
+            od['start'], od['duration'], od['snap_frame'] = od['orig_start'], raw_end - od['orig_start'], snap_frame
         self.update()
 
     def mouseMoveEvent(self, event):
@@ -2600,6 +3279,22 @@ class Timeline(QWidget):
                 self.update()
                 return
             self._update_fx_drag(event.position())
+            return
+        if self._caption_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._caption_drag = None
+                self.unsetCursor()
+                self.update()
+                return
+            self._update_caption_drag(event.position())
+            return
+        if self._overlay_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._overlay_drag = None
+                self.unsetCursor()
+                self.update()
+                return
+            self._update_overlay_drag(event.position())
             return
         if self.marquee_origin is not None:
             if event.buttons() & Qt.MouseButton.LeftButton:
@@ -2660,6 +3355,14 @@ class Timeline(QWidget):
             return
         for ec in reversed(getattr(self.project, 'effect_clips', ())):
             if self.effect_clip_edge_at(ec, event.position()) is not None:
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+                return
+        for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id), reverse=True):
+            if self.overlay_edge_at(overlay, event.position()) is not None:
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+                return
+        for caption in reversed(self.project.captions):
+            if self.caption_edge_at(caption, event.position()) is not None:
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
                 return
         for clip in reversed(self.project.clips):
@@ -2735,6 +3438,28 @@ class Timeline(QWidget):
             elif fd['delta']:
                 self.effect_clip_trimmed.emit(fd['id'], fd['mode'], fd['delta'])
             return
+        if self._caption_drag is not None:
+            self._update_caption_drag(event.position())
+            cd = self._caption_drag
+            self._caption_drag = None
+            self.unsetCursor()
+            self.update()
+            if (cd.get('dragged') and not cd.get('blocked')
+                    and (cd['start'], cd['duration'], cd['layer'])
+                    != (cd['orig_start'], cd['orig_duration'], cd['orig_layer'])):
+                self.caption_drag_committed.emit(cd['id'], int(cd['start']), int(cd['duration']), int(cd['layer']))
+            return
+        if self._overlay_drag is not None:
+            self._update_overlay_drag(event.position())
+            od = self._overlay_drag
+            self._overlay_drag = None
+            self.unsetCursor()
+            self.update()
+            if (od.get('dragged')
+                    and (od['start'], od['duration'], od['z_order'])
+                    != (od['orig_start'], od['orig_duration'], od['orig_z_order'])):
+                self.overlay_drag_committed.emit(od['id'], int(od['start']), int(od['duration']), int(od['z_order']))
+            return
         if self.marquee_origin is not None:
             rect = self.marquee_rect
             self.cancel_marquee()
@@ -2770,7 +3495,10 @@ class Timeline(QWidget):
             return
         if gesture.error or not gesture.candidates:
             return
-        if self._magnetic_drag(gesture):
+        if gesture.create_new_track:
+            candidate = gesture.candidates[0]
+            self.moved_to_new_track.emit(candidate.id, candidate.start, gesture.create_new_track)
+        elif self._magnetic_drag(gesture):
             if gesture.delta:
                 self.magnetic_moved.emit(gesture.anchor_id, gesture.delta)
         elif len(gesture.clip_ids) > 1:
@@ -3100,7 +3828,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.apple_log_import_badge.setWordWrap(True)
         self.apple_log_import_badge.setToolTip(tr('Explicit assignment, not camera detection. Tested synthetic inputs only; no Apple Log 2 or manufacturer LUT matching claim.'))
         drawer_target.addWidget(self.apple_log_import_badge)
-        media_help = QLabel(tr('Double-click to append.\nDrop local files to import.'))
+        media_help = QLabel(tr('Double-click to preview · Drag to timeline.\nDrop local files to import.'))
         media_help.setStyleSheet('color: #6B7187; font-size: 8pt; padding: 0 2px;')
         media_help.setWordWrap(True)
         drawer_target.addWidget(media_help)
@@ -3266,7 +3994,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         view_layout.addWidget(self.monitor_controls_bar)
         # Keep preview_label live for programmatic/tooltip/status inspection without cluttering cinema canvas
         self.preview_label = PreviewStatusLabel(tr('Import and add a clip to begin.')); self.preview_label.setProperty('secondaryText', True); self.preview_label.hide(); view_layout.addWidget(self.preview_label)
-        self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); self.scopes.hide(); view_layout.addWidget(self.scopes, 3)
+        self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); self.scopes.hide(); view_layout.addWidget(self.scopes, 4)
         self.main_split.addWidget(viewer)
         class _StudioInspectorTabs(QTabWidget):
             """Pure Right Property Inspector host; routes legacy Left Library panel calls cleanly."""
@@ -3374,6 +4102,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.snapping_button.setChecked(True)
         self.snapping_button.setToolTip(tr('Snapping on'))
         timeline_head.addWidget(self.snapping_button)
+        self.magnetic_button = self._button(tr('Magnetic'), self._toggle_magnetic_button)
+        self.magnetic_button.setObjectName('timelineChip')
+        self.magnetic_button.setCheckable(True)
+        self.magnetic_button.setChecked(False)
+        self.magnetic_button.setToolTip(tr('Magnetic main track V1: drag V1 clips to close gaps and move attached layers together'))
+        timeline_head.addWidget(self.magnetic_button)
         self.add_video_track_button = self._button('+V', self.add_video_track_ui)
         self.add_video_track_button.setObjectName('timelineChip')
         self.add_video_track_button.setToolTip(tr('Add video track'))
@@ -3453,7 +4187,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.keyframe_dock = UnifiedKeyframeDock(self, timeline_panel)
         self.keyframe_dock.hide()
         timeline_layout.addWidget(self.keyframe_dock)
-        self.timeline = Timeline(); self.timeline.sticker_names = {self.sticker_choice.itemData(i): self.sticker_choice.itemText(i) for i in range(self.sticker_choice.count())}; self.timeline.overlay_selected.connect(self.select_overlay); self.timeline.caption_selected.connect(self.select_caption); self.timeline.selected.connect(self.select_clip); self.timeline.seeked.connect(self.seek_frame); self.timeline.moved.connect(self.move_clip)
+        self.timeline = Timeline(); self.timeline.sticker_names = {self.sticker_choice.itemData(i): self.sticker_choice.itemText(i) for i in range(self.sticker_choice.count())}; self.timeline.overlay_selected.connect(self.select_overlay); self.timeline.caption_selected.connect(self.select_caption); self.timeline.selected.connect(self.select_clip); self.timeline.seeked.connect(self.seek_frame); self.timeline.moved.connect(self.move_clip); self.timeline.moved_to_new_track.connect(self.move_clip_to_new_track_ui); self.timeline.caption_drag_committed.connect(self.on_timeline_caption_drag); self.timeline.overlay_drag_committed.connect(self.on_timeline_overlay_drag)
         self.build_video_transition_controls(timeline_head)
         self.timeline.transition_selected.connect(self.select_video_transition)
         self.timeline.edit_context = lambda: (self.editor, self.revision)
@@ -3487,11 +4221,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         from .smart_render_cache import SmartRenderCacheController
         self.smart_cache_controller = SmartRenderCacheController(parent=self)
         self.smart_cache_controller.spans_changed.connect(self.timeline.set_smart_cache_spans)
+        self.smart_cache_controller.status_message.connect(lambda msg: self.statusBar().showMessage(msg, 4500))
         self.timeline.roll_tool_committed.connect(self.on_timeline_roll_tool)
         self.timeline.slip_tool_committed.connect(self.on_timeline_slip_tool)
         self.timeline.slide_tool_committed.connect(self.on_timeline_slide_tool)
         self.timeline.media_drop_handler = self._drop_media_on_timeline
         self.timeline.media_drop_plan = self._preview_media_on_timeline
+        self.timeline.media_auto_drop_plan = self._preview_media_auto_on_timeline
+        self.timeline.media_auto_drop_handler = self._drop_media_auto_on_timeline
+        self.timeline.asset_drop_handler = self._drop_asset_on_timeline
+        self.timeline.external_files_drop_handler = self._drop_external_files_on_timeline
         self.timeline_scroll = QScrollArea(); self.timeline_scroll.setWidget(self.timeline); self.timeline_scroll.setWidgetResizable(True); self.timeline_scroll.setMinimumHeight(100)
         self.audio_meter = AudioLevelMeter()
         self.audio_meter.attach_player(self.player)
@@ -3609,6 +4348,198 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if len(clips) > 1:
             self._apply_marquee_selection([c.id for c in clips])
         return True
+
+    def _preview_media_auto_on_timeline(
+        self, ids: tuple[str, ...], track: int | None, start: int, force_new: bool = False
+    ):
+        if self.closing or not self._preview_tab_is_current():
+            return None
+        try:
+            return self.editor.plan_auto_media_drop(ids, track, start, force_new_track=force_new)
+        except ValueError:
+            return None
+
+    def _drop_media_auto_on_timeline(
+        self, ids: tuple[str, ...], track: int | None, start: int, force_new: bool = False
+    ) -> bool:
+        if self.closing or not self._preview_tab_is_current():
+            return False
+        was_auto = bool(getattr(self.project, 'auto_match_first_clip', False))
+        prev_spec = (self.project.width, self.project.height, self.project.fps_num, self.project.fps_den)
+        prev_tracks = (len(self.project.video_tracks), len(self.project.audio_tracks))
+        try:
+            clips = self.editor.add_media_run_auto_track(ids, track, start, force_new_track=force_new)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr(str(exc)), 8000)
+            return False
+        self.changed()
+        self._notify_auto_matched_format(was_auto, prev_spec)
+        self.select_clip(clips[0].id)
+        if len(clips) > 1:
+            self._apply_marquee_selection([c.id for c in clips])
+        new_tracks = (len(self.project.video_tracks), len(self.project.audio_tracks))
+        if new_tracks != prev_tracks:
+            kind = tr('video') if new_tracks[0] > prev_tracks[0] else tr('audio')
+            self.statusBar().showMessage(tr('Automatically created a new {kind} track and placed clip.', kind=kind), 4500)
+        return True
+
+    def _drop_asset_on_timeline(self, fmt: str, payload: str, start: int, pos) -> bool:
+        """Accept direct drags from Effects, Live FX, Plugins, Sounds, Stickers, and Captions/Titles onto the timeline."""
+        if self.closing or not self._preview_tab_is_current():
+            return False
+        fps = max(1.0, float(self.project.fps))
+        default_dur = max(1, int(round(fps * 3.0)))
+        start = max(0, int(start))
+
+        if fmt == 'application/x-cutcat-effect-kind':
+            effect = self._default_effect_for_kind(payload)
+            label = tr(self._card_label(payload)) if hasattr(self, '_card_label') else payload
+            pref_track = self.timeline.upper_lane_at_y(pos.y()) if pos.y() < self.timeline.main_track_y() else 0
+            ec = self.edit(lambda: self.editor.add_effect_clip([effect], start=start, duration=default_dur, track=pref_track, name=label))
+            if ec is not None:
+                self.select_effect_track_clip(ec.id)
+                self.statusBar().showMessage(tr('Dropped effect "{name}" onto FX track.', name=label), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-livefx-kind':
+            target_clip = None
+            for c in reversed(self.project.clips):
+                if self.project.is_video_track(c.track) and self.timeline.rect_for(c).contains(pos):
+                    target_clip = c
+                    break
+            if target_clip is None:
+                target_clip = next(
+                    (c for c in self.project.clips if self.project.is_video_track(c.track) and c.start <= start < c.end),
+                    None,
+                )
+            if target_clip is None:
+                target_clip = self.selected_parameter_clip()
+            if target_clip is None or not self.project.is_video_track(target_clip.track):
+                self.statusBar().showMessage(tr('Drop a Live FX card onto a video clip on the timeline.'), 5000)
+                return False
+            from .live_fx_stack import LiveFxNode, LiveFxStack
+            stk = copy.deepcopy(target_clip.live_fx_stack) if target_clip.live_fx_stack is not None else LiveFxStack()
+            stk = LiveFxStack(nodes=(*stk.nodes, LiveFxNode(kind=payload)))
+            updated = self.edit(lambda: self.editor.update_clip(target_clip.id, live_fx_stack=stk))
+            if updated is not None:
+                self.select_clip(target_clip.id)
+                self.statusBar().showMessage(tr('Mounted Live FX "{kind}" onto clip.', kind=payload), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-ae-plugin':
+            entry = next((e for e in getattr(self, '_ae_plugins', ()) if getattr(e, 'id', '') == payload or getattr(e, 'name', '') == payload), None)
+            if entry is None:
+                return False
+            from .ae_plugins import build_clip_effects_for_plugin
+            from .i18n import get_locale
+            fx_list = build_clip_effects_for_plugin(entry)
+            if not fx_list:
+                self.open_ae_bridge_dialog(highlight_plugin=entry)
+                return True
+            label = entry.name_zh if get_locale() == 'zh-CN' else entry.name
+            ec = self.edit(lambda: self.editor.add_effect_clip(fx_list, start=start, duration=default_dur, name=label, color='#7c6bff'))
+            if ec is not None:
+                self.select_effect_track_clip(ec.id)
+                self.statusBar().showMessage(tr('Dropped plugin "{name}" onto FX track.', name=label), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-sound-id':
+            from .i18n import get_locale
+            from .sound_library import builtin_sounds, extended_builtin_sounds, verify_sound
+            from .sound_sources import SOURCE_FIELDS
+            entries = []
+            for loader in (builtin_sounds, extended_builtin_sounds):
+                try:
+                    entries.extend(loader())
+                except (ValueError, OSError):
+                    continue
+            entry = next((e for e in entries if e.id == payload), None)
+            if entry is None:
+                return False
+            try:
+                verify_sound(entry)
+            except Exception as exc:
+                self.statusBar().showMessage(tr_error(exc), 6000)
+                return False
+            label = entry.name_zh if get_locale() == 'zh-CN' else entry.name_en
+            media = Media(
+                uuid.uuid4().hex, str(entry.path), label, entry.duration,
+                has_video=False, has_audio=True,
+                sound_provenance=SoundProvenance(
+                    entry.id, entry.origin, entry.license,
+                    entry.source_sha256, entry.sha256, entry.sample_rate, entry.sample_count,
+                    **{fld: getattr(entry, fld) for fld in SOURCE_FIELDS},
+                ),
+            )
+            force_new_audio = bool(pos.y() >= self.timeline.tracks_bottom())
+            clip = self.edit(lambda: self.editor.add_sound_clip_auto_track(media, start, force_new_track=force_new_audio))
+            if clip is not None:
+                self.select_clip(clip.id)
+                self.statusBar().showMessage(tr('Dropped sound "{name}" onto audio track.', name=label), 4500)
+                return True
+            return False
+
+        if fmt == 'application/x-cutcat-sticker-id':
+            idx = self.sticker_choice.findData(payload)
+            if idx >= 0:
+                self.sticker_choice.setCurrentIndex(idx)
+            prev_ph = self.timeline.playhead
+            self.timeline.playhead = start
+            try:
+                self.add_original_sticker()
+            finally:
+                self.timeline.playhead = prev_ph
+            return True
+
+        if fmt in ('application/x-cutcat-title-preset', 'application/x-cutcat-caption-style'):
+            end_f = start + default_dur
+            pref_layer = self.timeline.upper_lane_at_y(pos.y()) if pos.y() < self.timeline.main_track_y() else 0
+            chosen_layer = pref_layer
+            for layer in (*range(pref_layer, 8), *range(0, pref_layer)):
+                if not any(cap.layer == layer and start < cap.end and cap.start < end_f for cap in self.project.captions):
+                    chosen_layer = layer
+                    break
+            text = tr('New title')
+            if fmt == 'application/x-cutcat-title-preset':
+                tpl = getattr(self, '_fancy_title_map', {}).get(payload)
+                if tpl is not None:
+                    text = tr(tpl.name)
+            cap = self.edit(lambda: self.editor.add_caption(start, default_dur, text, layer=chosen_layer))
+            if cap is not None:
+                self.select_caption(cap.id)
+                self.statusBar().showMessage(tr('Dropped subtitle onto timeline at layer {layer}.', layer=chosen_layer), 4500)
+                return True
+            return False
+
+        return False
+
+    def _drop_external_files_on_timeline(self, paths: list[str], start: int) -> bool:
+        """Drop local files from Explorer directly onto the timeline: fast-import then auto-place."""
+        if not paths or self.closing or self.import_job:
+            return False
+        before_ids = {m.id for m in self.project.media}
+        self.import_paths(paths)
+        job = getattr(self, 'import_job', None)
+        if job is not None and hasattr(job, 'finished'):
+            target_start = max(0, int(start))
+
+            def _after_import():
+                new_ids = tuple(m.id for m in self.project.media if m.id not in before_ids)
+                if not new_ids:
+                    return
+                v_ids = tuple(mid for mid in new_ids if any(m.id == mid and m.has_video for m in self.project.media))
+                a_ids = tuple(mid for mid in new_ids if any(m.id == mid and m.has_audio and not m.has_video for m in self.project.media))
+                if v_ids:
+                    self._drop_media_auto_on_timeline(v_ids, None, target_start, False)
+                if a_ids:
+                    self._drop_media_auto_on_timeline(a_ids, None, target_start, False)
+
+            job.finished.connect(lambda: QTimer.singleShot(0, _after_import))
+            return True
+        return False
 
     def _sync_canvas_preset_combo(self):
         from .project_specs import infer_aspect_label, infer_resolution_key
@@ -3859,7 +4790,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return
         self.timeline._min_fx_tracks = current + 1
         self.timeline.refresh_track_lock_buttons()
-        self.timeline.setMinimumHeight(self.timeline.timeline_content_bottom() + 10)
+        self.timeline.setMinimumHeight(self.timeline.min_content_height())
         self.timeline.update()
         self.open_asset_panel(self.clip_effects_panel)
         self.statusBar().showMessage(tr('Added FX track {idx} above video tracks — add any effect and drag edges to stretch.', idx=current + 1), 5000)
@@ -3874,7 +4805,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if ec is not None:
             self.select_effect_track_clip(ec.id)
             self.timeline.refresh_track_lock_buttons()
-            self.timeline.setMinimumHeight(self.timeline.timeline_content_bottom() + 10)
+            self.timeline.setMinimumHeight(self.timeline.min_content_height())
             self.timeline.update()
             self.edit_adjustment_layer_ui(ec.id)
 
@@ -3924,7 +4855,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def move_effect_clip_ui(self, ec_id: str, start: int, track: int):
         ec = next((item for item in getattr(self.project, 'effect_clips', ()) if item.id == ec_id), None)
         if ec is not None and (ec.start, ec.track) != (start, track):
-            self.edit(lambda: self.editor.move_effect_clip(ec_id, start, track))
+            self.edit(lambda: self.editor.move_effect_clip(ec_id, start, track, auto_stack=True))
 
     def trim_effect_clip_ui(self, ec_id: str, edge: str, delta: int):
         if delta:
@@ -7001,6 +7932,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
     def select_clip(self, cid):
         if hasattr(self, "invalidate_review_selection"): self.invalidate_review_selection()
+        if (cid and hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None
+                and getattr(self, '_layout_mode', 'standard') != 'dual_screen'
+                and not self.docked_source_monitor.isHidden()):
+            self.docked_source_monitor.dismiss_preview()
         self.active_selection_type = "clip"
         self.effect_clip_selection = ""
         self.timeline.effect_clip_selection = ""
@@ -7126,7 +8061,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return
         ids = self.selected_clip_ids
         if ids and self.active_selection_type == 'clip':
-            self.edit(lambda: self.editor.delete_clips(ids))
+            self.edit(lambda: self.editor.delete_clips_and_prune(ids))
             self.refresh()
 
     def ripple_delete_selected(self):
@@ -7137,15 +8072,59 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.refresh()
 
     def _toggle_magnetic(self, enabled):
+        flag = bool(enabled)
         self.timeline.cancel_move()
-        self.timeline.magnetic_enabled = bool(enabled)
-        if enabled:
+        self.timeline.magnetic_enabled = flag
+        if hasattr(self, 'magnetic_button'):
+            self.magnetic_button.blockSignals(True)
+            self.magnetic_button.setChecked(flag)
+            self.magnetic_button.blockSignals(False)
+        self.timeline.update()
+        if flag:
             self.statusBar().showMessage(self.magnetic_action.toolTip(), 9000)
+
+    def _toggle_magnetic_button(self):
+        flag = bool(self.magnetic_button.isChecked())
+        if hasattr(self, 'magnetic_action') and self.magnetic_action.isChecked() != flag:
+            self.magnetic_action.setChecked(flag)
+        else:
+            self._toggle_magnetic(flag)
 
     def move_clip(self, cid, start, track):
         clip = next((c for c in self.project.clips if c.id == cid), None)
         if clip is not None and (clip.start, clip.track) != (start, track):
-            self.edit(lambda: self.editor.move_clip(cid, start, track))
+            self.edit(lambda: self.editor.move_clip_smart(cid, start, track))
+
+    def move_clip_to_new_track_ui(self, cid: str, start: int, kind: str):
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None:
+            return
+        moved = self.edit(lambda: self.editor.move_clip_to_new_track(cid, int(start), str(kind)))
+        if moved is not None:
+            if kind == 'video':
+                self.statusBar().showMessage(
+                    tr('Auto-created Video Track V{n} (1 Undo).', n=len(self.project.video_tracks)), 4000)
+            else:
+                self.statusBar().showMessage(
+                    tr('Auto-created Audio Track A{n} (1 Undo).', n=len(self.project.audio_tracks)), 4000)
+
+    def on_timeline_caption_drag(self, cid: str, start: int, duration: int, layer: int):
+        cap = next((c for c in self.project.captions if c.id == cid), None)
+        if cap is None:
+            return
+        if (cap.start, cap.duration, cap.layer) == (start, duration, layer):
+            return
+        self.edit(lambda: self.editor.update_caption(cid, start=int(start), duration=int(duration), layer=int(layer)))
+        self.select_caption(cid)
+
+    def on_timeline_overlay_drag(self, oid: str, start: int, duration: int, z_order: int):
+        ov = next((o for o in self.project.overlays if o.id == oid), None)
+        if ov is None:
+            return
+        if (ov.start, ov.duration, ov.z_order) == (start, duration, z_order):
+            return
+        self.edit(lambda: self.editor.update_overlay(oid, start=int(start), duration=int(duration), z_order=int(z_order)))
+        self.select_overlay(oid)
 
     def move_selected_clips(self, ids, delta):
         if delta and tuple(ids) == self.selected_clip_ids and self.active_selection_type == 'clip':
@@ -8488,7 +9467,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.restore_source_audio_selection(audio_before)
             if not self.selected_clip_ids:
                 restored_ids = [c.id for c in self.project.clips if c.id not in before_clip_ids]
-                if restored_ids:
+                if len(restored_ids) == 1 and not any(restored_ids[0] in g.clip_ids for g in self.project.clip_groups):
                     self.select_clip(restored_ids[0])
 
     def undo(self):
@@ -8544,6 +9523,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             bar.setValue(round(x - width * 0.5))
 
     def seek_frame(self, frame):
+        if (hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None
+                and getattr(self, '_layout_mode', 'standard') != 'dual_screen'
+                and not self.docked_source_monitor.isHidden() and self.project.clips):
+            self.docked_source_monitor.dismiss_preview()
         frame = max(0, min(max(0, self.project.duration_frames - 1), int(frame)))
         moved = frame != self.timeline.playhead
         self.display_playhead(frame)
@@ -8655,6 +9638,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def toggle_play(self):
         self._preview_autoplay = None
         stop_source_audition(self)
+        if hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None:
+            if getattr(self, '_layout_mode', 'standard') != 'dual_screen' and not self.docked_source_monitor.isHidden():
+                self.docked_source_monitor.dismiss_preview()
+            else:
+                self.docked_source_monitor.stop()
         self.sound_audition.stop()
         if self.preview_revision != self.revision or self.loaded_preview_mode != self.preview_mode:
             if self._monitor_play_kind():
@@ -9358,6 +10346,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.preview_paths.clear()
         self.scopes.clear()
         self.preview_label.setText(tr(self._unrendered_preview_hint()))
+        if hasattr(self, 'smart_cache_controller') and self.smart_cache_controller is not None:
+            self.smart_cache_controller.on_project_changed(self.project)
         try:
             self.record_current_project_in_library(mark_opened=True)
         except OSError:

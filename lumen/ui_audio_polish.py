@@ -274,6 +274,56 @@ def build_audio_polish_controls(window, aform):
     aform.addRow(fi_row)
     aform.addRow(fo_row)
 
+    # ── 2b. Audio Playback Speed (0.25× – 4.0× pitch-preserved fast/slow-mo) ──
+    aform.addRow(_section_label('Audio Speed · Fast / Slow'))
+    window.audio_speed_pills = {}
+    for row_specs in (
+        (('0.5×', '0.5'), ('0.75×', '0.75'), ('1.0×', '1'), ('1.25×', '1.25')),
+        (('1.5×', '1.5'), ('2.0×', '2'), ('3.0×', '3'), ('4.0×', '4')),
+    ):
+        sp_row = QWidget()
+        spl = QHBoxLayout(sp_row)
+        spl.setContentsMargins(0, 0, 0, 0)
+        spl.setSpacing(3)
+        for lbl_txt, rate_str in row_specs:
+            pill = QPushButton(lbl_txt)
+            pill.setObjectName('soundCatChip')
+            pill.setCheckable(True)
+            pill.setMinimumWidth(0)
+            pill.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.setToolTip(tr('Set audio clip playback speed to {rate}× (pitch-preserved)', rate=rate_str))
+            pill.clicked.connect(lambda _checked=False, r=rate_str: _apply_audio_speed_value(window, r))
+            spl.addWidget(pill, 1)
+            window.audio_speed_pills[rate_str] = pill
+        aform.addRow(sp_row)
+
+    speed_sl_row = QWidget()
+    ssl = QHBoxLayout(speed_sl_row); ssl.setContentsMargins(0, 1, 0, 1); ssl.setSpacing(6)
+    window.audio_speed_slider = ResolveSliderBar(0.25, 4.0, 1.0, step=0.05, accent='#2DD4BF')
+    window.audio_speed_slider.setAccessibleName(tr('Audio playback speed'))
+    window.audio_speed_readout = QLabel('1.00×')
+    window.audio_speed_readout.setFixedWidth(54)
+    window.audio_speed_readout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    window.audio_speed_readout.setStyleSheet(
+        'background: #161922; border: 1px solid #232836; border-radius: 5px;'
+        ' color: #D8DDF0; font-size: 8pt; padding: 1px 3px;'
+    )
+    window.audio_speed_slider.previewed.connect(
+        lambda v: window.audio_speed_readout.setText(f'{float(v):.2f}×')
+    )
+    window.audio_speed_slider.committed.connect(
+        lambda v: _apply_audio_speed_value(window, f'{float(v):.2f}')
+    )
+    window.audio_speed_ramp_btn = window._button(tr('Curve…'), window.open_speed_ramp_dialog)
+    window.audio_speed_ramp_btn.setObjectName('soundCatChip')
+    window.audio_speed_ramp_btn.setFixedWidth(54)
+    window.audio_speed_ramp_btn.setToolTip(tr('Speed Ramp Curve…'))
+    ssl.addWidget(window.audio_speed_slider, 1)
+    ssl.addWidget(window.audio_speed_readout)
+    ssl.addWidget(window.audio_speed_ramp_btn)
+    aform.addRow(speed_sl_row)
+
     # ── 3. Smart Audio 2x2 Action Cards (Screen B exact layout!) ──
     aform.addRow(_section_label('Smart Audio'))
     cards_box = QWidget()
@@ -473,6 +523,23 @@ def _apply_gain_value(window, val: float):
     window.gain.setValue(float(val))
 
 
+def _apply_audio_speed_value(window, rate_text: str):
+    from fractions import Fraction
+    from .timing import parse_speed
+    clip = window.selected_parameter_clip()
+    if clip is None or window.project.is_track_edit_locked(clip.track):
+        return
+    try:
+        rate = parse_speed(str(rate_text).strip())
+    except ValueError:
+        try:
+            rate = parse_speed(Fraction(str(round(float(rate_text), 3))).limit_denominator(100))
+        except Exception:
+            return
+    if rate != clip.speed:
+        window.edit(lambda: window.editor.set_clip_speed(clip.id, rate))
+
+
 def _apply_gain_preset(window):
     val = window.audio_gain_preset.currentData()
     if val is None:
@@ -656,6 +723,19 @@ def refresh_audio_polish_controls(window, clip, media):
         window.audio_fade_out_slider.setEnabled(has_audio)
         window.audio_fade_out_slider.set_value(min(5.0, fo_sec))
         window.audio_fade_out_readout.setText(f'{fo_sec:.1f}s')
+    if hasattr(window, 'audio_speed_slider'):
+        speed_editable = bool(has_audio and clip is not None and not window.project.is_track_edit_locked(clip.track))
+        spd_val = float(clip.speed) if clip is not None else 1.0
+        window.audio_speed_slider.setEnabled(speed_editable)
+        window.audio_speed_slider.set_value(max(0.25, min(4.0, spd_val)))
+        window.audio_speed_readout.setText(f'{spd_val:.2f}×')
+        if hasattr(window, 'audio_speed_ramp_btn'):
+            window.audio_speed_ramp_btn.setEnabled(speed_editable)
+        for rate_str, pill in getattr(window, 'audio_speed_pills', {}).items():
+            pill.setEnabled(speed_editable)
+            pill.blockSignals(True)
+            pill.setChecked(speed_editable and abs(spd_val - float(rate_str)) < 0.01)
+            pill.blockSignals(False)
     for btn in (window.audio_gain_preset, window.audio_fade_half_btn,
                 window.audio_fade_one_btn, window.audio_fade_clear_btn,
                 window.audio_normalize_btn, window.audio_beat_btn, window.audio_silence_btn):

@@ -106,7 +106,8 @@ def test_language_switch_preserves_staged_shape_and_explains_math_cost(window, a
         assert w.effect_radius_label.text() == ('暗角半径' if language == 'zh-CN' else 'Vignette radius')
         assert w.effect_feather_label.text() == ('暗角羽化' if language == 'zh-CN' else 'Vignette feather')
         assert ('向内' if language == 'zh-CN' else 'inward') in w.effect_feather.toolTip()
-        assert 'CPU' in w.effect_vignette_note.toolTip() and 'DaVinci Resolve' in w.effect_vignette_note.toolTip()
+        assert 'CPU' in w.effect_vignette_note.toolTip()
+        assert ('物理镜头' if language == 'zh-CN' else 'physical lens') in w.effect_vignette_note.toolTip().lower()
         assert ('可能改变颜色' if language == 'zh-CN' else 'can change color') in w.effect_vignette_note.toolTip()
         assert ('实时' if language == 'zh-CN' else 'live preview') in w.effect_vignette_note.toolTip()
         for source, translation in ERROR_ZH_CN.items():

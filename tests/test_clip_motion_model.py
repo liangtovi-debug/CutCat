@@ -96,6 +96,7 @@ def test_frozen_exact_key_schema_bounded_owned_container_and_revalidation():
     assert names[names.index('motion_keyframes'):] == [
         'motion_keyframes', 'source_audio_enabled', 'audio_mix_anchor',
         'audio_gain_keyframes', 'frame_interpolation', 'beauty', 'mask', 'spatial_key',
+        'audio_fx_rack', 'motion_blur_shutter', 'enabled', 'color_label', 'optics', 'live_fx_stack',
     ]
     with pytest.raises(FrozenInstanceError): clip.motion_keyframes[0].frame = 0
     assert ClipMotionKeyframe.from_dict(clip.motion_keyframes[0].to_dict()) == clip.motion_keyframes[0]

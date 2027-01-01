@@ -8,14 +8,19 @@ Exposes validated CutCat video-editing tools to:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import copy
 from fractions import Fraction
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
+import os
 from pathlib import Path
 import re
 import sys
 import threading
+import time
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -35,7 +40,11 @@ from . import scene_tools
 
 
 MCP_PROTOCOL_VERSION = '2024-11-05'
-SERVER_INFO = {'name': 'cutcat-studio-mcp', 'version': '1.0.0'}
+SERVER_INFO = {'name': 'cutcat-studio-mcp', 'version': '1.1.0'}
+MCP_SESSION_HEADER = 'Mcp-Session-Id'
+MCP_SESSION_TTL_SECONDS = 24 * 60 * 60
+_MAX_MCP_SESSIONS = 256
+MCP_LOGGER = logging.getLogger('cutcat.mcp')
 _BLOCKED_MCP_CLIENT_RE = re.compile(r'(?:claude|anthropic)', re.IGNORECASE)
 _BLOCKED_MCP_CLIENT_ERROR = {
     'code': -32003,
@@ -121,7 +130,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'set_clip_speed',
-        'description': 'Set playback speed (0.25x to 4x) and optional frame interpolation (none, blend, optical_flow) on a video clip.',
+        'description': 'Set playback speed (0.25x to 4x) on a video or audio clip, plus optional frame interpolation (none, blend, optical_flow) on video clips.',
         'inputSchema': {
             'type': 'object',
             'properties': {
@@ -226,6 +235,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 'layer': {'type':'integer', 'minimum':0, 'maximum':7, 'default':0},
                 'start_seconds': {'type': 'number', 'default': 0.0},
                 'duration_seconds': {'type': 'number', 'default': 3.0},
+                'font_family': {'type': 'string'},
+                'font_directory': {'type': 'string'},
             },
             'required': ['text'],
         },
@@ -267,6 +278,91 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     *scene_tools.TOOLS,
     {
+        'name': 'get_mcp_capabilities',
+        'description': 'Return the versioned CutCat MCP capability manifest, supported domains, session header, and safety protocol parameters.',
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'import_media',
+        'description': 'Import one or more local video or audio files (or local folders) directly into the CutCat Media Bin without opening a file dialog. Rejects URLs and network shares.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 32},
+                'input_encoding': {'type': 'string', 'enum': ['rec709', 'apple_log_bt2020'], 'default': 'rec709'},
+            },
+            'required': ['paths'],
+        },
+    },
+    {
+        'name': 'list_sound_library',
+        'description': 'Search or list CutCat built-in CC0 sound effects and audio assets without opening a file chooser.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'query': {'type': 'string'},
+                'category': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200, 'default': 50},
+            },
+        },
+    },
+    {
+        'name': 'insert_builtin_sound',
+        'description': 'Verify and place a built-in sound effect from list_sound_library directly onto an audio timeline track.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'sound_id': {'type': 'string'},
+                'track': {'type': 'integer', 'default': 2},
+                'start_seconds': {'type': 'number', 'minimum': 0.0, 'default': 0.0},
+                'append': {'type': 'boolean', 'default': False},
+                'gain_db': {'type': 'number', 'minimum': -60.0, 'maximum': 12.0},
+            },
+            'required': ['sound_id'],
+        },
+    },
+    {
+        'name': 'save_project',
+        'description': 'Save the active CutCat project atomically to a local .lumen file without opening a save dialog, returning a SHA-256 receipt.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'path': {'type': 'string'},
+                'overwrite': {'type': 'boolean', 'default': False},
+            },
+        },
+    },
+    {
+        'name': 'open_project',
+        'description': 'Open an existing local .lumen project file directly in CutCat without opening a file picker.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {'path': {'type': 'string'}},
+            'required': ['path'],
+        },
+    },
+    {
+        'name': 'export_video',
+        'description': 'Render and export the current timeline non-destructively to a new local MP4 or MOV file without opening an export dialog, returning file size and SHA-256 receipt.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'output_path': {'type': 'string'},
+                'profile': {
+                    'type': 'string',
+                    'enum': ['h264_8bit', 'h264_hw_8bit', 'hevc_8bit', 'hevc_hw_8bit', 'av1_8bit', 'prores_422_hq_10bit'],
+                    'default': 'h264_8bit',
+                },
+                'width': {'type': 'integer', 'minimum': 32, 'maximum': 7680},
+                'height': {'type': 'integer', 'minimum': 32, 'maximum': 7680},
+                'fps': {'type': 'number', 'minimum': 1.0, 'maximum': 120.0},
+                'bitrate_tier': {'type': 'string', 'enum': ['auto', 'low', 'recommended', 'high'], 'default': 'auto'},
+                'video_bitrate_kbps': {'type': 'integer', 'minimum': 100, 'maximum': 200000},
+            },
+            'required': ['output_path'],
+        },
+    },
+    {
         'name': 'undo',
         'description': 'Undo the last CutCat timeline edit.',
         'inputSchema': {'type': 'object', 'properties': {}},
@@ -297,8 +393,64 @@ class CutCatMCPHandler:
         self._movie_planner = movie_planner
         self._invoke = main_thread_invoker
         self._blocked_client = False
+        self._session_lock = threading.RLock()
+        self._sessions: OrderedDict[str, float] = OrderedDict()
         self.idempotency = IdempotencyLedger()
         self.tool_tasks = ToolTaskBridge()
+
+    def create_session(self) -> str:
+        """Create a bounded MCP session identifier."""
+        sid = uuid4().hex
+        now = time.time()
+        with self._session_lock:
+            self._sessions[sid] = now
+            self._sessions.move_to_end(sid)
+            while len(self._sessions) > _MAX_MCP_SESSIONS:
+                self._sessions.popitem(last=False)
+        return sid
+
+    def has_session(self, session_id: str | None) -> bool:
+        if not session_id:
+            return False
+        key = str(session_id)
+        now = time.time()
+        with self._session_lock:
+            started = self._sessions.get(key)
+            if started is None:
+                return False
+            if now - started > MCP_SESSION_TTL_SECONDS:
+                self._sessions.pop(key, None)
+                return False
+            self._sessions[key] = now
+            self._sessions.move_to_end(key)
+            return True
+
+    def close_session(self, session_id: str | None) -> bool:
+        if not session_id:
+            return False
+        with self._session_lock:
+            return self._sessions.pop(str(session_id), None) is not None
+
+    def capabilities_manifest(self) -> dict[str, Any]:
+        return {
+            'ok': True,
+            'server': dict(SERVER_INFO),
+            'protocol_version': MCP_PROTOCOL_VERSION,
+            'session_header': MCP_SESSION_HEADER,
+            'tool_count': len(MCP_TOOLS),
+            'tools': [t['name'] for t in MCP_TOOLS],
+            'safety_protocol': ['expected_revision', 'dry_run', 'request_id', 'tool_call_id'],
+            'capabilities': {
+                'media_import': True,
+                'sound_library': True,
+                'timeline_editing': True,
+                'color_and_beauty': True,
+                'fx_and_captions': True,
+                'project_persistence': True,
+                'video_export': True,
+                'session_receipts': True,
+            },
+        }
 
     def _run_on_owner(self, fn: Callable[[], Any]) -> Any:
         if self._invoke is not None:
@@ -348,7 +500,10 @@ class CutCatMCPHandler:
                 # Creating a tab changes the dispatch target. Plan it as a separate request.
                 if call.name == 'create_storyboard_draft' or call.arguments.get('open_new_tab'):
                     raise ValueError('Create a draft in a separate request.')
-                result = detached.call_tool(call.name, call.arguments)
+                call_args = dict(call.arguments)
+                if call.name in ('import_media', 'save_project', 'open_project', 'export_video'):
+                    call_args['dry_run'] = True
+                result = detached.call_tool(call.name, call_args)
                 if not result.get('ok', True):
                     raise ValueError('Step cannot be applied.')
             shadow.project.validate()
@@ -358,7 +513,10 @@ class CutCatMCPHandler:
     def _picked_media(self):
         return tuple(self._window.selected_media_ids()) if hasattr(self._window, 'selected_media_ids') else ()
 
-    _READ_ONLY_TOOLS = frozenset(('get_project_state', 'list_media', 'get_agent_task_status'))
+    _READ_ONLY_TOOLS = frozenset((
+        'get_project_state', 'list_media', 'get_agent_task_status',
+        'get_mcp_capabilities', 'list_sound_library',
+    ))
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *, cancel=None) -> dict[str, Any]:
         raw_args = dict(arguments or {})
@@ -367,6 +525,10 @@ class CutCatMCPHandler:
         request_id = raw_args.pop('request_id', None)
         tool_call_id = raw_args.pop('tool_call_id', None)
 
+        if name == 'get_mcp_capabilities':
+            return self.capabilities_manifest()
+        if name == 'list_sound_library':
+            return self._list_sound_library(raw_args)
         if name == 'get_agent_task_status':
             if tool_call_id:
                 return {'ok': True, 'task': self.tool_tasks.status_for_tool_call(str(tool_call_id))}
@@ -380,6 +542,31 @@ class CutCatMCPHandler:
                 raise ValueError('tool_call_id is required.')
             cancelled = self.tool_tasks.cancel_by_tool_call_id(tid)
             return {'ok': cancelled, 'tool_call_id': tid, 'cancelled': cancelled}
+
+        if name in ('import_media', 'export_video'):
+            if request_id and not dry_run:
+                cached = self.idempotency.lookup(str(request_id), name, raw_args)
+                if cached is not None:
+                    return cached
+            task_id = f'mcp-{uuid4().hex[:10]}'
+            if tool_call_id:
+                self.tool_tasks.bind(str(tool_call_id), task_id, name, status='running')
+            try:
+                if name == 'import_media':
+                    res = self._import_media_off_gui(raw_args, expected_revision=expected_revision, dry_run=dry_run)
+                else:
+                    res = self._export_video_off_gui(raw_args, expected_revision=expected_revision, dry_run=dry_run, cancel=cancel)
+            except Exception as exc:
+                if tool_call_id:
+                    self.tool_tasks.update(task_id, status='failed', error=str(exc))
+                raise
+            if tool_call_id:
+                self.tool_tasks.update(task_id, status='completed', progress=1.0)
+                res['tool_call_id'] = str(tool_call_id)
+                res['task_id'] = task_id
+            if request_id and not dry_run:
+                self.idempotency.record(str(request_id), name, raw_args, res)
+            return res
 
         if name == 'assemble_movie_draft':
             from .cutcat_agent import _validate_argument
@@ -411,6 +598,10 @@ class CutCatMCPHandler:
             if expected_revision is not None and int(expected_revision) != ed.revision:
                 raise OptimisticRevisionError(int(expected_revision), ed.revision, ed.session_id)
             if dry_run and name not in self._READ_ONLY_TOOLS:
+                if name == 'save_project':
+                    return self._preview_save_project(ed, raw_args)
+                if name == 'open_project':
+                    return self._preview_open_project(ed, raw_args)
                 from types import SimpleNamespace
                 before_dict = ed.project.to_dict()
                 shadow = copy.deepcopy(ed) if name in ('undo', 'redo') else Editor(copy.deepcopy(ed.project))
@@ -453,6 +644,292 @@ class CutCatMCPHandler:
             return result
 
         return self._run_on_owner(_execute_guarded)
+
+    def _list_sound_library(self, args: dict[str, Any]) -> dict[str, Any]:
+        from .sound_library import builtin_sounds, extended_builtin_sounds
+        entries = []
+        for loader in (builtin_sounds, extended_builtin_sounds):
+            try:
+                entries.extend(loader())
+            except (ValueError, OSError):
+                continue
+        needle = str(args.get('query') or '').strip().casefold()
+        cat_filter = str(args.get('category') or '').strip().casefold()
+        limit = max(1, min(200, int(args.get('limit', 50))))
+        matched = []
+        for e in entries:
+            if cat_filter and str(e.category).casefold() != cat_filter:
+                continue
+            if needle:
+                hay = ' '.join((
+                    str(e.id), str(e.name_zh), str(e.name_en),
+                    str(e.category), ' '.join(str(t) for t in getattr(e, 'tags', ())),
+                )).casefold()
+                if needle not in hay:
+                    continue
+            matched.append({
+                'id': e.id,
+                'name_zh': e.name_zh,
+                'name_en': e.name_en,
+                'category': e.category,
+                'duration_sec': round(float(e.duration), 3),
+                'license': e.license,
+            })
+        return {
+            'ok': True,
+            'total_matching': len(matched),
+            'sounds': matched[:limit],
+        }
+
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open('rb') as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _import_media_off_gui(
+        self,
+        args: dict[str, Any],
+        *,
+        expected_revision: int | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        from .media import probe as probe_media
+        from .ui_media_bins import _expand_import_candidates, local_import_path
+
+        raw_paths = args.get('paths')
+        if not isinstance(raw_paths, (list, tuple)) or not raw_paths or len(raw_paths) > 32:
+            raise ValueError('import_media requires 1 to 32 local file or folder paths.')
+        input_encoding = str(args.get('input_encoding') or 'rec709')
+        if input_encoding not in ('rec709', 'apple_log_bt2020'):
+            raise ValueError(f'Unsupported input_encoding: {input_encoding}')
+
+        def _preflight():
+            if self._window is not None:
+                if getattr(self._window, 'closing', False):
+                    raise ValueError('CutCat window is closing.')
+                if getattr(self._window, 'jobs', None):
+                    raise ValueError('Cancel or finish the current job before running MCP edits.')
+            ed = self._editor()
+            if expected_revision is not None and int(expected_revision) != ed.revision:
+                raise OptimisticRevisionError(int(expected_revision), ed.revision, ed.session_id)
+            known = set()
+            for m in ed.project.media:
+                if getattr(m, 'compound_id', ''):
+                    continue
+                try:
+                    known.add(os.path.normcase(str(local_import_path(m.path).resolve())))
+                except (OSError, RuntimeError, ValueError):
+                    known.add(os.path.normcase(str(m.path)))
+            return ed.session_id, ed.revision, known
+
+        init_session, init_rev, seen = self._run_on_owner(_preflight)
+
+        # Validate local-only paths before touching disk, then probe outside GUI thread.
+        for rp in raw_paths:
+            local_import_path(str(rp))
+        expanded = _expand_import_candidates([str(p) for p in raw_paths])
+
+        results = []
+        skipped = []
+        errors = []
+        local_seen = set(seen)
+        for raw in expanded:
+            try:
+                p = local_import_path(str(raw))
+                if not p.exists():
+                    errors.append(f'{Path(str(raw)).name}: File not found')
+                    continue
+                canonical = str(p.resolve())
+                key = os.path.normcase(canonical)
+                if key in local_seen:
+                    skipped.append(canonical)
+                    continue
+                local_seen.add(key)
+                m = (probe_media(canonical, fast=True) if input_encoding == 'rec709'
+                     else probe_media(canonical, input_encoding=input_encoding, fast=True))
+                m.path = canonical
+                results.append(m)
+            except Exception as exc:
+                errors.append(f'{Path(str(raw)).name}: {exc}')
+
+        if dry_run:
+            return {
+                'ok': bool(results or (skipped and not errors)),
+                'dry_run': True,
+                'base_revision': init_rev,
+                'would_import': [
+                    {'name': m.name, 'width': m.width, 'height': m.height,
+                     'duration_sec': round(m.duration, 2), 'has_video': m.has_video, 'has_audio': m.has_audio}
+                    for m in results
+                ],
+                'skipped_existing': skipped,
+                'errors': errors,
+            }
+
+        if not results and errors and not skipped:
+            raise ValueError('; '.join(errors))
+
+        def _commit_imported():
+            ed = self._editor()
+            if ed.session_id != init_session:
+                raise ValueError('Project session changed during media probe.')
+            if expected_revision is not None and int(expected_revision) != ed.revision:
+                raise OptimisticRevisionError(int(expected_revision), ed.revision, ed.session_id)
+            added = ed.import_media_batch(results, None) if results else []
+            if added:
+                if self._window is not None and hasattr(self._window, 'refresh_media_browser'):
+                    self._window.refresh_media_browser()
+                self._notify()
+            return {
+                'ok': True,
+                'imported_count': len(added),
+                'imported_media': [
+                    {
+                        'id': m.id, 'name': m.name, 'width': m.width, 'height': m.height,
+                        'duration_sec': round(m.duration, 2), 'has_video': m.has_video, 'has_audio': m.has_audio,
+                        'orientation': ('audio' if not m.has_video else
+                                        'portrait' if m.height > m.width else
+                                        ('square' if m.width == m.height and m.width > 0 else 'landscape')),
+                    }
+                    for m in added
+                ],
+                'skipped_existing_count': len(skipped),
+                'errors': errors,
+                'revision': ed.revision,
+            }
+
+        return self._run_on_owner(_commit_imported)
+
+    def _export_video_off_gui(
+        self,
+        args: dict[str, Any],
+        *,
+        expected_revision: int | None = None,
+        dry_run: bool = False,
+        cancel=None,
+    ) -> dict[str, Any]:
+        from .color_output import (
+            PRORES_10BIT,
+            validate_8k_timing,
+            validate_delivery_size,
+            validate_export_profile,
+            validate_video_bitrate,
+        )
+        from .export_bitrate_matrix import recommend_export_bitrates
+        from .export_timing import ExportTiming
+        from .render import RenderEngine
+        from .ui_media_bins import local_import_path
+
+        raw_out = str(args.get('output_path') or '').strip()
+        if not raw_out:
+            raise ValueError('output_path is required.')
+        dest = local_import_path(raw_out)
+        profile = str(args.get('profile') or 'h264_8bit').strip()
+        expected_suffix = '.mov' if profile == PRORES_10BIT.key else '.mp4'
+        if dest.suffix.lower() not in ('.mp4', '.mov'):
+            dest = Path(str(dest) + expected_suffix)
+        if profile == PRORES_10BIT.key and dest.suffix.lower() != '.mov':
+            raise ValueError('ProRes 422 HQ 10-bit requires a .mov output_path.')
+        if dest.exists():
+            raise ValueError('This editor never overwrites existing exports or source files. Choose a new output_path.')
+
+        out_w = args.get('width')
+        out_h = args.get('height')
+        if (out_w is None) != (out_h is None):
+            raise ValueError('Specify both width and height, or omit both to match the project canvas.')
+        output_size = (int(out_w), int(out_h)) if out_w is not None and out_h is not None else None
+        if output_size is not None and output_size not in ((3840, 2160), (2160, 3840), (7680, 4320)):
+            validate_delivery_size(output_size)
+
+        output_rate = None
+        if args.get('fps') is not None:
+            output_rate = Fraction(str(round(float(args['fps']), 3))).limit_denominator(1001)
+
+        def _snapshot_for_export():
+            if self._window is not None:
+                if getattr(self._window, 'closing', False):
+                    raise ValueError('CutCat window is closing.')
+                if getattr(self._window, 'jobs', None):
+                    raise ValueError('Cancel or finish the current job before running MCP export.')
+            ed = self._editor()
+            if expected_revision is not None and int(expected_revision) != ed.revision:
+                raise OptimisticRevisionError(int(expected_revision), ed.revision, ed.session_id)
+            if not ed.project.clips:
+                raise ValueError('Cannot export an empty timeline. Add at least one clip first.')
+            snap = copy.deepcopy(ed.project)
+            eff_w, eff_h = output_size if output_size is not None else (snap.width, snap.height)
+            timing = ExportTiming(output_rate, False)
+            eff_fps = float(timing.rate(snap))
+
+            kbps = args.get('video_bitrate_kbps')
+            tier = str(args.get('bitrate_tier') or 'auto').strip().lower()
+            if kbps is not None:
+                kbps = int(kbps)
+            elif tier in ('low', 'recommended', 'high') and profile in ('h264_8bit', 'hevc_8bit', 'av1_8bit'):
+                kbps = recommend_export_bitrates(eff_w, eff_h, eff_fps, profile).kbps_for(tier)
+
+            validate_export_profile(snap, profile, output_size=output_size)
+            validate_video_bitrate(profile, kbps)
+            validate_8k_timing(snap, output_size, timing, kbps)
+            frames = timing.frame_count(snap)
+            return snap, ed.revision, kbps, frames, eff_fps
+
+        snapshot, snap_rev, bitrate_kbps, frame_count, eff_fps = self._run_on_owner(_snapshot_for_export)
+        if dry_run:
+            return {
+                'ok': True,
+                'dry_run': True,
+                'base_revision': snap_rev,
+                'output_path': str(dest),
+                'profile': profile,
+                'frames': frame_count,
+                'fps': round(eff_fps, 3),
+                'video_bitrate_kbps': bitrate_kbps,
+            }
+
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        workspace = None
+        if self._window is not None:
+            try:
+                from .ui_workspace import selected_workspace
+                workspace = self._run_on_owner(lambda: selected_workspace(self._window))
+            except Exception:
+                workspace = None
+        engine = RenderEngine(workspace=workspace) if workspace is not None else RenderEngine()
+        try:
+            rendered = Path(engine.render(
+                snapshot,
+                str(dest),
+                cancel=cancel,
+                export_profile=profile,
+                output_size=output_size,
+                output_rate=output_rate,
+                optical_flow=False,
+                video_bitrate_kbps=bitrate_kbps,
+            ))
+        finally:
+            engine.close()
+
+        size_bytes = rendered.stat().st_size
+        digest = self._file_sha256(rendered)
+        return {
+            'ok': True,
+            'output_path': str(rendered),
+            'profile': profile,
+            'bytes': size_bytes,
+            'sha256': digest,
+            'frames': frame_count,
+            'fps': round(eff_fps, 3),
+            'duration_seconds': round(frame_count / eff_fps, 3) if eff_fps > 0 else 0.0,
+            'video_bitrate_kbps': bitrate_kbps,
+            'revision': snap_rev,
+        }
 
     def _assemble_movie(self, args, cancel):
         # For HTTP callers only snapshot and publish on the editor thread.
@@ -502,6 +979,81 @@ class CutCatMCPHandler:
                     'source_audio': 'muted' if tracks else 'preserved'}
 
         return self._run_on_owner(finish)
+
+    def _validate_save_project_target(self, proj: Project, args: dict[str, Any]) -> tuple[Path, Path | None, bool, bool]:
+        from .ui_media_bins import local_import_path
+        raw_path = str(args.get('path') or '').strip()
+        overwrite = bool(args.get('overwrite', False))
+        win_path = getattr(self._window, 'project_path', None) if self._window is not None else None
+        if raw_path:
+            raw_dest = local_import_path(raw_path)
+            dest = raw_dest if raw_dest.suffix.lower() == '.lumen' else Path(str(raw_dest) + '.lumen')
+        elif win_path is not None:
+            raw_dest = Path(win_path)
+            dest = raw_dest if raw_dest.suffix.lower() == '.lumen' else Path(str(raw_dest) + '.lumen')
+        else:
+            raise ValueError('save_project requires path when the project has not been saved yet.')
+        raw_resolved = raw_dest.resolve()
+        dest_resolved = dest.resolve()
+        protected = set()
+        for m in proj.media:
+            if not getattr(m, 'compound_id', ''):
+                try:
+                    protected.add(Path(m.path).resolve())
+                except OSError:
+                    pass
+        for c in proj.clips:
+            if getattr(c.grade, 'lut_path', ''):
+                try:
+                    protected.add(Path(c.grade.lut_path).resolve())
+                except OSError:
+                    pass
+        if raw_resolved in protected or dest_resolved in protected:
+            raise ValueError('Cannot replace source media or a LUT with a project file.')
+        same_as_open = False
+        if win_path is not None:
+            try:
+                same_as_open = Path(win_path).resolve() == dest_resolved
+            except OSError:
+                same_as_open = False
+        if dest.exists() and not overwrite and not same_as_open:
+            raise ValueError('Destination project already exists. Pass overwrite=true or choose a new .lumen path.')
+        return dest, (Path(win_path) if win_path is not None else None), overwrite, same_as_open
+
+    def _preview_save_project(self, ed: Editor, args: dict[str, Any]) -> dict[str, Any]:
+        dest, _win_path, overwrite, same_as_open = self._validate_save_project_target(ed.project, args)
+        return {
+            'ok': True,
+            'dry_run': True,
+            'base_revision': ed.revision,
+            'would_save_path': str(dest),
+            'would_overwrite': bool(dest.exists() and (overwrite or same_as_open)),
+        }
+
+    def _preview_open_project(self, ed: Editor, args: dict[str, Any]) -> dict[str, Any]:
+        from .ui_media_bins import local_import_path
+        raw_path = str(args.get('path') or '').strip()
+        if not raw_path:
+            raise ValueError('open_project requires a local .lumen path.')
+        src = local_import_path(raw_path)
+        if not src.is_file():
+            raise ValueError(f'Project file not found: {src}')
+        loaded = Project.load(str(src))
+        return {
+            'ok': True,
+            'dry_run': True,
+            'base_revision': ed.revision,
+            'path': str(src),
+            'would_open': {
+                'name': loaded.name,
+                'width': loaded.width,
+                'height': loaded.height,
+                'media_count': len(loaded.media),
+                'clip_count': len(loaded.clips),
+                'fx_clip_count': len(loaded.effect_clips),
+                'caption_count': len(loaded.captions),
+            },
+        }
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if self._window is not None:
@@ -622,15 +1174,24 @@ class CutCatMCPHandler:
             return {'ok': True, 'deleted': len(ids)}
 
         if name == 'set_clip_speed':
-            targets = self._target_video_clips(proj, args.get('clip_id'))
+            cid = args.get('clip_id')
+            if cid and cid != 'all':
+                targets = [c for c in proj.clips if c.id == cid]
+                if not targets:
+                    raise ValueError(f'Clip not found: {cid}')
+            elif cid == 'all':
+                targets = list(proj.clips)
+            else:
+                sel = self._window.selected_clip() if (self._window is not None and hasattr(self._window, 'selected_clip')) else None
+                targets = [sel] if sel is not None else list(proj.clips)
             if not targets:
-                raise ValueError('No video clip available on timeline.')
+                raise ValueError('No clip available on timeline.')
             changed_ids = []
             for c in targets:
                 if 'speed' in args and args['speed'] is not None:
                     rate = Fraction(str(round(float(args['speed']), 3))).limit_denominator(100)
                     ed.set_clip_speed(c.id, rate)
-                if 'frame_interpolation' in args and args['frame_interpolation']:
+                if 'frame_interpolation' in args and args['frame_interpolation'] and proj.is_video_track(c.track):
                     ed.update_clip(c.id, frame_interpolation=str(args['frame_interpolation']))
                 changed_ids.append(c.id)
             self._notify()
@@ -778,9 +1339,41 @@ class CutCatMCPHandler:
             text = str(args['text']).strip()
             start_f = max(0, int(round(float(args.get('start_seconds', 0.0)) * fps)))
             dur_f = max(1, int(round(float(args.get('duration_seconds', 3.0)) * fps)))
+            font_updates: dict[str, Any] = {}
+            if args.get('font_family'):
+                font_updates['font_family'] = str(args['font_family']).strip()
+            if args.get('font_directory'):
+                font_updates['font_directory'] = str(args['font_directory']).strip()
+            if font_updates:
+                ed.update_caption_style(**font_updates)
+            elif proj.caption_style.font_family == 'DejaVu Sans' and not proj.caption_style.font_directory:
+                from .caption_render import CaptionRenderError, font_identity
+                from .model import CaptionStyle
+                has_non_ascii = any(ord(ch) > 127 for ch in text)
+                need_pick = has_non_ascii
+                if not need_pick:
+                    try:
+                        font_identity(proj.caption_style)
+                    except CaptionRenderError:
+                        need_pick = True
+                if need_pick:
+                    if sys.platform == 'win32':
+                        candidates = ('Microsoft YaHei', 'SimHei', 'Arial', 'Segoe UI')
+                    elif sys.platform == 'darwin':
+                        candidates = ('PingFang SC', 'Hiragino Sans GB', 'Helvetica', 'Arial')
+                    else:
+                        candidates = ('Noto Sans CJK SC', 'DejaVu Sans', 'Liberation Sans')
+                    for fam in candidates:
+                        try:
+                            font_identity(CaptionStyle(font_family=fam))
+                        except CaptionRenderError:
+                            continue
+                        ed.update_caption_style(font_family=fam)
+                        break
             cap = ed.add_caption(start_f, dur_f, text, layer=args.get('layer',0))
             self._notify()
-            return {'ok': True, 'caption_id': cap.id, 'start': start_f, 'duration': dur_f}
+            return {'ok': True, 'caption_id': cap.id, 'start': start_f, 'duration': dur_f,
+                    'font_family': proj.caption_style.font_family}
 
         if name == 'group_clips':
             if 'clip_ids' in args and args['clip_ids'] is not None:
@@ -807,6 +1400,126 @@ class CutCatMCPHandler:
             self._notify()
             return {'ok': True, 'clip_id': comp.id, 'name': cname}
 
+        if name == 'insert_builtin_sound':
+            from .i18n import get_locale
+            from .model import Media, SoundProvenance
+            from .sound_library import builtin_sounds, extended_builtin_sounds, verify_sound
+            from .sound_sources import SOURCE_FIELDS
+
+            sid = str(args.get('sound_id') or '').strip()
+            if not sid:
+                raise ValueError('sound_id is required.')
+            entries = []
+            for loader in (builtin_sounds, extended_builtin_sounds):
+                try:
+                    entries.extend(loader())
+                except (ValueError, OSError):
+                    continue
+            entry = next((e for e in entries if e.id == sid), None)
+            if entry is None:
+                raise ValueError(f'Unknown built-in sound_id: {sid}')
+            verify_sound(entry)
+            default_audio_track = proj.audio_tracks[0] if proj.audio_tracks else 2
+            track = int(args.get('track', default_audio_track))
+            if not proj.is_audio_track(track):
+                raise ValueError(f'Track {track} is not an audio track. Available audio tracks: {list(proj.audio_tracks)}')
+            if bool(args.get('append', False)):
+                start_f = max((c.end for c in proj.clips if c.track == track), default=0)
+            else:
+                start_f = max(0, int(round(float(args.get('start_seconds', 0.0)) * fps)))
+            label = entry.name_zh if get_locale() == 'zh-CN' else entry.name_en
+            media = Media(
+                uuid4().hex,
+                str(entry.path),
+                label,
+                entry.duration,
+                has_video=False,
+                has_audio=True,
+                sound_provenance=SoundProvenance(
+                    entry.id, entry.origin, entry.license,
+                    entry.source_sha256, entry.sha256, entry.sample_rate, entry.sample_count,
+                    **{fld: getattr(entry, fld) for fld in SOURCE_FIELDS},
+                ),
+            )
+            clip = ed.add_sound_clip(media, track, start_f)
+            if 'gain_db' in args and args['gain_db'] is not None:
+                ed.update_clip(clip.id, gain_db=max(-60.0, min(12.0, float(args['gain_db']))))
+            self._notify()
+            return {
+                'ok': True,
+                'clip_id': clip.id,
+                'media_id': media.id,
+                'sound_id': entry.id,
+                'name': label,
+                'track': clip.track,
+                'start_frame': clip.start,
+                'duration_frames': clip.duration,
+                'duration_sec': round(clip.duration / fps, 3),
+            }
+
+        if name == 'save_project':
+            dest, win_path, overwrite, same_as_open = self._validate_save_project_target(proj, args)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            require_new = not (overwrite or same_as_open)
+            proj.save(
+                dest,
+                overwrite=True,
+                source_project=win_path,
+                require_new=require_new,
+                allow_verified_create=require_new,
+            )
+            if self._window is not None:
+                self._window.project_path = dest
+                self._window.dirty = False
+                if hasattr(self._window, 'recovery_saved'):
+                    try:
+                        self._window.recovery_saved()
+                    except Exception:
+                        pass
+                if hasattr(self._window, 'refresh'):
+                    self._window.refresh()
+            return {
+                'ok': True,
+                'path': str(dest),
+                'bytes': dest.stat().st_size,
+                'sha256': self._file_sha256(dest),
+            }
+
+        if name == 'open_project':
+            from .ui_media_bins import local_import_path
+            raw_path = str(args.get('path') or '').strip()
+            if not raw_path:
+                raise ValueError('open_project requires a local .lumen path.')
+            src = local_import_path(raw_path)
+            if not src.is_file():
+                raise ValueError(f'Project file not found: {src}')
+            # Pre-validate project payload before handing to GUI so invalid files never pop a blocking dialog.
+            loaded = Project.load(str(src))
+            if self._window is not None and hasattr(self._window, 'open_project_path'):
+                if hasattr(self._window, '_can_review_project') and not self._window._can_review_project():
+                    raise ValueError('Editor is busy reviewing a dialog or modal state.')
+                opened = bool(self._window.open_project_path(str(src), confirm_discard=False))
+                if not opened:
+                    raise ValueError(f'Could not open project: {src}')
+            else:
+                ed.project = loaded
+                self._notify()
+            new_ed = self._editor()
+            new_proj = new_ed.project
+            return {
+                'ok': True,
+                'path': str(src),
+                'movie_session': new_ed.session_id,
+                'movie_revision': new_ed.revision,
+                'width': new_proj.width,
+                'height': new_proj.height,
+                'media_count': len(new_proj.media),
+                'clip_count': len(new_proj.clips),
+                'fx_clip_count': len(new_proj.effect_clips),
+                'caption_count': len(new_proj.captions),
+                'revision': new_ed.revision,
+            }
+
         if name == 'undo':
             ok = ed.undo()
             if ok:
@@ -821,9 +1534,12 @@ class CutCatMCPHandler:
 
         raise ValueError(f'Unknown MCP tool: {name}')
 
-    def handle_jsonrpc(self, request: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_jsonrpc(self, request: dict[str, Any], session_id: str | None = None) -> dict[str, Any] | None:
         if not isinstance(request, dict):
-            return {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid Request'}}
+            return {
+                'jsonrpc': '2.0', 'id': None,
+                'error': {'code': -32600, 'message': 'Invalid Request', 'data': {'kind': 'invalid_request'}},
+            }
         req_id = request.get('id')
         has_id = 'id' in request
         method = str(request.get('method', ''))
@@ -831,62 +1547,130 @@ class CutCatMCPHandler:
         if params is None:
             params = {}
         elif not isinstance(params, dict):
-            return {'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32602, 'message': 'Invalid params'}}
+            return {
+                'jsonrpc': '2.0', 'id': req_id,
+                'error': {'code': -32602, 'message': 'Invalid params', 'data': {'kind': 'invalid_params'}},
+            }
 
         if method == 'notifications/initialized' or (not has_id and method.startswith('notifications/')):
             return None
         if method == 'initialize':
+            requested = params.get('protocolVersion')
+            if requested is not None and not isinstance(requested, str):
+                return {
+                    'jsonrpc': '2.0', 'id': req_id,
+                    'error': {
+                        'code': -32602,
+                        'message': 'protocolVersion must be a string',
+                        'data': {'kind': 'invalid_protocol_version'},
+                    },
+                }
             client_info = params.get('clientInfo')
             if isinstance(client_info, dict):
                 tokens = ' '.join(str(client_info.get(k, '')) for k in ('name', 'title', 'vendor', 'description'))
                 if is_blocked_mcp_client(tokens):
-                    self._blocked_client = True
+                    if session_id is None:
+                        self._blocked_client = True
                     return {'jsonrpc': '2.0', 'id': req_id, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)}
             self._blocked_client = False
+            new_session_id = self.create_session()
             return {
                 'jsonrpc': '2.0', 'id': req_id,
                 'result': {
                     'protocolVersion': MCP_PROTOCOL_VERSION,
-                    'capabilities': {'tools': {'listChanged': False}, 'resources': {'subscribe': False}},
+                    'capabilities': {
+                        'tools': {'listChanged': False},
+                        'resources': {'subscribe': False, 'listChanged': False},
+                    },
                     'serverInfo': SERVER_INFO,
+                    'sessionId': new_session_id,
                 },
             }
-        if self._blocked_client:
+
+        if session_id is not None:
+            if not self.has_session(session_id):
+                return {
+                    'jsonrpc': '2.0', 'id': req_id,
+                    'error': {
+                        'code': -32001,
+                        'message': 'MCP session not found or expired',
+                        'data': {'kind': 'session_not_found', 'sessionHeader': MCP_SESSION_HEADER},
+                    },
+                }
+        elif self._blocked_client:
             return {'jsonrpc': '2.0', 'id': req_id, 'error': dict(_BLOCKED_MCP_CLIENT_ERROR)}
+
         if method == 'ping':
             return {'jsonrpc': '2.0', 'id': req_id, 'result': {}}
         if method == 'tools/list':
-            return {'jsonrpc': '2.0', 'id': req_id, 'result': {'tools': MCP_TOOLS}}
+            return {'jsonrpc': '2.0', 'id': req_id, 'result': {'tools': MCP_TOOLS, 'nextCursor': None}}
         if method == 'tools/call':
             tool_name = str(params.get('name', ''))
             tool_args = params.get('arguments', {})
             try:
                 payload = self.call_tool(tool_name, tool_args)
+                receipt = {
+                    'requestId': str(req_id) if req_id is not None else None,
+                    'sessionId': session_id,
+                    'tool': tool_name,
+                    'ok': True,
+                    'revision': payload.get('revision') if isinstance(payload, dict) else None,
+                }
                 return {
                     'jsonrpc': '2.0', 'id': req_id,
                     'result': {
                         'content': [{'type': 'text', 'text': json.dumps(payload, ensure_ascii=False)}],
                         'structuredContent': payload,
                         'isError': False,
+                        '_meta': {'cutcatReceipt': receipt},
                     },
                 }
             except Exception as exc:
+                error_kind = type(exc).__name__
+                message = str(exc) or error_kind
+                receipt = {
+                    'requestId': str(req_id) if req_id is not None else None,
+                    'sessionId': session_id,
+                    'tool': tool_name,
+                    'ok': False,
+                    'errorType': error_kind,
+                }
+                MCP_LOGGER.warning('MCP tools/call failed request_id=%s tool=%s error=%s', receipt['requestId'], tool_name, message)
+                error_payload = {
+                    'ok': False,
+                    'error': {
+                        'code': error_kind,
+                        'message': message,
+                        'requestId': receipt['requestId'],
+                        'tool': tool_name,
+                    },
+                }
                 return {
                     'jsonrpc': '2.0', 'id': req_id,
                     'result': {
-                        'content': [{'type': 'text', 'text': str(exc)}],
+                        'content': [{'type': 'text', 'text': message}],
+                        'structuredContent': error_payload,
                         'isError': True,
+                        '_meta': {'cutcatReceipt': receipt},
                     },
                 }
         if method == 'resources/list':
             return {
                 'jsonrpc': '2.0', 'id': req_id,
                 'result': {
-                    'resources': [{
-                        'uri': 'cutcat://project/state',
-                        'name': 'Current CutCat Project State',
-                        'mimeType': 'application/json',
-                    }]
+                    'resources': [
+                        {
+                            'uri': 'cutcat://project/state',
+                            'name': 'Current CutCat Project State',
+                            'mimeType': 'application/json',
+                        },
+                        {
+                            'uri': 'cutcat://capabilities',
+                            'name': 'CutCat MCP Capabilities Manifest',
+                            'mimeType': 'application/json',
+                        },
+                    ],
+                    'nextCursor': None,
                 },
             }
         if method == 'resources/read':
@@ -900,9 +1684,26 @@ class CutCatMCPHandler:
                                       'text': json.dumps(state, ensure_ascii=False)}]
                     },
                 }
-            return {'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32602, 'message': f'Unknown resource: {uri}'}}
+            if uri == 'cutcat://capabilities':
+                manifest = self.capabilities_manifest()
+                return {
+                    'jsonrpc': '2.0', 'id': req_id,
+                    'result': {
+                        'contents': [{'uri': uri, 'mimeType': 'application/json',
+                                      'text': json.dumps(manifest, ensure_ascii=False)}]
+                    },
+                }
+            return {
+                'jsonrpc': '2.0', 'id': req_id,
+                'error': {'code': -32602, 'message': f'Unknown resource: {uri}',
+                          'data': {'kind': 'unknown_resource', 'uri': uri}},
+            }
 
-        return {'jsonrpc': '2.0', 'id': req_id, 'error': {'code': -32601, 'message': f'Method not found: {method}'}}
+        return {
+            'jsonrpc': '2.0', 'id': req_id,
+            'error': {'code': -32601, 'message': f'Method not found: {method}',
+                      'data': {'kind': 'method_not_found', 'method': method}},
+        }
 
 
 class LocalMCPHttpServer:
@@ -931,11 +1732,13 @@ class LocalMCPHttpServer:
             def log_message(self, format, *args):
                 return
 
-            def _send_json(self, code: int, body: dict[str, Any] | None):
+            def _send_json(self, code: int, body: dict[str, Any] | None, headers: dict[str, str] | None = None):
                 raw = b'' if body is None else json.dumps(body, ensure_ascii=False).encode('utf-8')
                 self.send_response(code)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
                 self.send_header('Content-Length', str(len(raw)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
                 self.end_headers()
                 if raw:
                     self.wfile.write(raw)
@@ -958,9 +1761,34 @@ class LocalMCPHttpServer:
                 if self._is_blocked_http_client():
                     return
                 if self.path in ('/health', '/mcp'):
-                    self._send_json(200, {'ok': True, 'status': 'ok', 'server': SERVER_INFO, 'tools': len(MCP_TOOLS)})
+                    self._send_json(200, {
+                        'ok': True, 'status': 'ok', 'server': SERVER_INFO,
+                        'protocolVersion': MCP_PROTOCOL_VERSION,
+                        'sessionHeader': MCP_SESSION_HEADER,
+                        'capabilities': {'tools': True, 'resources': True},
+                        'tools': len(MCP_TOOLS),
+                    })
                 else:
                     self._send_json(404, {'error': 'not found'})
+
+            def do_DELETE(self):
+                if self._is_blocked_http_client():
+                    return
+                if self.path not in ('/mcp', '/'):
+                    self._send_json(404, {'error': 'not found'})
+                    return
+                if self.headers.get('Origin'):
+                    self._send_json(403, {'error': 'browser cross-origin requests are forbidden'})
+                    return
+                host = (self.headers.get('Host') or '').split(':', 1)[0].lower()
+                if host and host not in ('127.0.0.1', 'localhost', '[::1]'):
+                    self._send_json(403, {'error': 'invalid host header'})
+                    return
+                sid = self.headers.get(MCP_SESSION_HEADER)
+                closed = mcp_handler.close_session(sid)
+                self._send_json(204 if closed else 404, None if closed else {
+                    'error': {'code': -32001, 'message': 'MCP session not found or expired'},
+                })
 
             def do_POST(self):
                 if self._is_blocked_http_client(drain_body=True):
@@ -996,13 +1824,29 @@ class LocalMCPHttpServer:
                 except (ValueError, UnicodeDecodeError):
                     self._send_json(400, {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'Parse error'}})
                     return
+                incoming_session = self.headers.get(MCP_SESSION_HEADER)
                 try:
-                    resp = mcp_handler.handle_jsonrpc(req)
+                    resp = mcp_handler.handle_jsonrpc(req, session_id=incoming_session)
                 except Exception as exc:
-                    self._send_json(500, {'jsonrpc': '2.0', 'id': req.get('id') if isinstance(req, dict) else None,
-                                          'error': {'code': -32603, 'message': str(exc)}})
+                    request_id = req.get('id') if isinstance(req, dict) else None
+                    MCP_LOGGER.exception('MCP HTTP dispatch failed request_id=%s', request_id)
+                    self._send_json(500, {
+                        'jsonrpc': '2.0', 'id': request_id,
+                        'error': {
+                            'code': -32603,
+                            'message': str(exc),
+                            'data': {'kind': type(exc).__name__, 'requestId': str(request_id) if request_id is not None else None},
+                        },
+                    })
                     return
-                self._send_json(204 if resp is None else 200, resp)
+                resp_headers = {}
+                if isinstance(resp, dict):
+                    result = resp.get('result')
+                    if isinstance(result, dict) and result.get('sessionId'):
+                        resp_headers[MCP_SESSION_HEADER] = str(result['sessionId'])
+                    elif incoming_session:
+                        resp_headers[MCP_SESSION_HEADER] = incoming_session
+                self._send_json(204 if resp is None else 200, resp, resp_headers)
 
         class _LocalThreadingHTTPServer(ThreadingHTTPServer):
             daemon_threads = True

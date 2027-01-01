@@ -2106,7 +2106,7 @@ def _relative_path(path: str, base: Path) -> str:
     # on macOS.  ``Path`` alone would treat it as relative and serialize it as
     # ``<project-dir>/\\server\share``.  Preserve it for cross-platform relink.
     raw = str(path)
-    if PureWindowsPath(raw).is_absolute():
+    if os.name != 'nt' and PureWindowsPath(raw).is_absolute():
         return raw
     absolute = Path(path).expanduser().resolve()
     try:
@@ -3553,7 +3553,12 @@ class Editor:
         if any(source is None for source in sources):
             raise ValueError("Some selected media are no longer in this project.")
         video = self.project.is_video_track(track)
-        if any(not (source.has_video if video else source.has_audio) for source in sources):
+        def compatible(source):
+            # A file with both picture and sound is a video asset. Keep it on a
+            # video track; audio-only assets belong on audio tracks. This avoids
+            # silently extracting a second, unlinked audio clip during drag/drop.
+            return (source.has_video if video else (source.has_audio and not source.has_video))
+        if any(not compatible(source) for source in sources):
             raise ValueError("Drop the media onto a compatible video or audio track.")
 
         position = start
@@ -3597,6 +3602,127 @@ class Editor:
             self.project.clips.extend(clips)
             return tuple(clips)
         return self._commit(change)
+
+    def plan_auto_media_drop(
+        self,
+        media_ids: tuple[str, ...],
+        preferred_track: int | None,
+        start: int,
+        *,
+        force_new_track: bool = False,
+    ) -> tuple[int | None, str, tuple[tuple[int, int], ...]]:
+        """Resolve an automatic compatible track (or None to create a new track) for timeline drag-drop.
+
+        Returns (resolved_track_or_None, kind ('video'|'audio'), spans).
+        Never crosses video onto audio tracks or audio onto video tracks.
+        """
+        self._assert_owner()
+        if not media_ids or any(not isinstance(mid, str) or not mid for mid in media_ids) or len(set(media_ids)) != len(media_ids):
+            raise ValueError("Select distinct media to drop onto the timeline.")
+        _integer(start, "drop start", 0)
+        media_by_id = {m.id: m for m in self.project.media}
+        sources = [media_by_id.get(mid) for mid in media_ids]
+        if any(source is None for source in sources):
+            raise ValueError("Some selected media are no longer in this project.")
+        all_video = all(s.has_video for s in sources)
+        all_audio = all(s.has_audio and not s.has_video for s in sources)
+        if not (all_video or all_audio):
+            raise ValueError("Drop the media onto a compatible video or audio track.")
+        kind = "video" if all_video else "audio"
+        pool = list(self.project.video_tracks if all_video else self.project.audio_tracks)
+
+        position = start
+        spans: list[tuple[int, int]] = []
+        for source in sources:
+            length = self.project.media_frames(source)
+            spans.append((position, length))
+            position += length
+
+        def _track_free(tid: int) -> bool:
+            if self.project.is_track_edit_locked(tid):
+                return False
+            return not any(c.track == tid and start < c.end and c.start < position for c in self.project.clips)
+
+        if not force_new_track:
+            ordered = []
+            if preferred_track is not None and preferred_track in pool:
+                ordered.append(preferred_track)
+            ordered.extend(t for t in pool if t != preferred_track)
+            for cand in ordered:
+                if _track_free(cand):
+                    return cand, kind, tuple(spans)
+        return None, kind, tuple(spans)
+
+    def add_media_run_auto_track(
+        self,
+        media_ids: tuple[str, ...],
+        preferred_track: int | None,
+        start: int,
+        *,
+        force_new_track: bool = False,
+    ) -> tuple[Clip, ...]:
+        """Place dropped media onto a compatible free track, automatically adding a new track in 1 Undo step if needed."""
+        resolved_track, kind, _ = self.plan_auto_media_drop(
+            media_ids, preferred_track, start, force_new_track=force_new_track
+        )
+        creates_track = resolved_track is None
+
+        def change():
+            media_by_id = {m.id: m for m in self.project.media}
+            sources = [media_by_id[mid] for mid in media_ids]
+            track = resolved_track
+            if track is None:
+                track = max(self.project.all_tracks, default=-1) + 1
+                if kind == "video":
+                    self.project.video_tracks.append(track)
+                else:
+                    self.project.audio_tracks.append(track)
+                while len(self.project.track_edit_locks) <= track:
+                    self.project.track_edit_locks.append(False)
+            if kind == "video":
+                self._maybe_auto_match_first_clip(sources[0])
+            pos = start
+            clips = []
+            for source in sources:
+                length = self.project.media_frames(source)
+                clip = Clip(uuid4().hex, source.id, track, pos, 0, length)
+                if source.input_encoding == "apple_log_bt2020":
+                    clip.grade.input_encoding = source.input_encoding
+                clips.append(clip)
+                pos += length
+            self.project.clips.extend(clips)
+            return tuple(clips)
+
+        return self.__commit(change, track_layout_change=creates_track)
+
+    def add_sound_clip_auto_track(self, media: Media, start: int, *, force_new_track: bool = False) -> Clip:
+        """Place a sound clip onto a free audio track, auto-creating a new audio track in 1 Undo step if occupied or forced."""
+        _integer(start, "drop start", 0)
+        dur_f = self.project.media_frames(media)
+        chosen = None
+        if not force_new_track:
+            for t in self.project.audio_tracks:
+                if not self.project.is_track_edit_locked(t) and not any(
+                    c.track == t and start < c.end and c.start < start + dur_f for c in self.project.clips
+                ):
+                    chosen = t
+                    break
+        creates_track = chosen is None
+
+        def change():
+            track = chosen
+            if track is None:
+                track = max(self.project.all_tracks, default=-1) + 1
+                self.project.audio_tracks.append(track)
+                while len(self.project.track_edit_locks) <= track:
+                    self.project.track_edit_locks.append(False)
+            source = deepcopy(media)
+            self.project.media.append(source)
+            clip = Clip(uuid4().hex, source.id, track, start, 0, self.project.media_frames(source))
+            self.project.clips.append(clip)
+            return clip
+
+        return self.__commit(change, track_layout_change=creates_track)
 
     def plan_source_overwrite(self, media_id: str, track: int, start: int,
                               source_in: int, source_out: int):
@@ -4561,8 +4687,89 @@ class Editor:
                     old.start = new.start
         return self.__commit(change, linked_av_candidate=proposal)
 
+    @staticmethod
+    def _prune_extra_tracks_in(project: Project, candidate_extra_tracks: Iterable[int]) -> bool:
+        """Remove unlocked extra tracks (ID >= 4) from candidates that now hold zero clips."""
+        occupied = {c.track for c in project.clips}
+        removable = [
+            t for t in dict.fromkeys(candidate_extra_tracks)
+            if t >= 4 and t in project.all_tracks and t not in occupied and not project.is_track_edit_locked(t)
+        ]
+        if not removable:
+            return False
+        rem_set = set(removable)
+        project.video_tracks = [t for t in project.video_tracks if t not in rem_set]
+        project.audio_tracks = [t for t in project.audio_tracks if t not in rem_set]
+        for tid in rem_set:
+            project.audio_strips.pop(track_key(tid), None)
+        needed = max(project.all_tracks) + 1
+        del project.track_edit_locks[needed:]
+        return True
+
     def move_clip(self, clip_id: str, start: int, track: int | None = None) -> Clip:
         return self.update_clip(clip_id, start=start, **({"track": track} if track is not None else {}))
+
+    def move_clip_smart(
+        self,
+        clip_id: str,
+        start: int,
+        track: int | None = None,
+        *,
+        prune_empty_extra: bool = True,
+    ) -> Clip:
+        """Move a clip and auto-prune its vacated extra track (ID >= 4) in one Undo step."""
+        existing = self._clip(clip_id)
+        old_track = existing.track
+        dest_track = old_track if track is None else int(track)
+        if not prune_empty_extra or old_track < 4 or dest_track == old_track:
+            return self.move_clip(clip_id, start, track)
+        still_occupied = any(c.id != clip_id and c.track == old_track for c in self.project.clips)
+        if still_occupied:
+            return self.move_clip(clip_id, start, track)
+
+        def change():
+            clip = self._clip(clip_id)
+            _integer(start, "start", 0)
+            clip.start = int(start)
+            clip.track = dest_track
+            self._prune_extra_tracks_in(self.project, (old_track,))
+            return clip
+
+        return self.__commit(change, track_layout_change=True)
+
+    def move_clip_to_new_track(
+        self,
+        clip_id: str,
+        start: int,
+        kind: str,
+        *,
+        prune_empty_extra: bool = True,
+    ) -> Clip:
+        """Move one clip onto a newly created compatible video or audio track in 1 Undo step."""
+        _integer(start, "start", 0)
+        existing = self._clip(clip_id)
+        expected_kind = "video" if self.project.is_video_track(existing.track) else "audio"
+        if kind != expected_kind:
+            raise ValueError("Drop the media onto a compatible video or audio track.")
+        self.guard_track_editable(existing.track)
+
+        def change():
+            clip = self._clip(clip_id)
+            old_track = clip.track
+            new_id = max(self.project.all_tracks, default=-1) + 1
+            if kind == "video":
+                self.project.video_tracks.append(new_id)
+            else:
+                self.project.audio_tracks.append(new_id)
+            while len(self.project.track_edit_locks) <= new_id:
+                self.project.track_edit_locks.append(False)
+            clip.start = int(start)
+            clip.track = new_id
+            if prune_empty_extra and old_track >= 4:
+                self._prune_extra_tracks_in(self.project, (old_track,))
+            return clip
+
+        return self.__commit(change, track_layout_change=True)
 
     def _selected_clips(self, clip_ids: Iterable[str]) -> list[Clip]:
         """Resolve a nonempty, unique ID collection in existing project order."""
@@ -4643,6 +4850,41 @@ class Editor:
             self.__commit(change, linked_av_candidate=candidate)
         else:
             self._commit(change)
+
+    def delete_clips_and_prune(self, clip_ids: Iterable[str]) -> None:
+        """Delete selected clips and auto-prune any extra tracks (ID >= 4) vacated by them in 1 Undo step."""
+        self._assert_owner()
+        self.project.validate()
+        selected_clips = self._selected_clips(clip_ids)
+        selected = {clip.id for clip in selected_clips}
+        touched_extra = [clip.track for clip in selected_clips if clip.track >= 4]
+        if not touched_extra:
+            self.delete_clips(clip_ids)
+            return
+        self._guard_complete_clip_groups(selected)
+        self._guard_complete_av_links(selected)
+        candidate = deepcopy(self.project)
+        candidate.clips = [clip for clip in candidate.clips if clip.id not in selected]
+        candidate.clip_groups = [group for group in candidate.clip_groups
+                                 if not selected.intersection(group.clip_ids)]
+        candidate.av_links = [link for link in candidate.av_links
+                              if not selected.intersection(link.clip_ids)]
+        pruned = self._prune_extra_tracks_in(candidate, touched_extra)
+        candidate.validate()
+
+        def change():
+            self.project.clips[:] = [clip for clip in self.project.clips if clip.id not in selected]
+            self.project.clip_groups[:] = [group for group in self.project.clip_groups
+                                           if not selected.intersection(group.clip_ids)]
+            self.project.av_links[:] = [link for link in self.project.av_links
+                                       if not selected.intersection(link.clip_ids)]
+            if pruned:
+                self._prune_extra_tracks_in(self.project, touched_extra)
+
+        if any(selected.intersection(link.clip_ids) for link in self.project.av_links):
+            self.__commit(change, track_layout_change=pruned, linked_av_candidate=candidate)
+        else:
+            self.__commit(change, track_layout_change=pruned)
 
     def delete_clip(self, clip_id: str) -> None:
         def change():
@@ -5305,13 +5547,39 @@ class Editor:
             return ec
         return self._commit(change)
 
-    def move_effect_clip(self, effect_clip_id: str, start: int, track: int | None = None) -> EffectTrackClip:
+    def move_effect_clip(
+        self,
+        effect_clip_id: str,
+        start: int,
+        track: int | None = None,
+        *,
+        auto_stack: bool = False,
+    ) -> EffectTrackClip:
         def change():
             ec = self._effect_clip(effect_clip_id)
             _integer(start, "effect start", 0, MAX_CAPTION_FRAME)
-            ec.start = int(start)
-            if track is not None:
-                ec.track = int(track)
+            new_start = int(start)
+            chosen_track = ec.track if track is None else int(track)
+            if not 0 <= chosen_track < MAX_FX_TRACKS:
+                raise ValueError("Effect track index must be an integer in 0..7")
+            if auto_stack:
+                new_end = new_start + ec.duration
+
+                def _fx_free(t_idx: int) -> bool:
+                    return not any(
+                        other.id != ec.id and other.track == t_idx
+                        and other.start < new_end and new_start < other.end
+                        for other in self.project.effect_clips
+                    )
+
+                if not _fx_free(chosen_track):
+                    search_order = list(range(chosen_track + 1, MAX_FX_TRACKS)) + list(range(0, chosen_track))
+                    free_track = next((t for t in search_order if _fx_free(t)), None)
+                    if free_track is None:
+                        raise ValueError("All FX tracks are occupied at this time range")
+                    chosen_track = free_track
+            ec.start = new_start
+            ec.track = chosen_track
             return ec
         return self._commit(change)
 

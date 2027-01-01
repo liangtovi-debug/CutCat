@@ -129,7 +129,9 @@ def test_model_library_and_editor_menu_render_and_reload(app, make_editor, libra
     if sys.platform == 'darwin':
         assert ('未经认证' if locale == 'zh-CN' else 'not authenticated') in dialog.runtime.text()
     dialog.models.setCurrentRow(len(dialog._choices)-1)
-    assert not dialog.download_button.isVisible() and not dialog.apply_btn.isVisible()
+    assert dialog.download_button.isVisible()
+    assert 'official' in dialog.download_button.text().lower() or '官方' in dialog.download_button.text()
+    assert not dialog.apply_btn.isVisible()
     assert ('许可及兼容性未知' if locale == 'zh-CN' else 'License and compatibility unknown') in dialog.state.text()
     assert not root.exists() and not prefs.exists() and page.project.to_dict() == project
     dialog.close()

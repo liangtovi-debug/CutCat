@@ -174,10 +174,13 @@ class ProStudioHubDialog(QDialog):
         apply_ui_layout_tokens(self)
 
     def _resolve_target_clip(self):
-        sel_id = getattr(self._window, 'selected_clip_id', None)
         clips = list(getattr(self._window.project, 'clips', ()))
-        if sel_id:
-            found = next((c for c in clips if c.id == sel_id), None)
+        if hasattr(self._window, 'selected_clip') and callable(self._window.selected_clip):
+            sel = self._window.selected_clip()
+            if sel is not None and self._window.project.is_video_track(sel.track):
+                return sel
+        for cid in getattr(self._window, 'selected_clip_ids', ()) or ():
+            found = next((c for c in clips if c.id == cid), None)
             if found is not None and self._window.project.is_video_track(found.track):
                 return found
         return next((c for c in clips if self._window.project.is_video_track(c.track)), None)
@@ -237,10 +240,13 @@ class ProStudioHubDialog(QDialog):
         layout.addLayout(cols)
 
         btn_row = QHBoxLayout()
+        self.btn_mount_camera3d = QPushButton(tr('Mount 3D Camera to Clip (Live + Export)'))
+        self.btn_mount_camera3d.clicked.connect(self._mount_camera_3d)
         self.btn_mount_particles = QPushButton(tr('Mount Particle FX to Clip (Live FX)'))
         self.btn_mount_particles.clicked.connect(self._mount_particle_fx)
         self.btn_gpu_bench = QPushButton(tr('Benchmark OpenGL 3.3 GPU (1080p)'))
         self.btn_gpu_bench.clicked.connect(self._run_gpu_bench)
+        btn_row.addWidget(self.btn_mount_camera3d)
         btn_row.addWidget(self.btn_mount_particles)
         btn_row.addWidget(self.btn_gpu_bench)
         btn_row.addStretch(1)
@@ -277,6 +283,23 @@ class ProStudioHubDialog(QDialog):
             intensity=float(self.particle_intensity.value()),
         )
         self.preview_3d.setPixmap(_rgb_to_pixmap(comp))
+
+    def _mount_camera_3d(self):
+        node = LiveFxNode(
+            kind='camera_3d',
+            params={
+                'fov_deg': float(self.cam_fov.value()),
+                'yaw_deg': float(self.cam_yaw.value()),
+                'pitch_deg': float(self.cam_pitch.value()),
+                'pos_z': float(self.layer_z.value()),
+                'rot_y_deg': -float(self.cam_yaw.value()) * 0.45,
+                'scale': 0.80,
+                'dof_strength': float(self.cam_dof.value()),
+                'focus_distance': 1000.0,
+                'bg_dim': 0.42,
+            },
+        )
+        self._mount_live_fx_node(node, tr('3D Camera Space'))
 
     def _mount_particle_fx(self):
         preset = str(self.particle_preset.currentData() or 'bokeh_embers')
@@ -329,9 +352,30 @@ class ProStudioHubDialog(QDialog):
         self.btn_run_roto.clicked.connect(self._compute_roto_matte)
         self.btn_prop_flow = QPushButton(tr('Test Optical-Flow Propagation'))
         self.btn_prop_flow.clicked.connect(self._test_flow_propagate)
+        self.roto_bg_mode = QComboBox()
+        self.roto_bg_mode.setProperty('fixedHeaderCombo', True)
+        self.roto_bg_mode.setMinimumWidth(168)
+        self.roto_bg_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        for bg_k, bg_lbl in (
+            ('blur', 'Background Blur'),
+            ('dim', 'Background Dim'),
+            ('green', 'Green Screen Key'),
+            ('color', 'Solid Studio Backdrop'),
+            ('cutout', 'Pure Black Cutout'),
+        ):
+            self.roto_bg_mode.addItem(tr(bg_lbl), bg_k)
+        self.btn_mount_roto = QPushButton(tr('Mount Smart Roto to Clip (Live + Export)'))
+        self.btn_mount_roto.clicked.connect(self._mount_roto_brush)
         for b in (self.btn_fg_mode, self.btn_bg_mode, btn_undo, btn_clear, self.btn_run_roto, self.btn_prop_flow):
             row1.addWidget(b)
         layout.addLayout(row1)
+
+        roto_commit_row = QHBoxLayout()
+        roto_commit_row.addWidget(QLabel(tr('Roto Background Mode')))
+        roto_commit_row.addWidget(self.roto_bg_mode)
+        roto_commit_row.addWidget(self.btn_mount_roto)
+        roto_commit_row.addStretch(1)
+        layout.addLayout(roto_commit_row)
 
         row2 = QHBoxLayout()
         row2.addWidget(QLabel(tr('Portrait v4 Occlusion-Shield Smooth')))
@@ -384,6 +428,25 @@ class ProStudioHubDialog(QDialog):
         self.roto_canvas.set_matte(next_m)
         self.status_lbl.setText(tr('Optical-Flow matte propagation complete (Farneback dense flow warp).'))
 
+    def _mount_roto_brush(self):
+        if not self._roto_engine.strokes:
+            self._roto_engine.add_stroke(True, [(0.42, 0.35), (0.58, 0.65)], radius_px=22)
+            self._roto_engine.add_stroke(False, [(0.05, 0.08), (0.08, 0.90)], radius_px=14)
+        strokes_payload = [
+            {
+                'is_foreground': bool(st.is_foreground),
+                'points': [[round(float(x), 4), round(float(y), 4)] for x, y in st.points],
+                'radius_px': int(st.radius_px),
+            }
+            for st in self._roto_engine.strokes
+        ]
+        bg_mode = str(self.roto_bg_mode.currentData() or 'blur')
+        node = LiveFxNode(
+            kind='roto_brush',
+            params={'strokes': strokes_payload, 'feather_px': 2.0, 'bg_mode': bg_mode, 'bg_blur_sigma': 14.0},
+        )
+        self._mount_live_fx_node(node, tr('Smart Roto Matte'))
+
     def _preview_portrait_v4(self):
         out, rep = apply_occlusion_shielded_beauty_fast(
             self._sample_rgb, smooth=float(self.v4_strength.value()), whiten=0.12, stabilizer=self._stabilizer,
@@ -410,6 +473,17 @@ class ProStudioHubDialog(QDialog):
         layout.addWidget(info)
 
         form = QFormLayout()
+        self.dsp_track_combo = QComboBox()
+        for idx, tid in enumerate(self._window.project.audio_tracks, 1):
+            self.dsp_track_combo.addItem(f'A{idx} (Track {tid})', int(tid))
+        for idx, tid in enumerate(self._window.project.video_tracks, 1):
+            self.dsp_track_combo.addItem(f'V{idx} Audio (Track {tid})', int(tid))
+        sel_clip = self._window.selected_clip() if hasattr(self._window, 'selected_clip') else None
+        if sel_clip is not None:
+            ti = self.dsp_track_combo.findData(int(sel_clip.track))
+            if ti >= 0:
+                self.dsp_track_combo.setCurrentIndex(ti)
+        form.addRow(tr('Target Track (Live Playback + Export)'), self.dsp_track_combo)
         self.dsp_gain = QDoubleSpinBox(); self.dsp_gain.setRange(-24.0, 18.0); self.dsp_gain.setValue(0.0); self.dsp_gain.setSingleStep(1.0)
         self.dsp_low = QDoubleSpinBox(); self.dsp_low.setRange(-12.0, 12.0); self.dsp_low.setValue(1.5); self.dsp_low.setSingleStep(0.5)
         self.dsp_mid = QDoubleSpinBox(); self.dsp_mid.setRange(-12.0, 12.0); self.dsp_mid.setValue(0.5); self.dsp_mid.setSingleStep(0.5)
@@ -425,6 +499,7 @@ class ProStudioHubDialog(QDialog):
                    self.dsp_comp_thr, self.dsp_comp_ratio, self.dsp_pan, self.dsp_reverb):
             sp.valueChanged.connect(self._refresh_audio_dsp_meters)
         self.dsp_enabled.toggled.connect(self._refresh_audio_dsp_meters)
+        self.dsp_track_combo.currentIndexChanged.connect(self._load_track_dsp_to_controls)
         form.addRow(tr('Track Gain (dB)'), self.dsp_gain)
         form.addRow(tr('Low Shelf EQ 100 Hz (dB)'), self.dsp_low)
         form.addRow(tr('Mid Peak EQ 1 kHz (dB)'), self.dsp_mid)
@@ -445,16 +520,42 @@ class ProStudioHubDialog(QDialog):
         layout.addWidget(self.audio_meter_lbl)
 
         btn_row = QHBoxLayout()
+        self.btn_commit_track_dsp = QPushButton(tr('Apply Track DSP to Live Playback & Export (1 Undo)'))
+        self.btn_commit_track_dsp.clicked.connect(self._commit_track_dsp)
+        self.btn_reset_track_dsp = QPushButton(tr('Reset Track DSP'))
+        self.btn_reset_track_dsp.clicked.connect(self._reset_track_dsp)
         self.btn_apply_dsp = QPushButton(tr('Apply Live DSP to Playhead Scrubber'))
         self.btn_apply_dsp.clicked.connect(self._apply_dsp_to_scrubber)
         self.btn_preload_ram = QPushButton(tr('Preload Active Audio into Zero-Lag RAM Cache'))
         self.btn_preload_ram.clicked.connect(self._preload_selected_audio_ram)
+        btn_row.addWidget(self.btn_commit_track_dsp)
+        btn_row.addWidget(self.btn_reset_track_dsp)
         btn_row.addWidget(self.btn_apply_dsp)
         btn_row.addWidget(self.btn_preload_ram)
         btn_row.addStretch(1)
         layout.addLayout(btn_row)
         layout.addStretch(1)
+        self._load_track_dsp_to_controls()
         return tab
+
+    def _load_track_dsp_to_controls(self):
+        track_id = self.dsp_track_combo.currentData()
+        if track_id is None:
+            return
+        saved = getattr(self._window.project, 'track_audio_dsp', {}).get(int(track_id))
+        if not saved:
+            return
+        p = RealtimeAudioDspParams.from_dict(saved)
+        for w_ctl, val in (
+            (self.dsp_gain, p.gain_db), (self.dsp_low, p.low_shelf_db),
+            (self.dsp_mid, p.mid_peak_db), (self.dsp_high, p.high_shelf_db),
+            (self.dsp_gate, p.gate_threshold_db), (self.dsp_comp_thr, p.comp_threshold_db),
+            (self.dsp_comp_ratio, p.comp_ratio), (self.dsp_pan, p.pan),
+            (self.dsp_reverb, p.reverb_send),
+        ):
+            w_ctl.blockSignals(True); w_ctl.setValue(float(val)); w_ctl.blockSignals(False)
+        self.dsp_enabled.blockSignals(True); self.dsp_enabled.setChecked(bool(p.enabled)); self.dsp_enabled.blockSignals(False)
+        self._refresh_audio_dsp_meters()
 
     def _current_dsp_params(self) -> RealtimeAudioDspParams:
         return RealtimeAudioDspParams(
@@ -486,6 +587,25 @@ class ProStudioHubDialog(QDialog):
             'Submix Master Bus · Peak L/R: {pl:+.1f} / {pr:+.1f} dBFS · RMS L/R: {rl:+.1f} / {rr:+.1f} dBFS · 1024-sample block: {ms:.2f} ms',
             pl=pl, pr=pr, rl=rl, rr=rr, ms=ms,
         ))
+
+    def _commit_track_dsp(self):
+        track_id = self.dsp_track_combo.currentData()
+        if track_id is None:
+            return
+        params = self._current_dsp_params()
+        self._window.edit(lambda: self._window.editor.set_track_audio_dsp(int(track_id), params.to_dict()))
+        self._apply_dsp_to_scrubber()
+        self.status_lbl.setText(tr(
+            'Committed real-time Audio DSP onto {track} (active in Scrub, Spacebar Playback & Export · 1 Undo).',
+            track=self.dsp_track_combo.currentText(),
+        ))
+
+    def _reset_track_dsp(self):
+        track_id = self.dsp_track_combo.currentData()
+        if track_id is None:
+            return
+        self._window.edit(lambda: self._window.editor.set_track_audio_dsp(int(track_id), None))
+        self.status_lbl.setText(tr('Reset real-time Audio DSP on {track}.', track=self.dsp_track_combo.currentText()))
 
     def _apply_dsp_to_scrubber(self):
         scrubber = getattr(self._window, 'audio_scrubber', None)

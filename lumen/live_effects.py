@@ -291,7 +291,14 @@ class EffectStage:
         if isinstance(table, np.ndarray):
             out = cv2.LUT(src, table)
         elif table is not None:
-            out = np.array(Image.fromarray(src).filter(table))
+            # Prefer real-time GPU / vectorized 33^3 LUT engine for SDR point-wise grading parity
+            try:
+                from .gpu_realtime_engine import realtime_grade_preview_rgb
+                rgb_in = cv2.cvtColor(src, cv2.COLOR_RGBA2RGB)
+                graded_rgb = realtime_grade_preview_rgb(rgb_in, g)
+                out = _rgb_with_alpha(graded_rgb, cv2.extractChannel(src, 3))
+            except Exception:
+                out = np.array(Image.fromarray(src).filter(table))
         else:
             rgb = cv2.cvtColor(src, cv2.COLOR_RGBA2RGB).astype(np.float32) / 255
             pixels = apply_grade(rgb, g, cancel=lambda: self._check(cancel))

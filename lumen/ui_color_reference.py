@@ -355,6 +355,8 @@ class VideoViewer(QWidget):
         self._framing_guide_mode = 'off'
         self._exposure_assist_mode = 'off'
         self._assist_hid_gpu = False
+        self._gpu_surface = None
+        self._gpu_surface_enabled = False
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         locale_events.changed.connect(self.update)
@@ -362,6 +364,59 @@ class VideoViewer(QWidget):
     def set_canvas_items_controller(self, controller) -> None:
         self._canvas_items_controller = controller
         self.update()
+
+    def enable_gpu_surface(self, enabled: bool = True) -> bool:
+        """Enable or disable the zero-copy OpenGL 3.3 QOpenGLWidget monitor presentation surface."""
+        self._gpu_surface_enabled = bool(enabled)
+        if not self._gpu_surface_enabled:
+            if self._gpu_surface is not None:
+                self._gpu_surface.hide()
+            self.update()
+            return False
+        if self._gpu_surface is None:
+            try:
+                from .gpu_monitor_widget import GpuMonitorSurface
+                surf = GpuMonitorSurface(self)
+                surf.setGeometry(self.rect())
+                surf.lower()
+                self._gpu_surface = surf
+            except Exception:
+                self._gpu_surface_enabled = False
+                return False
+        self._gpu_surface.setGeometry(self.rect())
+        self._gpu_surface.lower()
+        self._sync_gpu_surface()
+        return True
+
+    def _can_use_gpu_surface(self) -> bool:
+        return (
+            self._gpu_surface_enabled
+            and self._gpu_surface is not None
+            and self.comparison_mode == 'off'
+            and self._exposure_assist_mode == 'off'
+            and self._color_pick_callback is None
+            and self._gpu_overlay is None
+        )
+
+    def _sync_gpu_surface(self) -> None:
+        if self._gpu_surface is None:
+            return
+        img = self.proxy_image if self.proxy_frame is not None else self.image
+        if not self._can_use_gpu_surface() or img.isNull() or self.width() < 2 or self.height() < 2:
+            self._gpu_surface.hide()
+            return
+        target = self._zoomed_target_rect(img.width(), img.height(), QRectF(self.rect()))
+        w, h = float(max(1, self.width())), float(max(1, self.height()))
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pixel_ratio = (target.width() * dpr) / max(1.0, float(img.width()))
+        self._gpu_surface.set_viewport_rect_norm(
+            target.left() / w, target.top() / h, target.width() / w, target.height() / h,
+            nearest=(pixel_ratio > 2.5),
+        )
+        self._gpu_surface.submit_qimage(img)
+        self._gpu_surface.setGeometry(self.rect())
+        self._gpu_surface.lower()
+        self._gpu_surface.show()
 
     def configure_fx_canvas_overlay(
         self,
@@ -1094,6 +1149,13 @@ class VideoViewer(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
+        if (self._canvas_items_controller is not None
+                and event.button() == Qt.MouseButton.LeftButton):
+            target = self._active_gizmo_rect()
+            if target is not None and not target.isEmpty() and self._canvas_items_controller.handle_double_click(event, target):
+                self.update()
+                event.accept()
+                return
         if (self._gizmo_visible() and not self._gizmo_read_only
                 and event.button() == Qt.MouseButton.LeftButton and callable(self._gizmo_on_reset)):
             geom = self._gizmo_geometry()
@@ -1130,6 +1192,9 @@ class VideoViewer(QWidget):
         super().resizeEvent(event)
         if self._gpu_overlay is not None:
             self._gpu_overlay.setGeometry(self.rect())
+        if self._gpu_surface is not None:
+            self._gpu_surface.setGeometry(self.rect())
+            self._sync_gpu_surface()
 
     def sizeHint(self):
         return QSize(640, 280)
@@ -1150,6 +1215,7 @@ class VideoViewer(QWidget):
         self.color_error = None
         self.frame_provenance = provenance if not image.isNull() else None
         self.frameChanged.emit(self.proxy_image if self.proxy_frame is not None else self.image)
+        self._sync_gpu_surface()
         self.update()
 
     def clear_current(self):
@@ -1162,6 +1228,7 @@ class VideoViewer(QWidget):
         self.proxy_is_crisp = bool(crisp)
         # Emit null too, so a cleared proxy cannot leave the last scope trace.
         self.frameChanged.emit(self.proxy_image if frame is not None else self.image)
+        self._sync_gpu_surface()
         self.update()
 
     def clear_proxy(self):

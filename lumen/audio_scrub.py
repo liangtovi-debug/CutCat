@@ -155,7 +155,15 @@ class PlayheadAudioScrubber(QObject):
         if dedup == self._last_key:
             return False
         self._last_key = dedup
-        pcm = self._grain_for(target_media.path, src_sec, float(target_clip.gain_db) + float(project.master_gain_db))
+        track_dsp_dict = (getattr(project, 'track_audio_dsp', None) or {}).get(target_clip.track)
+        prev_dsp = self.dsp_params
+        if track_dsp_dict and self.dsp_params.is_neutral():
+            from .realtime_audio_dsp import RealtimeAudioDspParams
+            self.dsp_params = RealtimeAudioDspParams.from_dict(track_dsp_dict)
+        try:
+            pcm = self._grain_for(target_media.path, src_sec, float(target_clip.gain_db) + float(project.master_gain_db))
+        finally:
+            self.dsp_params = prev_dsp
         if not pcm:
             return False
         return self._play_pcm(pcm)

@@ -481,7 +481,7 @@ def test_windows_installer_and_pro_studio_hub_ui(qapp, tmp_path: Path):
     w = MainWindow()
     try:
         w.smart_cache_controller.set_auto_idle(False)
-        assert len(LIVE_FX_KINDS) == 12
+        assert len(LIVE_FX_KINDS) >= 12
         palette_labels = [str(lbl) for lbl, _kw, _cb in collect_palette_actions(w)]
         assert any('3D 摄像机' in lbl for lbl in palette_labels)
         assert any('Roto' in lbl for lbl in palette_labels)

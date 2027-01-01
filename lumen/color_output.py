@@ -194,6 +194,75 @@ def detect_hardware_hevc_encoder(ffmpeg_bin: str) -> str | None:
     return None
 
 
+@lru_cache(maxsize=8)
+def detect_hardware_hevc_10bit_encoder(ffmpeg_bin: str) -> str | None:
+    """Probe working 10-bit HEVC hardware encoders across Windows (NVENC/AMF/QSV) and macOS (VideoToolbox)."""
+    creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    candidates = (
+        ('hevc_videotoolbox',) if sys.platform == 'darwin'
+        else ('hevc_nvenc', 'hevc_amf', 'hevc_qsv')
+    )
+    for encoder in candidates:
+        try:
+            proc = subprocess.run(
+                [ffmpeg_bin, '-v', 'error', '-nostdin', '-f', 'lavfi',
+                 '-i', 'color=c=black:s=256x256:d=0.1:r=30', '-frames:v', '2',
+                 '-pix_fmt', 'p010le', '-c:v', encoder, '-f', 'null', '-'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=8, creationflags=creationflags,
+            )
+            if proc.returncode == 0:
+                return encoder
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+def build_hardware_encoder_args(
+    encoder: str,
+    *,
+    target_args: tuple[str, ...] | None = None,
+    is_hevc: bool = False,
+    ten_bit: bool = False,
+) -> list[str]:
+    """Build tuned, standards-compliant FFmpeg flags for NVENC / AMF / QSV / VideoToolbox / MF."""
+    enc = str(encoder)
+    pix_fmt = 'p010le' if ten_bit else 'yuv420p'
+    args: list[str] = ['-c:v', enc]
+    if enc.endswith('_nvenc'):
+        args.extend(['-preset', 'p4', '-rc', 'vbr'])
+        if target_args:
+            args.extend(target_args)
+        else:
+            args.extend(['-cq', '19', '-b:v', '14M' if is_hevc else '12M'])
+    elif enc.endswith('_amf'):
+        args.extend(['-quality', 'balanced'])
+        if target_args:
+            args.extend(target_args)
+        else:
+            args.extend(['-rc', 'vbr_peak', '-b:v', '14M' if is_hevc else '12M'])
+    elif enc.endswith('_qsv'):
+        args.extend(['-preset', 'medium'])
+        if target_args:
+            args.extend(target_args)
+        else:
+            args.extend(['-global_quality', '20'])
+    elif enc.endswith('_videotoolbox'):
+        if target_args:
+            args.extend(target_args)
+        else:
+            args.extend(['-q:v', '65'])
+    else:
+        if target_args:
+            args.extend(target_args)
+        else:
+            args.extend(['-b:v', '14M' if is_hevc else '12M'])
+    if is_hevc:
+        args.extend(['-tag:v', 'hvc1'])
+    args.extend(['-pix_fmt', pix_fmt])
+    return args
+
+
 def validate_main10_rate(rate):
     if not 0 < rate <= 60:
         raise ValueError(MAIN10_RATE_ERROR)

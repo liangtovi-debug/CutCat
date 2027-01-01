@@ -1136,6 +1136,8 @@ class MediaBinsMixin:
                     self.media_usage_filter.setCurrentIndex(0)
                     self.statusBar().showMessage(tr('Added {count} audio item(s) to Audio library.', count=len(added)), 6000)
                 self.changed()
+                if hasattr(self, 'maybe_schedule_auto_proxy'):
+                    self.maybe_schedule_auto_proxy(added)
                 imported = {m.id for m in added}
                 self.bin.clearSelection()
                 for i in range(self.bin.count()):

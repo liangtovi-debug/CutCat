@@ -107,6 +107,7 @@
     "tests/test_beta11_mega_packs1_to_4.py": 18.0,
     "tests/test_beta11_polish_cache_neural_ui.py": 12.0,
     "tests/test_beta11_pro_engines_upgrade.py": 16.0,
+    "tests/test_beta14_full_pipeline_closure.py": 28.0,
     "tests/test_beta5_timeline_tracking.py": 15.0,
     "tests/test_bezier_motion.py": 5.0,
     "tests/test_blend_alpha_compositing.py": 3.0,

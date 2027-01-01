@@ -417,6 +417,7 @@ class EffectsPanelMixin:
         tr_vbox.setContentsMargins(0, 0, 0, 0)
         tr_vbox.setSpacing(5)
         self.effects_transition_gallery = AssetGallery('inlineTransitionGallery', min_cell_w=88, max_rows=3)
+        self.effects_transition_gallery.enable_drag_mime('application/x-cutcat-transition')
         self.effects_transition_gallery.setAccessibleName(tr('Video transitions · video only'))
         self.effects_transition_gallery.addRequested.connect(self._apply_selected_inline_transition)
         self.effects_transition_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_inline_transition())
@@ -771,6 +772,8 @@ class EffectsPanelMixin:
             'brush_liquefy': 'fisheye_lens',
             'particle_fx': 'dream_glow',
             'occlusion_beauty_v4': 'portrait_soften',
+            'camera_3d': 'mirror_split',
+            'roto_brush': 'portrait_silhouette',
         }
         cur = ''
         cur_item = self.live_fx_gallery.currentItem()

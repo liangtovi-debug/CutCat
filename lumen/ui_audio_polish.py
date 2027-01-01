@@ -483,6 +483,14 @@ def build_audio_polish_controls(window, aform):
     smart_box.hide()
     aform.addRow(smart_box)
 
+    # Direct consolidated quick-access to Real-Time Track Audio DSP & Submix Bus (plays live & renders on export)
+    window.audio_realtime_dsp_btn = QPushButton(tr('Real-Time Track DSP & Submix Bus…'))
+    window.audio_realtime_dsp_btn.setObjectName('soundCatChip')
+    window.audio_realtime_dsp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    window.audio_realtime_dsp_btn.setToolTip(tr('Open Real-Time 48 kHz Track EQ / Gate / Compressor / Reverb Send Bus (applies to scrub, playback & export)'))
+    window.audio_realtime_dsp_btn.clicked.connect(lambda: window.open_pro_studio_hub_dialog(2))
+    aform.addRow(window.audio_realtime_dsp_btn)
+
 
 def _commit_inline_strip_field(window, field_name: str, value: float):
     from dataclasses import replace
@@ -767,6 +775,12 @@ def refresh_audio_polish_controls(window, clip, media):
             lbl_w.setText(f'{v:+.1f}{suf}' if (v > 0 and suf == ' dB' and lo < 0) else f'{v:.1f}{suf}')
         if hasattr(window, 'audio_reset_strip_btn'):
             window.audio_reset_strip_btn.setEnabled(strip_editable and clip is not None and track_key(clip.track) in window.project.audio_strips)
+    if hasattr(window, 'audio_realtime_dsp_btn'):
+        track_dsp_map = getattr(window.project, 'track_audio_dsp', None) or {}
+        dsp_on = bool(clip is not None and clip.track in track_dsp_map)
+        window.audio_realtime_dsp_btn.setText(
+            tr('● Track DSP Active (Live + Export)…') if dsp_on else tr('Real-Time Track DSP & Submix Bus…')
+        )
     gallery = getattr(window, 'audio_tools_gallery', None)
     if gallery is not None:
         can_curve = bool(hasattr(window, 'audio_gain_button') and window.audio_gain_button.isEnabled())

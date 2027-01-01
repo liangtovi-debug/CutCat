@@ -6,7 +6,7 @@
 
 **免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 居中主轨共轨时间线 · 4K HDR 清晰预览与智能预渲染 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置深度推理多模态剪辑 Agent 与 28 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.13-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.14-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
@@ -16,7 +16,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.13 全引擎补齐：OpenGL 3.3 实时 GPU · 117fps 超大时间线 · 3D/Roto/音频 DSP/插件中心](#-v090-beta13-全引擎能力补齐实时-opengl-33-gpu117fps-超大时间线与四大专业引擎中心) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.14 全链路端到端实装：音轨 DSP/3D/Roto 播放导出直通 · GPU 直出监看 · 画布直编字幕 · 转场/关键帧直拖](#-v090-beta14-全链路端到端实装音轨-dsp3droto-播放与导出贯通gpu-直出监看与日常直操升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -44,6 +44,30 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.14 全链路端到端实装：音轨 DSP/3D/Roto 播放与导出贯通、GPU 直出监看与日常直操升级
+
+> **全功能实装原则**：`v0.9.0-beta.14` 彻底打通“**模型持久化与撤销 → 画布/时间线直接操控 → 空格实时播放 → 最终 FFmpeg 导出 → 端到端自动化验证**”完整闭环，告别任何“仅弹窗预览”的半截功能。
+
+1. **音轨级实时 48 kHz Audio DSP 全链路贯通（播放 + 擦洗 + 最终导出完全一致）**
+   - `Project.track_audio_dsp` 支持每条音轨持久化保存 3 段参量 EQ / 噪声门 / 软拐点压缩器 / 等功率声像 / Schroeder 立体声混响发送 / `-0.5 dBFS` 软限幅（单步 `Ctrl+Z` 撤销），自动编译为精确 FFmpeg 滤镜链（`lowshelf` / `equalizer` / `highshelf` / `agate` / `acompressor` / `volume` / `pan` / `aecho` / `alimiter`），无缝接入 **`AudioMixBuilder`**（空格实时播放与最终 MP4/WAV 导出共用同一音频图）与 **`PlayheadAudioScrubber`**。
+   - 右侧音频检查器新增带实时生效指示灯（`●`）的「实时音轨 DSP 与总线混音…」入口；专业引擎中心 Tab 3 新增「应用到当前音轨（播放+导出生效·1步撤销）」与「重置」按钮，打开时自动载入当前所选片段所在轨道的真实参数。**实测真导出 MP4 立体声硬右声像验证 `R / L > 25×`**。
+2. **3D 摄像机空间（`camera_3d`）与智能 Roto 抠像（`roto_brush`）正式升级为无损实时特效节点（共 14 项）**
+   - 将 **3D 摄像机空间** 与 **智能 Roto 抠像画笔（含线程安全 LRU Farneback 光流逐帧遮罩传播，支持背景虚化 / 压暗 / 绿幕替换 / 影棚纯色 / 纯黑抠像）** 接入 `LIVE_FX_KINDS`（增至 14 种无损节点），实时播放（`live_effects.py`）、高清暂停擦洗（`source_playback.py`）与最终导出（`render.py`）100% 共享同一无损渲染栈。
+   - 专业引擎中心 Tab 1 / Tab 2 新增「挂载 3D 摄像机到当前片段（播放+导出生效）」与「挂载智能 Roto 抠像到当前片段（播放+导出生效）」一键实装按钮，并接入右侧检查器「3D / 抠像…」直达快捷键。**实测真导出 MP4 像素验证 100% 生效**。
+3. **OpenGL 3.3 实时播放着色器接入 + 零拷贝 `QOpenGLWidget` 监看直出 + 硬件 10-bit HEVC 编码探测**
+   - 在实时播放管线 `EffectStage.grade()` 直接接入硬件 OpenGL 3.3 GLSL 3D LUT 调色着色器（相对 float32 导出参考误差 `MAE = 0.172 / 255`，1080p 实测 **`58.4 fps`**）。
+   - 新增原生 **`GpuMonitorSurface (QOpenGLWidget)`**（`lumen/gpu_monitor_widget.py`），通过全屏三角形着色器与 `glTexSubImage2D` 直接上传纹理呈现画面（零 `glReadPixels` CPU 回读），监视器底栏新增一键 **`GPU 直出`** 切换胶囊（对比卷帘/曝光辅助/取色时自动礼让回退）。
+   - 升级 `lumen/color_output.py` 与 `lumen/render.py`：提供针对 **NVENC / AMF / QSV / VideoToolbox / MediaFoundation** 调优的 `build_hardware_encoder_args()` 与 `detect_hardware_hevc_10bit_encoder()` 硬件 10-bit (`p010le` + `hvc1`) 探测能力。
+4. **高频剪辑「零弹窗」直接操控体验全面升级**
+   - **监视器画布双击原地编辑字幕**：在画面中直接双击任意字幕框，原地弹出半透明内联输入框，`Enter` 单步撤销提交、`Esc` 取消，所见即所得。
+   - **36 款转场拖拽直放时间线接缝 + 拖边无级调时长**：直接从左侧转场库拖拽任意转场到时间线相邻片段切口自动吸附挂载，并支持直接在时间线上左右拖拽转场边缘调整持续帧数（1 步撤销）。
+   - **速率拉伸工具（`X`）· 卷动（Roll）· 滑动（Slide）· 轨道锁全拦截 · 时间线菱形关键帧直拖改时**：补齐精确有理数 `ClipTimeMap` 驱动的 `rate_stretch_clip`（`0.25×–4.0×` 拖边同步变速）、`roll_edit`、`slide_edit` 与轨道锁定保护；时间线片段上绘制的青色运动关键帧（`#38BDF8`）与紫色实时特效关键帧（`#C084FC`）支持鼠标直接左右拖动改时（1 步撤销）。
+   - **4K 自动后台代理工作流 + 监视器一键 `代理` / `GPU 直出` 胶囊**：新增「导入 4K / 超高清素材时自动后台生成代理」偏好开关，配合监视器一键代理切换，大工程剪辑全程丝滑、最终导出自动回源原片。
+5. **全量验证与实机质量门槛**
+   - 通过 **300 / 300 项自动化回归与端到端实测**（含真实 FFmpeg 导出 MP4 音频/3D/Roto 像素级验证 + 100% 简体中文 i18n 覆盖 + Claude 抵制契约）、**5 / 5 实机硬件压测**（271 项时间线 `131.5 fps` / 1080p OpenGL 3.3 `58.4 fps` / 48kHz Audio DSP `0.377 ms` / 120 路并发 MCP + 20 路 Claude 403 拦截）、冻结包原生冒烟测试（`104.4s` 全通过）与真机界面截图逐屏验收。
 
 ---
 
@@ -314,11 +338,11 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载预编译测试版安装包（Windows x64 / macOS Apple Silicon，免配 Python 环境）
 
-前往本仓库 **[v0.9.0-beta.13 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.13)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
-- **Windows 11 x64（最新 `v0.9.0-beta.13`）**：`CutCat-Studio-Beta-Windows-70dc86c.zip`（约 **166.6 MB**，SHA-256: `df0acf22cf8a163fea2b856705e7395f8fbffd8d2fda835d2108fe041f43b7a9`，内置 OpenCV / PySide6 / OpenGL 3.3 实时着色器 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
+前往本仓库 **[v0.9.0-beta.14 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.14)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
+- **Windows 11 x64（最新 `v0.9.0-beta.14`）**：`CutCat-Studio-Beta-Windows-e057628.zip`（约 **166.7 MB**，SHA-256: `f3686302f2380e793dd12f50a8e18873b6b1a61f9cce6f56f6d5da6522348d40`，内置 OpenCV / PySide6 / OpenGL 3.3 实时着色器与零拷贝 `QOpenGLWidget` 监看 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
   1. 解压压缩包到本地目录；
   2. 双击 `CutCat Studio.exe` 启动剪辑猫（可在 **帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…** 免 UAC 注册双击打开 `.lumen`；若本机尚未安装 **FFmpeg 与 ffprobe**，可在 **帮助 → FFmpeg 环境检测与安装向导** 中配置，兼容 FFmpeg 6 / 7 / 8）。
-- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.13` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
+- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.14` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
 
 ### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
 

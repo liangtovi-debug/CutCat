@@ -135,6 +135,8 @@ class CanvasItemsController:
         self._hover_kind: str | None = None
         self._hover_id: str = ''
         self._hover_handle: str | None = None
+        self._inline_editor = None
+        self._inline_caption_id: str = ''
 
     def is_dragging(self) -> bool:
         return self._drag_kind is not None
@@ -146,8 +148,85 @@ class CanvasItemsController:
         self._drag_start_state = {}
         self._drag_live_state = {}
         self._snap_guides = ()
+        self._close_inline_caption_editor()
         if hasattr(self.window, 'video'):
             self.window.video.unsetCursor()
+
+    def handle_double_click(self, event, target_rect: QRectF) -> bool:
+        """Open a direct in-place caption editor when double-clicking a subtitle on the monitor canvas."""
+        hit = self._hit_test(event.position(), target_rect)
+        if hit is None or hit[0] != 'caption':
+            return False
+        _kind, cap_id, _handle, rect, cap = hit
+        self._open_inline_caption_editor(cap, rect)
+        return True
+
+    def _open_inline_caption_editor(self, cap, rect: QRectF) -> None:
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QLineEdit
+        self._close_inline_caption_editor()
+        video = getattr(self.window, 'video', None)
+        if video is None:
+            return
+        editor = QLineEdit(str(cap.text), video)
+        editor.setObjectName('canvasInlineCaptionEditor')
+        editor.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box_w = max(180, min(video.width() - 16, int(round(rect.width())) + 48))
+        box_h = max(32, min(80, int(round(rect.height())) + 12))
+        x0 = max(8, min(video.width() - box_w - 8, int(round(rect.center().x() - box_w * 0.5))))
+        y0 = max(8, min(video.height() - box_h - 8, int(round(rect.center().y() - box_h * 0.5))))
+        editor.setGeometry(x0, y0, box_w, box_h)
+        editor.setStyleSheet(
+            'QLineEdit#canvasInlineCaptionEditor {'
+            ' background: rgba(14, 14, 26, 232); color: #F8F7FF;'
+            ' border: 2px solid #8B6DFF; border-radius: 7px;'
+            ' padding: 3px 10px; font-size: 11pt; font-weight: 600;'
+            '}'
+        )
+        self._inline_editor = editor
+        self._inline_caption_id = cap.id
+        editor.returnPressed.connect(self._commit_inline_caption_editor)
+        orig_key = editor.keyPressEvent
+        def _on_key(ev):
+            if ev.key() == Qt.Key.Key_Escape:
+                self._close_inline_caption_editor()
+                ev.accept()
+                return
+            orig_key(ev)
+        editor.keyPressEvent = _on_key
+        editor.editingFinished.connect(self._commit_inline_caption_editor)
+        editor.show()
+        editor.raise_()
+        editor.setFocus(Qt.FocusReason.MouseFocusReason)
+        editor.selectAll()
+
+    def _commit_inline_caption_editor(self) -> None:
+        ed = self._inline_editor
+        cap_id = self._inline_caption_id
+        if ed is None or not cap_id:
+            return
+        new_text = ed.text().strip()
+        self._close_inline_caption_editor()
+        if not new_text:
+            return
+        cur = next((c for c in self.window.project.captions if c.id == cap_id), None)
+        if cur is None or cur.text == new_text:
+            return
+        self.window.edit(lambda: self.window.editor.update_caption(cap_id, text=new_text))
+        if hasattr(self.window, 'statusBar'):
+            self.window.statusBar().showMessage(tr('Updated subtitle text directly on canvas (1 Undo).'), 3500)
+
+    def _close_inline_caption_editor(self) -> None:
+        ed = self._inline_editor
+        self._inline_editor = None
+        self._inline_caption_id = ''
+        if ed is not None:
+            try:
+                ed.blockSignals(True)
+                ed.hide()
+                ed.deleteLater()
+            except RuntimeError:
+                pass
 
     def _playhead(self) -> int:
         tl = getattr(self.window, 'timeline', None)

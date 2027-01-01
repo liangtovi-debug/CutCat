@@ -3205,4 +3205,9 @@ ZH_CN.update({
     'Magnetic main track V1: drag V1 clips to close gaps and move attached layers together': '主轨磁吸（V1）：拖动主轨片段自动吸附重排并同步带动上方关联字幕/贴纸/特效',
     'Auto-created Video Track V{n} (1 Undo).': '已自动新建视频轨 V{n}（支持单步撤销）。',
     'Auto-created Audio Track A{n} (1 Undo).': '已自动新建音频轨 A{n}（支持单步撤销）。',
+    # Center-Anchored Unified Overlay Timeline
+    '↑ Drop video, subtitle, sticker, or FX into open space to add an upper lane': '↑ 拖入视频 / 字幕 / 贴纸 / 特效到上方空白处，自动新增共轨',
+    '↓ Drop audio or sound effects into open space to add an audio track': '↓ 拖入音频 / 音效到下方空白处，自动新增音频轨',
+    'Layer {n}': '层 {n}',
+    'Main': '主轨',
 })

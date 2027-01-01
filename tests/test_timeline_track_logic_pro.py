@@ -71,8 +71,8 @@ def test_vertical_drag_video_clip_auto_creates_new_track_and_prunes_on_return(qa
         assert w.project.video_tracks == [0, 1]
         rev0 = w.revision
         press = t.rect_for(w.project.clips[0]).center().toPoint()
-        # Drag straight up into the new-video-track strip [12, vtop)
-        drop_up = QPoint(press.x() + 16, 20)
+        # Drag straight up into the spacious open upper blank drop zone [34, video_tracks_top)
+        drop_up = QPoint(press.x() + 16, max(40, t.video_tracks_top() - 24))
         QTest.mousePress(t, Qt.MouseButton.LeftButton, pos=press)
         QTest.mouseMove(t, drop_up)
         assert t.drag is not None and t.drag.dragged
@@ -235,10 +235,11 @@ def test_sticker_direct_drag_edge_trim_and_overlapping_auto_stack_rows(qapp, tmp
         t = w.timeline
         t.scale = 4.0
 
-        # Overlapping stickers auto-stack onto separate visual rows 28px apart
+        # Overlapping stickers auto-stack onto separate unified upper lanes above V1
         r1 = t.overlay_rect(ov1)
         r2 = t.overlay_rect(ov2)
-        assert r2.y() - r1.y() == 28
+        assert r1.bottom() <= t.main_track_y() and r2.bottom() <= t.main_track_y()
+        assert abs(r2.y() - r1.y()) == t.track_stride
 
         # Pure click does not mutate revision
         rev0 = w.revision
@@ -324,6 +325,120 @@ def test_magnetic_toolbar_button_sync_and_toolbar_contract(qapp):
         w.magnetic_action.setChecked(False)
         assert not w.magnetic_button.isChecked()
         assert not w.timeline.magnetic_enabled
+    finally:
+        w.dirty = False
+        w.close()
+
+
+def test_center_anchored_main_track_with_open_upper_and_lower_blank_drop_zones(qapp):
+    w = _make_window(qapp)
+    try:
+        w.show()
+        qapp.processEvents()
+        t = w.timeline
+        v1_y = t.main_track_y()
+        utop = t.upper_tracks_top()
+        tbot = t.tracks_bottom()
+        # Generous open blank drop space exists BOTH above the upper tracks AND below the audio tracks
+        assert utop >= 34 + 68
+        assert t.timeline_content_bottom() >= tbot + 72
+        # Main track V1 sits below the upper overlay lane and above the audio lanes
+        assert utop < v1_y < tbot
+    finally:
+        w.dirty = False
+        w.close()
+
+
+def test_unified_co_track_subtitles_stickers_fx_share_lanes_with_video_above_v1(qapp, tmp_path):
+    w = _make_window(qapp)
+    try:
+        mv = w.editor.add_media(_sample_video(tmp_path / 'pip.mp4'))
+        # Place non-overlapping PiP video (V2), Subtitle, Sticker, and FX clip sequentially in time:
+        # ALL FOUR share upper lane 0 right above V1 without creating redundant empty lanes!
+        pip = w.editor.add_clip(mv.id, track=1, start=0)
+        w.editor.update_clip(pip.id, duration=25)
+        cap = w.editor.add_caption(30, 25, 'Co-track subtitle')
+        png, digest = _make_sticker_png(tmp_path / 'co_star.png')
+        ov = w.editor.add_overlay(Overlay('ov_co', png, digest, 60, 25))
+        fx = w.editor.add_effect_clip([ClipEffect('ef1', 'vignette', 0.4)], start=90, duration=25, track=0, name='Vignette')
+        w.refresh()
+        t = w.timeline
+
+        assert t.upper_lane_count() == 1
+        v1_y = t.main_track_y()
+        lane0_top = t.upper_lane_y(0)
+        lane0_bot = lane0_top + t.track_stride
+        for r in (t.rect_for(w.project.clips[0]), t.caption_rect(cap), t.overlay_rect(ov), t.effect_clip_rect(fx)):
+            assert lane0_top <= r.top() < r.bottom() <= lane0_bot <= v1_y
+
+        # Now move Subtitle, Sticker, and FX into [0, 25) overlapping PiP video -> cleanly auto-stacks upward!
+        w.editor.update_caption(cap.id, start=0)
+        w.editor.update_overlay(ov.id, start=0)
+        w.editor.move_effect_clip(fx.id, 0, 0)
+        w.refresh()
+
+        assert t.upper_lane_count() == 4
+        rects = [
+            t.rect_for(w.project.clips[0]),
+            t.caption_rect(next(c for c in w.project.captions if c.id == cap.id)),
+            t.overlay_rect(next(o for o in w.project.overlays if o.id == ov.id)),
+            t.effect_clip_rect(next(e for e in w.project.effect_clips if e.id == fx.id)),
+        ]
+        # Zero vertical overlap and every single item stays cleanly above V1!
+        for i, ra in enumerate(rects):
+            assert ra.bottom() <= t.main_track_y()
+            for rb in rects[i + 1:]:
+                assert not ra.intersects(rb)
+    finally:
+        w.dirty = False
+        w.close()
+
+
+def test_drop_media_into_upper_and_lower_blank_zones_auto_creates_tracks(qapp, tmp_path):
+    from PySide6.QtCore import QMimeData, QPointF
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+
+    w = _make_window(qapp)
+    try:
+        mv = w.editor.add_media(_sample_video(tmp_path / 'v_blank.mp4', mid='mv_b'))
+        ma = w.editor.add_media(_sample_audio(tmp_path / 'a_blank.wav', mid='ma_b'))
+        w.refresh()
+        t = w.timeline
+        t.scale = 4.0
+
+        # 1) Drop video media directly into the OPEN UPPER BLANK SPACE above V2 -> auto-creates V3!
+        assert w.project.video_tracks == [0, 1]
+        vmime = QMimeData()
+        vmime.setData('application/x-cutcat-media-id', mv.id.encode('utf-8'))
+        upper_pt = QPoint(140, max(40, t.upper_tracks_top() - 20))
+        actions = (Qt.DropAction.CopyAction, vmime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        t.dragEnterEvent(QDragEnterEvent(upper_pt, *actions))
+        mv_ev = QDragMoveEvent(upper_pt, *actions)
+        t.dragMoveEvent(mv_ev)
+        assert mv_ev.isAccepted()
+        dp_ev = QDropEvent(QPointF(upper_pt), *actions)
+        t.dropEvent(dp_ev)
+        assert dp_ev.isAccepted()
+        assert len(w.project.video_tracks) == 3
+
+        # 2) Drop audio media directly into the OPEN LOWER BLANK SPACE below A2 -> auto-creates A3!
+        assert w.project.audio_tracks == [2, 3]
+        amime = QMimeData()
+        amime.setData('application/x-cutcat-media-id', ma.id.encode('utf-8'))
+        lower_pt = QPoint(140, t.tracks_bottom() + 24)
+        a_actions = (Qt.DropAction.CopyAction, amime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        t.dragEnterEvent(QDragEnterEvent(lower_pt, *a_actions))
+        amv_ev = QDragMoveEvent(lower_pt, *a_actions)
+        t.dragMoveEvent(amv_ev)
+        assert amv_ev.isAccepted()
+        adp_ev = QDropEvent(QPointF(lower_pt), *a_actions)
+        t.dropEvent(adp_ev)
+        assert adp_ev.isAccepted()
+        assert len(w.project.audio_tracks) == 3
+
+        # Undo cleanly reverts A3 creation
+        w.undo()
+        assert w.project.audio_tracks == [2, 3]
     finally:
         w.dirty = False
         w.close()

@@ -3695,17 +3695,18 @@ class Editor:
 
         return self.__commit(change, track_layout_change=creates_track)
 
-    def add_sound_clip_auto_track(self, media: Media, start: int) -> Clip:
-        """Place a sound clip onto a free audio track, auto-creating a new audio track in 1 Undo step if occupied."""
+    def add_sound_clip_auto_track(self, media: Media, start: int, *, force_new_track: bool = False) -> Clip:
+        """Place a sound clip onto a free audio track, auto-creating a new audio track in 1 Undo step if occupied or forced."""
         _integer(start, "drop start", 0)
         dur_f = self.project.media_frames(media)
         chosen = None
-        for t in self.project.audio_tracks:
-            if not self.project.is_track_edit_locked(t) and not any(
-                c.track == t and start < c.end and c.start < start + dur_f for c in self.project.clips
-            ):
-                chosen = t
-                break
+        if not force_new_track:
+            for t in self.project.audio_tracks:
+                if not self.project.is_track_edit_locked(t) and not any(
+                    c.track == t and start < c.end and c.start < start + dur_f for c in self.project.clips
+                ):
+                    chosen = t
+                    break
         creates_track = chosen is None
 
         def change():

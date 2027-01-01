@@ -3193,4 +3193,16 @@ ZH_CN.update({
     'Set audio clip playback speed to {rate}× (pitch-preserved)': '将音频片段播放速度设为 {rate}×（保持原调不变声）',
     'Audio playback speed': '音频播放速度',
     'Curve…': '曲线…',
+    # Pro Timeline Track Logic (Auto-New-Track Drag, Auto-Prune, Direct Subtitle/Sticker Drag & Trim, V1 Magnetic Toolbar)
+    '+ Release to create Video Track V{n} · {delta} frames · Esc to cancel': '＋ 松手自动新建视频轨 V{n} · 移动 {delta} 帧 · Esc 取消',
+    '+ Release to create Audio Track A{n} · {delta} frames · Esc to cancel': '＋ 松手自动新建音频轨 A{n} · 移动 {delta} 帧 · Esc 取消',
+    '+ New Video Track V{n}': '＋ 新建视频轨 V{n}',
+    '+ New Audio Track A{n}': '＋ 新建音频轨 A{n}',
+    'Sticker': '贴纸',
+    'Sticker · drag body to move in time, drag edges to adjust duration.': '贴纸 · 拖动主体调整时间位置，拖动左右边缘调整时长。',
+    'Subtitle · drag to move or stack across layers, drag edges to adjust duration.': '字幕 · 拖动主体调整时间或上下分层，拖动左右边缘调整时长。',
+    'Magnetic': '主轨磁吸',
+    'Magnetic main track V1: drag V1 clips to close gaps and move attached layers together': '主轨磁吸（V1）：拖动主轨片段自动吸附重排并同步带动上方关联字幕/贴纸/特效',
+    'Auto-created Video Track V{n} (1 Undo).': '已自动新建视频轨 V{n}（支持单步撤销）。',
+    'Auto-created Audio Track A{n} (1 Undo).': '已自动新建音频轨 A{n}（支持单步撤销）。',
 })

@@ -4686,8 +4686,89 @@ class Editor:
                     old.start = new.start
         return self.__commit(change, linked_av_candidate=proposal)
 
+    @staticmethod
+    def _prune_extra_tracks_in(project: Project, candidate_extra_tracks: Iterable[int]) -> bool:
+        """Remove unlocked extra tracks (ID >= 4) from candidates that now hold zero clips."""
+        occupied = {c.track for c in project.clips}
+        removable = [
+            t for t in dict.fromkeys(candidate_extra_tracks)
+            if t >= 4 and t in project.all_tracks and t not in occupied and not project.is_track_edit_locked(t)
+        ]
+        if not removable:
+            return False
+        rem_set = set(removable)
+        project.video_tracks = [t for t in project.video_tracks if t not in rem_set]
+        project.audio_tracks = [t for t in project.audio_tracks if t not in rem_set]
+        for tid in rem_set:
+            project.audio_strips.pop(track_key(tid), None)
+        needed = max(project.all_tracks) + 1
+        del project.track_edit_locks[needed:]
+        return True
+
     def move_clip(self, clip_id: str, start: int, track: int | None = None) -> Clip:
         return self.update_clip(clip_id, start=start, **({"track": track} if track is not None else {}))
+
+    def move_clip_smart(
+        self,
+        clip_id: str,
+        start: int,
+        track: int | None = None,
+        *,
+        prune_empty_extra: bool = True,
+    ) -> Clip:
+        """Move a clip and auto-prune its vacated extra track (ID >= 4) in one Undo step."""
+        existing = self._clip(clip_id)
+        old_track = existing.track
+        dest_track = old_track if track is None else int(track)
+        if not prune_empty_extra or old_track < 4 or dest_track == old_track:
+            return self.move_clip(clip_id, start, track)
+        still_occupied = any(c.id != clip_id and c.track == old_track for c in self.project.clips)
+        if still_occupied:
+            return self.move_clip(clip_id, start, track)
+
+        def change():
+            clip = self._clip(clip_id)
+            _integer(start, "start", 0)
+            clip.start = int(start)
+            clip.track = dest_track
+            self._prune_extra_tracks_in(self.project, (old_track,))
+            return clip
+
+        return self.__commit(change, track_layout_change=True)
+
+    def move_clip_to_new_track(
+        self,
+        clip_id: str,
+        start: int,
+        kind: str,
+        *,
+        prune_empty_extra: bool = True,
+    ) -> Clip:
+        """Move one clip onto a newly created compatible video or audio track in 1 Undo step."""
+        _integer(start, "start", 0)
+        existing = self._clip(clip_id)
+        expected_kind = "video" if self.project.is_video_track(existing.track) else "audio"
+        if kind != expected_kind:
+            raise ValueError("Drop the media onto a compatible video or audio track.")
+        self.guard_track_editable(existing.track)
+
+        def change():
+            clip = self._clip(clip_id)
+            old_track = clip.track
+            new_id = max(self.project.all_tracks, default=-1) + 1
+            if kind == "video":
+                self.project.video_tracks.append(new_id)
+            else:
+                self.project.audio_tracks.append(new_id)
+            while len(self.project.track_edit_locks) <= new_id:
+                self.project.track_edit_locks.append(False)
+            clip.start = int(start)
+            clip.track = new_id
+            if prune_empty_extra and old_track >= 4:
+                self._prune_extra_tracks_in(self.project, (old_track,))
+            return clip
+
+        return self.__commit(change, track_layout_change=True)
 
     def _selected_clips(self, clip_ids: Iterable[str]) -> list[Clip]:
         """Resolve a nonempty, unique ID collection in existing project order."""
@@ -4768,6 +4849,41 @@ class Editor:
             self.__commit(change, linked_av_candidate=candidate)
         else:
             self._commit(change)
+
+    def delete_clips_and_prune(self, clip_ids: Iterable[str]) -> None:
+        """Delete selected clips and auto-prune any extra tracks (ID >= 4) vacated by them in 1 Undo step."""
+        self._assert_owner()
+        self.project.validate()
+        selected_clips = self._selected_clips(clip_ids)
+        selected = {clip.id for clip in selected_clips}
+        touched_extra = [clip.track for clip in selected_clips if clip.track >= 4]
+        if not touched_extra:
+            self.delete_clips(clip_ids)
+            return
+        self._guard_complete_clip_groups(selected)
+        self._guard_complete_av_links(selected)
+        candidate = deepcopy(self.project)
+        candidate.clips = [clip for clip in candidate.clips if clip.id not in selected]
+        candidate.clip_groups = [group for group in candidate.clip_groups
+                                 if not selected.intersection(group.clip_ids)]
+        candidate.av_links = [link for link in candidate.av_links
+                              if not selected.intersection(link.clip_ids)]
+        pruned = self._prune_extra_tracks_in(candidate, touched_extra)
+        candidate.validate()
+
+        def change():
+            self.project.clips[:] = [clip for clip in self.project.clips if clip.id not in selected]
+            self.project.clip_groups[:] = [group for group in self.project.clip_groups
+                                           if not selected.intersection(group.clip_ids)]
+            self.project.av_links[:] = [link for link in self.project.av_links
+                                       if not selected.intersection(link.clip_ids)]
+            if pruned:
+                self._prune_extra_tracks_in(self.project, touched_extra)
+
+        if any(selected.intersection(link.clip_ids) for link in self.project.av_links):
+            self.__commit(change, track_layout_change=pruned, linked_av_candidate=candidate)
+        else:
+            self.__commit(change, track_layout_change=pruned)
 
     def delete_clip(self, clip_id: str) -> None:
         def change():
@@ -5430,13 +5546,39 @@ class Editor:
             return ec
         return self._commit(change)
 
-    def move_effect_clip(self, effect_clip_id: str, start: int, track: int | None = None) -> EffectTrackClip:
+    def move_effect_clip(
+        self,
+        effect_clip_id: str,
+        start: int,
+        track: int | None = None,
+        *,
+        auto_stack: bool = False,
+    ) -> EffectTrackClip:
         def change():
             ec = self._effect_clip(effect_clip_id)
             _integer(start, "effect start", 0, MAX_CAPTION_FRAME)
-            ec.start = int(start)
-            if track is not None:
-                ec.track = int(track)
+            new_start = int(start)
+            chosen_track = ec.track if track is None else int(track)
+            if not 0 <= chosen_track < MAX_FX_TRACKS:
+                raise ValueError("Effect track index must be an integer in 0..7")
+            if auto_stack:
+                new_end = new_start + ec.duration
+
+                def _fx_free(t_idx: int) -> bool:
+                    return not any(
+                        other.id != ec.id and other.track == t_idx
+                        and other.start < new_end and new_start < other.end
+                        for other in self.project.effect_clips
+                    )
+
+                if not _fx_free(chosen_track):
+                    search_order = list(range(chosen_track + 1, MAX_FX_TRACKS)) + list(range(0, chosen_track))
+                    free_track = next((t for t in search_order if _fx_free(t)), None)
+                    if free_track is None:
+                        raise ValueError("All FX tracks are occupied at this time range")
+                    chosen_track = free_track
+            ec.start = new_start
+            ec.track = chosen_track
             return ec
         return self._commit(change)
 

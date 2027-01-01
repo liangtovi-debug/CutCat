@@ -732,6 +732,7 @@
     "tests/test_timeline_markers_media.py": 6.0,
     "tests/test_timeline_markers_shortcuts.py": 50.0,
     "tests/test_timeline_markers_ui.py": 92.996,
+    "tests/test_timeline_track_logic_pro.py": 12.0,
     "tests/test_timing.py": 4.0,
     "tests/test_track_edit_locks_async.py": 16.0,
     "tests/test_track_edit_locks_legacy_fixture.py": 4.0,

@@ -30,9 +30,9 @@ from .ui_style import apply_ui_layout_tokens
 
 
 _SLOT_TO_CATALOG = {
-    'frame_interp': 'rife',
-    'object_remove': 'lama',
-    'super_res': 'realesrgan',
+    'rife': 'rife',
+    'lama': 'lama',
+    'esrgan': 'realesrgan',
     'voice_denoise': 'rnnoise',
 }
 _CATALOG_BY_ID = {spec.slot_id: spec for spec in NEURAL_DOWNLOAD_CATALOG}
@@ -292,7 +292,7 @@ class NeuralCacheHubDialog(QDialog):
         self.neural_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.neural_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.neural_table.verticalHeader().setVisible(False)
-        self.neural_table.verticalHeader().setDefaultSectionSize(40)
+        self.neural_table.verticalHeader().setDefaultSectionSize(46)
         layout.addWidget(self.neural_table, 1)
 
         row_b = QHBoxLayout()

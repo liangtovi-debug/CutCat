@@ -507,6 +507,12 @@ def test_windows_installer_and_pro_studio_hub_ui(qapp, tmp_path: Path):
             assert hasattr(nhub, 'btn_enforce_quota')
             nhub._enforce_disk_quota()
             assert 'GB' in nhub.status_lbl.text()
+            # Every single one of the 4 neural slots must expose both Import and Download buttons
+            from PySide6.QtWidgets import QPushButton
+            assert nhub.neural_table.rowCount() == 4
+            for r in range(4):
+                cell = nhub.neural_table.cellWidget(r, 3)
+                assert cell is not None and len(cell.findChildren(QPushButton)) == 2
         finally:
             nhub.close()
     finally:

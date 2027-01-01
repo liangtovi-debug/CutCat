@@ -40,6 +40,45 @@ class RealtimeAudioDspParams:
     gate_threshold_db: float = -80.0
     reverb_send: float = 0.0         # 0.0 .. 1.0 send to shared Submix reverb bus
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'enabled': bool(self.enabled),
+            'gain_db': round(float(self.gain_db), 3),
+            'pan': round(float(self.pan), 4),
+            'low_shelf_db': round(float(self.low_shelf_db), 3),
+            'mid_peak_db': round(float(self.mid_peak_db), 3),
+            'high_shelf_db': round(float(self.high_shelf_db), 3),
+            'comp_threshold_db': round(float(self.comp_threshold_db), 3),
+            'comp_ratio': round(float(self.comp_ratio), 3),
+            'gate_threshold_db': round(float(self.gate_threshold_db), 3),
+            'reverb_send': round(float(self.reverb_send), 4),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> 'RealtimeAudioDspParams':
+        if isinstance(data, cls):
+            return data
+        if not isinstance(data, dict):
+            return cls()
+        def _clamp(k: str, default: float, lo: float, hi: float) -> float:
+            try:
+                v = float(data.get(k, default))
+                return default if not math.isfinite(v) else max(lo, min(hi, v))
+            except (TypeError, ValueError):
+                return default
+        return cls(
+            enabled=bool(data.get('enabled', True)),
+            gain_db=_clamp('gain_db', 0.0, -48.0, 24.0),
+            pan=_clamp('pan', 0.0, -1.0, 1.0),
+            low_shelf_db=_clamp('low_shelf_db', 0.0, -18.0, 18.0),
+            mid_peak_db=_clamp('mid_peak_db', 0.0, -18.0, 18.0),
+            high_shelf_db=_clamp('high_shelf_db', 0.0, -18.0, 18.0),
+            comp_threshold_db=_clamp('comp_threshold_db', -18.0, -48.0, 0.0),
+            comp_ratio=_clamp('comp_ratio', 1.0, 1.0, 20.0),
+            gate_threshold_db=_clamp('gate_threshold_db', -80.0, -90.0, -6.0),
+            reverb_send=_clamp('reverb_send', 0.0, 0.0, 1.0),
+        )
+
     def is_neutral(self) -> bool:
         return (
             not self.enabled
@@ -54,6 +93,42 @@ class RealtimeAudioDspParams:
                 and self.reverb_send <= 1e-3
             )
         )
+
+
+def compile_realtime_dsp_ffmpeg_filters(params: RealtimeAudioDspParams | dict[str, Any] | None) -> list[str]:
+    """Compile RealtimeAudioDspParams into exact FFmpeg audio filter steps for live playback & export parity."""
+    p = RealtimeAudioDspParams.from_dict(params) if not isinstance(params, RealtimeAudioDspParams) else params
+    if p.is_neutral():
+        return []
+    filters: list[str] = []
+    if abs(p.low_shelf_db) >= 1e-3:
+        filters.append(f'lowshelf=f=100:t=q:w=0.707:g={p.low_shelf_db:.3f}')
+    if abs(p.mid_peak_db) >= 1e-3:
+        filters.append(f'equalizer=f=1000:t=q:w=1.2:g={p.mid_peak_db:.3f}')
+    if abs(p.high_shelf_db) >= 1e-3:
+        filters.append(f'highshelf=f=8000:t=q:w=0.707:g={p.high_shelf_db:.3f}')
+    if p.gate_threshold_db > -79.5:
+        thr_lin = max(0.00001, min(0.95, 10.0 ** (p.gate_threshold_db / 20.0)))
+        filters.append(f'agate=threshold={thr_lin:.6f}:ratio=4:attack=5:release=60')
+    if p.comp_ratio > 1.01:
+        thr_lin = max(0.001, min(0.98, 10.0 ** (p.comp_threshold_db / 20.0)))
+        ratio = max(1.05, min(20.0, float(p.comp_ratio)))
+        filters.append(f'acompressor=threshold={thr_lin:.6f}:ratio={ratio:.3f}:attack=8:release=80:knee=4')
+    if abs(p.gain_db) >= 1e-3:
+        filters.append(f'volume={p.gain_db:.3f}dB:precision=float')
+    if abs(p.pan) >= 1e-3:
+        ang = (max(-1.0, min(1.0, float(p.pan))) + 1.0) * (math.pi * 0.25)
+        lg = math.cos(ang) * math.sqrt(2.0)
+        rg = math.sin(ang) * math.sqrt(2.0)
+        filters.append(f'pan=stereo|c0={lg:.4f}*c0|c1={rg:.4f}*c1')
+    if p.reverb_send > 1e-3:
+        wet = max(0.05, min(0.85, float(p.reverb_send) * 0.65))
+        d1 = max(0.02, wet * 0.62)
+        d2 = max(0.02, wet * 0.42)
+        d3 = max(0.02, wet * 0.26)
+        filters.append(f'aecho=0.88:0.86:19|29|43:{d1:.3f}|{d2:.3f}|{d3:.3f}')
+    filters.append('alimiter=limit=0.944:attack=2:release=40:level=disabled')
+    return filters
 
 
 def _biquad_low_shelf(freq_hz: float, gain_db: float, sr: int = DSP_SAMPLE_RATE, q: float = 0.707) -> tuple[float, ...]:

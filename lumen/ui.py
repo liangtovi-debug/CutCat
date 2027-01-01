@@ -479,6 +479,9 @@ class Timeline(QWidget):
     roll_tool_committed = Signal(str, int)
     slip_tool_committed = Signal(str, int)
     slide_tool_committed = Signal(str, int)
+    rate_stretch_committed = Signal(str, int)
+    transition_duration_committed = Signal(str, int)
+    clip_keyframe_moved = Signal(str, str, int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -517,6 +520,9 @@ class Timeline(QWidget):
         self._fx_drag = None
         self._caption_drag = None
         self._overlay_drag = None
+        self._trans_drag = None
+        self._kf_drag = None
+        self.show_inline_keyframes = True
         self.sticker_names = {}
         self.playhead = 0
         self.ruler_drag = False
@@ -609,7 +615,7 @@ class Timeline(QWidget):
         return button
 
     def set_tool_mode(self, mode: str):
-        mode = mode if mode in ('select', 'razor', 'roll', 'slip', 'slide') else 'select'
+        mode = mode if mode in ('select', 'razor', 'roll', 'slip', 'slide', 'rate_stretch') else 'select'
         if self.tool_mode != mode:
             self.cancel_gestures()
             self.tool_mode = mode
@@ -618,7 +624,7 @@ class Timeline(QWidget):
             self._razor_hover_rect = None
         if mode == 'razor':
             self.setCursor(Qt.CursorShape.SplitHCursor)
-        elif mode in ('roll', 'slip', 'slide'):
+        elif mode in ('roll', 'slip', 'slide', 'rate_stretch'):
             self.setCursor(Qt.CursorShape.SizeHorCursor)
         else:
             self.unsetCursor()
@@ -1947,13 +1953,18 @@ class Timeline(QWidget):
                     p.setPen(QColor('#FFFBEB'))
                     p.drawText(QRectF(sx_p, sy_p, sw_p, 14), Qt.AlignmentFlag.AlignCenter, spd_txt)
                     p.restore()
-            # Visual diamond keyframe markers painted directly on timeline clips (Motion / Mask / Audio Gain)
+            # Visual diamond keyframe markers painted directly on timeline clips (Motion / Mask / Live FX / Audio Gain)
             if r.width() >= 18:
                 kf_sets = []
                 if is_vid and getattr(c, 'motion_keyframes', ()):
                     kf_sets.append(([k.frame for k in c.motion_keyframes], '#38BDF8', r.bottom() - 7))
                 if is_vid and getattr(c.mask, 'center_keys', ()):
                     kf_sets.append(([k.frame for k in c.mask.center_keys], '#FBBF24', r.bottom() - 14))
+                stk = getattr(c, 'live_fx_stack', None)
+                if is_vid and stk is not None and getattr(stk, 'nodes', ()):
+                    lfx_frames = sorted({int(kf['frame']) for n in stk.nodes for kf in (n.keyframes or ())})
+                    if lfx_frames:
+                        kf_sets.append((lfx_frames, '#C084FC', r.bottom() - 14))
                 if getattr(c, 'audio_gain_keyframes', ()):
                     fps_k = max(1.0, float(self.project.fps))
                     kf_sets.append(([int(round(k.sample * fps_k / 48000.0)) for k in c.audio_gain_keyframes], '#2DD4BF', r.bottom() - 7))
@@ -2258,12 +2269,39 @@ class Timeline(QWidget):
             pc = next((x for x in self.project.clips if x.id == self._pro_edit_drag['clip_id']), None)
             if pc is not None:
                 pr = self.rect_for(pc)
-                tname = {'roll': tr('Roll'), 'slip': tr('Slip'), 'slide': tr('Slide')}.get(self._pro_edit_drag['tool'], '')
+                tool = self._pro_edit_drag['tool']
                 delta = self._pro_edit_drag['delta']
-                tag = f'{tname}: {delta:+d}f'
+                if tool == 'rate_stretch':
+                    new_d = max(2, int(pc.duration) + int(delta))
+                    src_span = float(pc.timing.source_end - pc.timing.source_in)
+                    if src_span <= 0:
+                        src_span = float(pc.duration) * float(pc.speed)
+                    spd = max(0.25, min(4.0, src_span / float(new_d)))
+                    tag = f'⚡ {spd:.2f}× · {new_d}f'
+                else:
+                    tname = {'roll': tr('Roll'), 'slip': tr('Slip'), 'slide': tr('Slide')}.get(tool, '')
+                    tag = f'{tname}: {delta:+d}f'
                 pill = QRectF(pr.left() + 6, pr.top() + 3, max(92.0, p.fontMetrics().horizontalAdvance(tag) + 16), 22)
                 p.fillRect(pill, QColor('#1c1433')); p.setPen(QPen(QColor('#a78bfa'), 1.2)); p.drawRect(pill)
                 p.setPen(QColor('#f3ecff')); p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+        if self._trans_drag is not None:
+            tr_obj = next((t for t in self.project.video_transitions if t.id == self._trans_drag['id']), None)
+            if tr_obj is not None:
+                tr_r = transition_rect(self, tr_obj)
+                tag = tr('Transition: {f}f', f=int(self._trans_drag['dur']))
+                pill = QRectF(tr_r.center().x() - 48, max(36.0, tr_r.top() - 24), 96, 20)
+                p.fillRect(pill, QColor('#241545')); p.setPen(QPen(QColor('#c084fc'), 1.2)); p.drawRect(pill)
+                p.setPen(QColor('#f5f3ff')); p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
+        if self._kf_drag is not None:
+            kc = next((x for x in self.project.clips if x.id == self._kf_drag['clip_id']), None)
+            if kc is not None:
+                kr = self.rect_for(kc)
+                nf = int(self._kf_drag['new_frame'])
+                kx = kr.left() + nf * self.scale
+                tag = f'◆ f{nf}'
+                pill = QRectF(max(kr.left(), kx - 26), max(36.0, kr.top() - 22), 52, 19)
+                p.fillRect(pill, QColor('#102038')); p.setPen(QPen(QColor('#38BDF8'), 1.2)); p.drawRect(pill)
+                p.setPen(QColor('#E0F2FE')); p.drawText(pill, Qt.AlignmentFlag.AlignCenter, tag)
 
         if self.tool_mode == 'razor' and self._razor_hover_frame is not None and self._razor_hover_rect is not None:
             rx = round(88 + self._razor_hover_frame * self.scale)
@@ -2614,8 +2652,28 @@ class Timeline(QWidget):
                 self.update()
                 return
         for transition in reversed(self.project.video_transitions):
-            if transition_rect(self, transition).contains(pos):
-                self.transition_selected.emit(transition.id); self.update(); return
+            tr_rect = transition_rect(self, transition)
+            if tr_rect.contains(pos):
+                self.transition_selection = transition.id
+                self.transition_selected.emit(transition.id)
+                edge = None
+                if abs(pos.x() - tr_rect.left()) <= 7.0:
+                    edge = 'left'
+                elif abs(pos.x() - tr_rect.right()) <= 7.0:
+                    edge = 'right'
+                if edge is not None:
+                    clips_by_id = {c.id: c for c in self.project.clips}
+                    lc = clips_by_id.get(transition.left_clip_id)
+                    rc = clips_by_id.get(transition.right_clip_id)
+                    if lc is not None and rc is not None:
+                        max_d = max(2, min(lc.duration, rc.duration))
+                        self._trans_drag = {
+                            'id': transition.id, 'edge': edge,
+                            'press_x': pos.x(), 'orig_dur': int(transition.duration_frames),
+                            'dur': int(transition.duration_frames), 'max_dur': max_d,
+                        }
+                        self.setCursor(Qt.CursorShape.SizeHorCursor)
+                self.update(); return
         self.transition_selection = ""
         for overlay in sorted(self.project.overlays, key=lambda o: (o.z_order, o.id), reverse=True):
             if self.overlay_rect(overlay).contains(pos):
@@ -2667,13 +2725,27 @@ class Timeline(QWidget):
                     self.track_edit_blocked.emit()
                     self.update()
                     return
-                if self.tool_mode in ('roll', 'slip', 'slide'):
+                if self.tool_mode in ('roll', 'slip', 'slide', 'rate_stretch'):
                     self.selection = c.id
                     self.selected_clip_ids = (c.id,)
                     self.selected.emit(c.id)
                     self._pro_edit_drag = {
                         'tool': self.tool_mode, 'clip_id': c.id,
                         'press_x': pos.x(), 'delta': 0,
+                        'orig_dur': int(c.duration),
+                    }
+                    self.setCursor(Qt.CursorShape.SizeHorCursor)
+                    self.update()
+                    return
+                kf_hit = self._clip_keyframe_at(c, pos)
+                if kf_hit is not None:
+                    kf_kind, old_f = kf_hit
+                    self.selection = c.id
+                    self.selected_clip_ids = (c.id,)
+                    self.selected.emit(c.id)
+                    self._kf_drag = {
+                        'clip_id': c.id, 'kind': kf_kind,
+                        'old_frame': int(old_f), 'new_frame': int(old_f),
                     }
                     self.setCursor(Qt.CursorShape.SizeHorCursor)
                     self.update()
@@ -2814,6 +2886,7 @@ class Timeline(QWidget):
         super().wheelEvent(event)
 
     _ASSET_MIME_SPECS = (
+        ('application/x-cutcat-transition', '#c084fc', 'Transition'),
         ('application/x-cutcat-effect-kind', '#b794ff', 'FX'),
         ('application/x-cutcat-livefx-kind', '#a78bfa', 'Live FX'),
         ('application/x-cutcat-ae-plugin', '#9b7dff', 'FX Plugin'),
@@ -2822,6 +2895,29 @@ class Timeline(QWidget):
         ('application/x-cutcat-title-preset', '#f6c86e', 'Title'),
         ('application/x-cutcat-caption-style', '#f6c86e', 'Subtitle'),
     )
+
+    def _nearest_video_cut_seam(self, pos):
+        """Find the nearest touching (left_clip, right_clip) video seam near ``pos``."""
+        best = None
+        best_dist = 1e9
+        px, py = float(pos.x()), float(pos.y())
+        by_track: dict[int, list] = {}
+        for c in self.project.clips:
+            if self.project.is_video_track(c.track):
+                by_track.setdefault(c.track, []).append(c)
+        for tid, clips in by_track.items():
+            clips.sort(key=lambda c: c.start)
+            for a, b in zip(clips, clips[1:]):
+                if a.end != b.start:
+                    continue
+                ra = self.rect_for(a)
+                seam_x = ra.right()
+                seam_y = ra.center().y()
+                dist = abs(px - seam_x) + abs(py - seam_y) * 1.5
+                if dist < best_dist:
+                    best_dist = dist
+                    best = (a, b, ra)
+        return best if best is not None and best_dist <= 220.0 else None
 
     def _set_media_drop_preview(self, preview):
         if self._media_drop_preview != preview:
@@ -2885,6 +2981,15 @@ class Timeline(QWidget):
         tbot = self.tracks_bottom()
         hover_upper_lane = self.upper_lane_at_y(pos.y()) if pos.y() < v1_y else 0
         upper_y = max(self._RULER_HEIGHT + 6, self.upper_lane_y(hover_upper_lane) + 6)
+        if fmt == 'application/x-cutcat-transition':
+            seam = self._nearest_video_cut_seam(pos)
+            if seam is not None:
+                a, _b, ra = seam
+                pw = max(32.0, min(72.0, 12.0 * self.scale))
+                rect = QRectF(ra.right() - pw * 0.5, ra.top() + 3, pw, ra.height() - 6)
+                return rect, color, tr('+ Transition')
+            rect = QRectF(88 + start * self.scale - 22, v1_y + 4, 44.0, self.track_stride - 12)
+            return rect, color, tr('+ Transition')
         if fmt in ('application/x-cutcat-effect-kind', 'application/x-cutcat-ae-plugin'):
             y, h, lbl = upper_y, 32, tr('+ FX Track')
         elif fmt == 'application/x-cutcat-livefx-kind':
@@ -3276,7 +3381,56 @@ class Timeline(QWidget):
             od['start'], od['duration'], od['snap_frame'] = od['orig_start'], raw_end - od['orig_start'], snap_frame
         self.update()
 
+    def _clip_keyframe_at(self, clip, pos) -> tuple[str, int] | None:
+        """Hit-test painted Motion / Live FX keyframe diamonds directly on a video clip."""
+        if not self.project.is_video_track(clip.track):
+            return None
+        r = self.rect_for(clip)
+        if r.width() < 18:
+            return None
+        px, py = float(pos.x()), float(pos.y())
+        # Motion keyframes along r.bottom() - 7
+        ky_m = r.bottom() - 7.0
+        if abs(py - ky_m) <= 7.0:
+            for k in getattr(clip, 'motion_keyframes', ()):
+                kx = r.left() + k.frame * self.scale
+                if abs(px - kx) <= 6.5:
+                    return ('motion', int(k.frame))
+        # Live FX keyframes along r.bottom() - 14
+        ky_l = r.bottom() - 14.0
+        stk = getattr(clip, 'live_fx_stack', None)
+        if stk is not None and abs(py - ky_l) <= 7.0:
+            for n in getattr(stk, 'nodes', ()):
+                for kf in (n.keyframes or ()):
+                    f = int(kf['frame'])
+                    kx = r.left() + f * self.scale
+                    if abs(px - kx) <= 6.5:
+                        return (f'livefx:{n.id}', f)
+        return None
+
     def mouseMoveEvent(self, event):
+        if self._trans_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._trans_drag = None; self.unsetCursor(); self.update(); return
+            dx = float(event.position().x() - self._trans_drag['press_x'])
+            sign = 1.0 if self._trans_drag['edge'] == 'right' else -1.0
+            delta = int(round((sign * dx * 2.0) / max(0.001, self.scale)))
+            nd = max(2, min(int(self._trans_drag['max_dur']), int(self._trans_drag['orig_dur']) + delta))
+            if nd != self._trans_drag['dur']:
+                self._trans_drag['dur'] = nd
+                self.update()
+            return
+        if self._kf_drag is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._kf_drag = None; self.unsetCursor(); self.update(); return
+            kc = next((x for x in self.project.clips if x.id == self._kf_drag['clip_id']), None)
+            if kc is not None:
+                kr = self.rect_for(kc)
+                nf = max(0, min(max(0, int(kc.duration) - 1), int(round((event.position().x() - kr.left()) / max(0.001, self.scale)))))
+                if nf != self._kf_drag['new_frame']:
+                    self._kf_drag['new_frame'] = nf
+                    self.update()
+            return
         if self._fade_drag is not None:
             if not (event.buttons() & Qt.MouseButton.LeftButton):
                 self._fade_drag = None; self.unsetCursor(); self.update(); return
@@ -3402,7 +3556,7 @@ class Timeline(QWidget):
                 self.update()
             self.setCursor(Qt.CursorShape.SplitHCursor)
             return
-        if self.tool_mode in ('roll', 'slip', 'slide'):
+        if self.tool_mode in ('roll', 'slip', 'slide', 'rate_stretch'):
             self.setCursor(Qt.CursorShape.SizeHorCursor)
             return
         for ec in reversed(getattr(self.project, 'effect_clips', ())):
@@ -3443,6 +3597,22 @@ class Timeline(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self._trans_drag is not None:
+            td = self._trans_drag
+            self._trans_drag = None
+            self.unsetCursor()
+            self.update()
+            if int(td['dur']) != int(td['orig_dur']):
+                self.transition_duration_committed.emit(td['id'], int(td['dur']))
+            return
+        if self._kf_drag is not None:
+            kd = self._kf_drag
+            self._kf_drag = None
+            self.unsetCursor()
+            self.update()
+            if int(kd['new_frame']) != int(kd['old_frame']):
+                self.clip_keyframe_moved.emit(kd['clip_id'], kd['kind'], int(kd['old_frame']), int(kd['new_frame']))
+            return
         if self._fade_drag is not None:
             fd = self._fade_drag
             self._fade_drag = None
@@ -3477,6 +3647,9 @@ class Timeline(QWidget):
                     self.slip_tool_committed.emit(pd['clip_id'], delta)
                 elif pd['tool'] == 'slide':
                     self.slide_tool_committed.emit(pd['clip_id'], delta)
+                elif pd['tool'] == 'rate_stretch':
+                    new_dur = max(2, int(pd.get('orig_dur', 2)) + delta)
+                    self.rate_stretch_committed.emit(pd['clip_id'], new_dur)
             return
         if self._fx_drag is not None:
             self._update_fx_drag(event.position())
@@ -4097,6 +4270,20 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.monitor_res_choice.setCurrentIndex(1)
         self.monitor_res_choice.currentIndexChanged.connect(self._on_monitor_res_choice)
         zoom_row.addWidget(self.monitor_res_choice)
+        self.monitor_proxy_button = self._button(tr('Proxy'), self._toggle_monitor_proxy_mode)
+        self.monitor_proxy_button.setObjectName('soundCatChip')
+        self.monitor_proxy_button.setCheckable(True)
+        self.monitor_proxy_button.setChecked(
+            str(self.workspace_settings.value('proxy/enabled', True)).lower() not in ('false', '0', 'off')
+        )
+        self.monitor_proxy_button.setToolTip(tr('Toggle Proxy vs Original preview playback (exports always use originals)'))
+        zoom_row.addWidget(self.monitor_proxy_button)
+        self.monitor_gpu_button = self._button(tr('GPU'), self._toggle_monitor_gpu_surface)
+        self.monitor_gpu_button.setObjectName('soundCatChip')
+        self.monitor_gpu_button.setCheckable(True)
+        self.monitor_gpu_button.setChecked(False)
+        self.monitor_gpu_button.setToolTip(tr('Toggle zero-copy OpenGL 3.3 GPU monitor surface presentation'))
+        zoom_row.addWidget(self.monitor_gpu_button)
         ref_panel = self.build_reference_controls()
         self.monitor_controls_bar = ResponsiveMonitorBar(
             transport_panel, playback_panel, extras_panel, zoom_panel, ref_panel)
@@ -4259,6 +4446,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.slide_tool_button.setObjectName('timelineChip')
         self.slide_tool_button.setCheckable(True)
         self.slide_tool_button.setToolTip(tr('Slide edit tool (U): drag a clip between touching neighbors while adjusting their cut points'))
+        self.rate_stretch_tool_button = self._button('X', lambda: self.set_timeline_tool_mode('rate_stretch'))
+        self.rate_stretch_tool_button.setObjectName('timelineChip')
+        self.rate_stretch_tool_button.setCheckable(True)
+        self.rate_stretch_tool_button.setToolTip(tr('Rate Stretch tool (X): drag a clip horizontally to change playback speed and duration together'))
         self.audio_scrub_button = self._button(tr('Scrub'), self.toggle_audio_scrub)
         self.audio_scrub_button.setObjectName('timelineChip')
         self.audio_scrub_button.setCheckable(True)
@@ -4272,7 +4463,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.add_video_track_button, self.add_audio_track_button, self.add_fx_track_button,
             self.add_adj_layer_button, self.voiceover_button, self.group_clips_button,
             self.compound_clip_button, self.palette_button, self.keyframe_dock_button,
-            self.roll_tool_button, self.slip_tool_button, self.slide_tool_button,
+            self.roll_tool_button, self.slip_tool_button, self.slide_tool_button, self.rate_stretch_tool_button,
             self.audio_scrub_button, self.dual_monitor_button,
         ))
         timeline_head.addWidget(self.timeline_tools)
@@ -4334,6 +4525,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.roll_tool_committed.connect(self.on_timeline_roll_tool)
         self.timeline.slip_tool_committed.connect(self.on_timeline_slip_tool)
         self.timeline.slide_tool_committed.connect(self.on_timeline_slide_tool)
+        self.timeline.rate_stretch_committed.connect(self.on_timeline_rate_stretch)
+        self.timeline.transition_duration_committed.connect(self.on_timeline_transition_duration_committed)
+        self.timeline.clip_keyframe_moved.connect(self.on_timeline_clip_keyframe_moved)
         self.timeline.media_drop_handler = self._drop_media_on_timeline
         self.timeline.media_drop_plan = self._preview_media_on_timeline
         self.timeline.media_auto_drop_plan = self._preview_media_auto_on_timeline
@@ -4499,6 +4693,27 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fps = max(1.0, float(self.project.fps))
         default_dur = max(1, int(round(fps * 3.0)))
         start = max(0, int(start))
+
+        if fmt == 'application/x-cutcat-transition':
+            seam = self.timeline._nearest_video_cut_seam(pos)
+            if seam is None:
+                self.statusBar().showMessage(tr('Drop a transition onto the cut seam between two touching video clips.'), 5000)
+                return False
+            left, right, _ra = seam
+            dur = min(12, max(2, min(left.duration, right.duration)))
+            existing = next(
+                (t for t in self.project.video_transitions if t.left_clip_id == left.id and t.right_clip_id == right.id),
+                None,
+            )
+            if existing is not None:
+                res = self.edit(lambda: self.editor.update_video_transition(existing.id, existing.duration_frames, kind=payload))
+            else:
+                res = self.edit(lambda: self.editor.add_video_transition(left.id, right.id, dur, kind=payload))
+            if res is not None:
+                self.timeline.transition_selection = res.id
+                self.statusBar().showMessage(tr('Dropped transition "{kind}" ({f}f) onto cut seam (1 Undo).', kind=payload, f=res.duration_frames), 4500)
+                return True
+            return False
 
         if fmt == 'application/x-cutcat-effect-kind':
             effect = self._default_effect_for_kind(payload)
@@ -6216,6 +6431,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.inline_cst_button.setToolTip(tr('Open Offline Color Space Transform (Camera Log to Rec.709 & 3D LUT Bake).'))
         pro_color_row3.addWidget(self.inline_live_fx_button, 1)
         pro_color_row3.addWidget(self.inline_cst_button, 1)
+        self.inline_pro_engine_button = self._button(tr('3D / Roto…'), lambda: self.open_pro_studio_hub_dialog(0))
+        self.inline_pro_engine_button.setObjectName('soundCatChip')
+        self.inline_pro_engine_button.setMinimumWidth(0)
+        self.inline_pro_engine_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.inline_pro_engine_button.setToolTip(tr('Open Pro Engine Studio (3D Camera, Smart Roto Matte, Portrait v4, Live Audio DSP & VST3/OpenFX)'))
+        pro_color_row3.addWidget(self.inline_pro_engine_button, 1)
         colorlayout.addLayout(pro_color_row3)
 
         from .ui_inline_live_fx import InlineLiveFxPanel
@@ -6931,6 +7152,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.component_setup_action.triggered.connect(lambda: open_component_setup(self))
         menus["Settings"].addAction(self.component_setup_action)
         menus['Settings'].addAction(self.proxy_media_action)
+        self.auto_proxy_4k_action = QAction(tr('Auto-Generate Proxies for 4K / High-Res Media on Import'), self)
+        self.auto_proxy_4k_action.setCheckable(True)
+        self.auto_proxy_4k_action.setChecked(
+            str(self.workspace_settings.value('proxy/auto_generate_4k', False)).lower() in ('1', 'true', 'yes', 'on')
+        )
+        self.auto_proxy_4k_action.toggled.connect(self._toggle_auto_proxy_4k)
+        menus['Settings'].addAction(self.auto_proxy_4k_action)
         if sys.platform == 'darwin':
             from .ui_rhythm import TITLE as RHYTHM_TITLE, open_rhythm
             self.rhythm_action = menus['Settings'].addAction(
@@ -8245,7 +8473,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.edit(lambda: self.editor.move_clips(ids, delta))
 
     def set_timeline_tool_mode(self, mode: str):
-        mode = mode if mode in ('select', 'razor', 'roll', 'slip', 'slide') else 'select'
+        mode = mode if mode in ('select', 'razor', 'roll', 'slip', 'slide', 'rate_stretch') else 'select'
         self.timeline.set_tool_mode(mode)
         for key, attr in (
             ('select', 'select_tool_button'),
@@ -8253,6 +8481,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             ('roll', 'roll_tool_button'),
             ('slip', 'slip_tool_button'),
             ('slide', 'slide_tool_button'),
+            ('rate_stretch', 'rate_stretch_tool_button'),
         ):
             btn = getattr(self, attr, None)
             if btn is not None:
@@ -8265,8 +8494,118 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             'roll': tr('Roll edit tool active (N) — drag a clip to roll its outgoing cut against the touching right clip.'),
             'slip': tr('Slip edit tool active (Y) — drag a clip horizontally to shift its source content.'),
             'slide': tr('Slide edit tool active (U) — drag a clip horizontally between touching neighbors.'),
+            'rate_stretch': tr('Rate Stretch tool active (X) — drag a clip to adjust speed and duration together.'),
         }
         self.statusBar().showMessage(messages[mode], 3000)
+
+    def _toggle_monitor_proxy_mode(self, checked: bool = False):
+        enabled = bool(self.monitor_proxy_button.isChecked())
+        self.workspace_settings.setValue('proxy/enabled', enabled)
+        if hasattr(self, 'quick_monitor'):
+            self.quick_monitor.stop()
+            self.quick_monitor.seek(self.timeline.playhead, moved=True)
+        self.statusBar().showMessage(
+            tr('Proxy preview enabled (exports still use full-resolution originals).')
+            if enabled else tr('Original full-resolution preview active.'),
+            4000,
+        )
+
+    def _toggle_monitor_gpu_surface(self, checked: bool = False):
+        enabled = bool(self.monitor_gpu_button.isChecked())
+        ok = self.video.enable_gpu_surface(enabled)
+        self.statusBar().showMessage(
+            tr('Zero-copy OpenGL 3.3 GPU monitor surface active.')
+            if (enabled and ok) else tr('Standard monitor surface active.'),
+            4000,
+        )
+
+    def _toggle_auto_proxy_4k(self, checked: bool):
+        self.workspace_settings.setValue('proxy/auto_generate_4k', bool(checked))
+        self.statusBar().showMessage(
+            tr('Auto-Proxy enabled for imported 4K / high-res media.')
+            if checked else tr('Auto-Proxy disabled (manual proxy generation remains available).'),
+            4000,
+        )
+
+    def maybe_schedule_auto_proxy(self, added_media) -> int:
+        """Automatically generate non-blocking background proxies for newly imported >= 2.5K Rec.709 clips when enabled."""
+        if self.closing or not added_media:
+            return 0
+        enabled = str(self.workspace_settings.value('proxy/auto_generate_4k', False)).lower() in ('1', 'true', 'yes', 'on')
+        if not enabled:
+            return 0
+        from .proxy_media import ProxyMediaStore, proxy_root
+        store = ProxyMediaStore(proxy_root(self.workspace_settings))
+        targets = [
+            m.path for m in added_media
+            if getattr(m, 'has_video', False)
+            and not getattr(m, 'compound_id', '')
+            and getattr(m, 'input_encoding', 'rec709') == 'rec709'
+            and max(int(getattr(m, 'width', 0) or 0), int(getattr(m, 'height', 0) or 0)) >= 2560
+            and store.resolve(m.path) is None
+        ]
+        if not targets:
+            return 0
+        import threading
+        self.statusBar().showMessage(tr('Auto-Proxy: generating background proxy for {n} high-res clip(s)…', n=len(targets)), 6000)
+        def _worker():
+            for src in targets:
+                if self.closing:
+                    return
+                try:
+                    store.generate(src)
+                except Exception:
+                    continue
+        threading.Thread(target=_worker, name='cutcat-auto-proxy-4k', daemon=True).start()
+        return len(targets)
+
+    def on_timeline_transition_duration_committed(self, tid: str, new_dur: int):
+        tr_obj = next((t for t in self.project.video_transitions if t.id == tid), None)
+        if tr_obj is None or int(tr_obj.duration_frames) == int(new_dur):
+            return
+        self.edit(lambda: self.editor.update_video_transition(tid, int(new_dur), kind=tr_obj.kind))
+        self.statusBar().showMessage(tr('Resized transition duration to {f} frames (1 Undo).', f=int(new_dur)), 3500)
+
+    def on_timeline_rate_stretch(self, cid: str, new_dur: int):
+        try:
+            clip = self.edit(lambda: self.editor.rate_stretch_clip(cid, int(new_dur)))
+            if clip is not None:
+                self.statusBar().showMessage(
+                    tr('Rate-stretched clip to {f}f ({spd:.2f}× · 1 Undo).', f=clip.duration, spd=float(clip.speed)),
+                    4000,
+                )
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def on_timeline_clip_keyframe_moved(self, cid: str, kind: str, old_frame: int, new_frame: int):
+        clip = next((c for c in self.project.clips if c.id == cid), None)
+        if clip is None or old_frame == new_frame:
+            return
+        if kind == 'motion':
+            from dataclasses import replace as _dc_replace
+            kfs = [
+                (_dc_replace(k, frame=int(new_frame)) if int(k.frame) == int(old_frame) else k)
+                for k in clip.motion_keyframes
+            ]
+            kfs.sort(key=lambda k: k.frame)
+            self.edit(lambda: self.editor.update_clip(cid, motion_keyframes=kfs))
+            self.statusBar().showMessage(tr('Retimed motion keyframe f{a} → f{b} (1 Undo).', a=old_frame, b=new_frame), 3500)
+        elif kind.startswith('livefx:'):
+            nid = kind.split(':', 1)[1]
+            stk = getattr(clip, 'live_fx_stack', None)
+            if stk is None:
+                return
+            node = next((n for n in stk.nodes if n.id == nid), None)
+            if node is None:
+                return
+            new_kfs = [
+                (dict(kf, frame=int(new_frame), params=dict(kf['params'])) if int(kf['frame']) == int(old_frame) else dict(kf, params=dict(kf['params'])))
+                for kf in node.keyframes
+            ]
+            new_kfs.sort(key=lambda item: int(item['frame']))
+            new_stk = stk.with_updated(nid, keyframes=tuple(new_kfs))
+            self.edit(lambda: self.editor.set_clip_live_fx_stack(cid, new_stk))
+            self.statusBar().showMessage(tr('Retimed Live FX keyframe f{a} → f{b} (1 Undo).', a=old_frame, b=new_frame), 3500)
 
     def on_timeline_fade_drag(self, cid: str, edge: str, frames: int):
         clip = next((c for c in self.project.clips if c.id == cid), None)

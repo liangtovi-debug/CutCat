@@ -65,6 +65,7 @@ class AudioMixBuilder:
     def __init__(self, project: Project):
         self.master_gain_db = project.master_gain_db
         self.strips = getattr(project, 'audio_strips', {})
+        self.track_audio_dsp = dict(getattr(project, 'track_audio_dsp', {}) or {})
         self.crossfades = tuple(getattr(project, 'audio_crossfades', ()))
         self.preroll = 0
         self.clips = ordered_clips(project)
@@ -103,6 +104,10 @@ class AudioMixBuilder:
         if rack is not None and not rack.is_default():
             from .audio_fx_rack import compile_audio_fx_rack
             filters += compile_audio_fx_rack(rack)
+        track_dsp = self.track_audio_dsp.get(clip.track)
+        if track_dsp:
+            from .realtime_audio_dsp import compile_realtime_dsp_ffmpeg_filters
+            filters += compile_realtime_dsp_ffmpeg_filters(track_dsp)
         keys = clip.audio_gain_keyframes
         if lead and keys:
             keys = [replace(key, sample=key.sample + lead) for key in keys]

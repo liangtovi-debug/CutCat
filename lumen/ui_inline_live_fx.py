@@ -31,6 +31,8 @@ _NODE_PRIMARY_SPEC: dict[str, tuple[str, str, str, float, float, float, str]] = 
     'brush_liquefy': ('Brush Liquefy', 'intensity', 'Warp', 0.0, 1.0, 100.0, '{:.0%}'),
     'particle_fx': ('Particle & Motion FX', 'intensity', 'Intensity', 0.0, 1.5, 100.0, '{:.0%}'),
     'occlusion_beauty_v4': ('Occlusion Beauty v4', 'strength', 'Smooth', 0.0, 1.0, 100.0, '{:.0%}'),
+    'camera_3d': ('3D Camera Space', 'yaw_deg', 'Yaw', -45.0, 45.0, 10.0, '{:+.1f}°'),
+    'roto_brush': ('Smart Roto Matte', 'bg_blur_sigma', 'Blur', 2.0, 36.0, 10.0, '{:.1f}px'),
 }
 
 

@@ -31,6 +31,8 @@ LIVE_FX_KINDS: tuple[tuple[str, str], ...] = (
     ('brush_liquefy', 'Interactive Brush Liquefy / 2D Warp Mesh'),
     ('particle_fx', 'Dynamic Particle & Optical Motion FX (Embers / Snow / Flare / Speed Lines)'),
     ('occlusion_beauty_v4', 'Portrait Precision v4 Occlusion-Shielded Skin Smooth'),
+    ('camera_3d', '3D Camera Space Compositor (FOV / Yaw / Pitch / Z-Depth / DoF)'),
+    ('roto_brush', 'Interactive Smart Roto Brush Matte (GrabCut + Optical Flow)'),
 )
 
 _VALID_KINDS = frozenset(k for k, _ in LIVE_FX_KINDS)
@@ -85,7 +87,22 @@ def default_params_for_kind(kind: str) -> dict[str, Any]:
     if kind == 'particle_fx':
         return {'preset': 'bokeh_embers', 'intensity': 0.80, 'count': 64, 'seed': 42}
     if kind == 'occlusion_beauty_v4':
-        return {'strength': 0.65}
+        return {'strength': 0.65, 'whiten': 0.12}
+    if kind == 'camera_3d':
+        return {
+            'fov_deg': 55.0, 'yaw_deg': 12.0, 'pitch_deg': -4.0, 'roll_deg': 0.0,
+            'pos_z': -120.0, 'rot_x_deg': 0.0, 'rot_y_deg': -5.0,
+            'scale': 0.85, 'dof_strength': 0.35, 'focus_distance': 1000.0,
+            'bg_dim': 0.35,
+        }
+    if kind == 'roto_brush':
+        return {
+            'strokes': [],
+            'feather_px': 2.0,
+            'bg_mode': 'blur',
+            'bg_blur_sigma': 14.0,
+            'bg_hex': '#101426',
+        }
     return {}
 
 
@@ -294,6 +311,87 @@ def _cached_lens_maps(w: int, h: int, k1: float, k2: float, cx: float, cy: float
     return build_undistort_maps(w, h, cfg)
 
 
+import threading as _threading
+from collections import OrderedDict as _OrderedDict
+
+_ROTO_CACHE_LOCK = _threading.Lock()
+_ROTO_MATTE_CACHE: _OrderedDict[tuple, tuple[int, np.ndarray, np.ndarray]] = _OrderedDict()
+
+
+def _parse_hex_rgb(hex_str: str) -> tuple[int, int, int]:
+    s = str(hex_str or '#101426').strip().lstrip('#')
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            pass
+    return (16, 20, 38)
+
+
+def _apply_roto_brush_live(rgb_u8: np.ndarray, node_id: str, p: dict[str, Any], *, frame_idx: int) -> np.ndarray:
+    """Evaluate a persisted Smart Roto Brush node with cached Farneback optical-flow matte propagation."""
+    from .compositor_3d_roto import RotoBrushEngine
+    raw_strokes = p.get('strokes') or []
+    h, w = rgb_u8.shape[:2]
+    feather = max(0.0, float(p.get('feather_px', 2.0)))
+    if not raw_strokes:
+        # Sensible centered foreground + border background fallback if mounted before painting
+        raw_strokes = [
+            {'is_foreground': True, 'points': [[0.42, 0.35], [0.58, 0.65]], 'radius_px': 22},
+            {'is_foreground': False, 'points': [[0.04, 0.06], [0.06, 0.92]], 'radius_px': 12},
+        ]
+    stroke_sig = json.dumps(raw_strokes, sort_keys=True, separators=(',', ':'))
+    cache_key = (str(node_id), stroke_sig, w, h, round(feather, 2))
+
+    matte_u8: np.ndarray | None = None
+    with _ROTO_CACHE_LOCK:
+        cached = _ROTO_MATTE_CACHE.get(cache_key)
+        if cached is not None:
+            prev_f, prev_rgb, prev_matte = cached
+            if prev_f == frame_idx and np.array_equal(prev_rgb, rgb_u8):
+                matte_u8 = prev_matte
+            elif abs(frame_idx - prev_f) == 1:
+                matte_u8 = RotoBrushEngine.propagate_matte_optical_flow(prev_rgb, rgb_u8, prev_matte)
+                _ROTO_MATTE_CACHE[cache_key] = (frame_idx, rgb_u8.copy(), matte_u8)
+                _ROTO_MATTE_CACHE.move_to_end(cache_key)
+
+    if matte_u8 is None:
+        eng = RotoBrushEngine(feather_px=feather, grabcut_iters=3)
+        for st in raw_strokes:
+            if isinstance(st, dict) and st.get('points'):
+                pts = [(float(pt[0]), float(pt[1])) for pt in st['points'] if len(pt) >= 2]
+                if pts:
+                    eng.add_stroke(
+                        bool(st.get('is_foreground', True)),
+                        pts,
+                        radius_px=int(st.get('radius_px', 14)),
+                    )
+        matte_u8 = eng.compute_matte(rgb_u8)
+        with _ROTO_CACHE_LOCK:
+            _ROTO_MATTE_CACHE[cache_key] = (frame_idx, rgb_u8.copy(), matte_u8)
+            _ROTO_MATTE_CACHE.move_to_end(cache_key)
+            while len(_ROTO_MATTE_CACHE) > 8:
+                _ROTO_MATTE_CACHE.popitem(last=False)
+
+    alpha = (matte_u8.astype(np.float32) / 255.0)[:, :, None]
+    mode = str(p.get('bg_mode', 'blur') or 'blur').lower()
+    if mode == 'blur':
+        sigma = max(1.5, min(40.0, float(p.get('bg_blur_sigma', 14.0))))
+        bg = cv2.GaussianBlur(rgb_u8, (0, 0), sigmaX=sigma).astype(np.float32)
+    elif mode == 'dim':
+        bg = rgb_u8.astype(np.float32) * 0.25
+    elif mode == 'green':
+        bg = np.empty_like(rgb_u8, dtype=np.float32)
+        bg[:, :] = (0.0, 210.0, 60.0)
+    elif mode == 'color':
+        bg = np.empty_like(rgb_u8, dtype=np.float32)
+        bg[:, :] = _parse_hex_rgb(str(p.get('bg_hex', '#101426')))
+    else:  # 'cutout' -> pure black matte background
+        bg = np.zeros_like(rgb_u8, dtype=np.float32)
+    comp = rgb_u8.astype(np.float32) * alpha + bg * (1.0 - alpha)
+    return np.clip(np.rint(comp), 0, 255).astype(np.uint8)
+
+
 def apply_single_live_fx_node_rgb(
     rgb_u8: np.ndarray,
     node: LiveFxNode,
@@ -443,6 +541,31 @@ def apply_single_live_fx_node_rgb(
             smooth=float(p.get('strength', 0.65)),
             whiten=float(p.get('whiten', 0.12)),
         )
+    elif node.kind == 'camera_3d':
+        from .compositor_3d_roto import Camera3D, Layer3DTransform, composite_3d_scene
+        cam = Camera3D(
+            fov_deg=float(p.get('fov_deg', 55.0)),
+            yaw_deg=float(p.get('yaw_deg', 12.0)),
+            pitch_deg=float(p.get('pitch_deg', -4.0)),
+            roll_deg=float(p.get('roll_deg', 0.0)),
+            focus_distance=float(p.get('focus_distance', 1000.0)),
+            dof_strength=float(p.get('dof_strength', 0.35)),
+        )
+        bg_dim = max(0.0, min(1.0, float(p.get('bg_dim', 0.35))))
+        sc = max(0.2, min(3.0, float(p.get('scale', 0.85))))
+        layers = []
+        if bg_dim > 1e-3:
+            bg = np.clip(rgb_u8.astype(np.float32) * bg_dim, 0, 255).astype(np.uint8)
+            layers.append((bg, Layer3DTransform(pos_z=380.0, scale_x=1.25, scale_y=1.25, opacity=1.0)))
+        layers.append((rgb_u8, Layer3DTransform(
+            pos_z=float(p.get('pos_z', -120.0)),
+            rot_x_deg=float(p.get('rot_x_deg', 0.0)),
+            rot_y_deg=float(p.get('rot_y_deg', -5.0)),
+            scale_x=sc, scale_y=sc, opacity=1.0,
+        )))
+        res = composite_3d_scene(layers, (w, h), camera=cam)
+    elif node.kind == 'roto_brush':
+        res = _apply_roto_brush_live(rgb_u8, node.id, p, frame_idx=frame_idx)
     else:
         return rgb_u8
 

@@ -353,6 +353,9 @@ class ProStudioHubDialog(QDialog):
         self.btn_prop_flow = QPushButton(tr('Test Optical-Flow Propagation'))
         self.btn_prop_flow.clicked.connect(self._test_flow_propagate)
         self.roto_bg_mode = QComboBox()
+        self.roto_bg_mode.setProperty('fixedHeaderCombo', True)
+        self.roto_bg_mode.setMinimumWidth(168)
+        self.roto_bg_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         for bg_k, bg_lbl in (
             ('blur', 'Background Blur'),
             ('dim', 'Background Dim'),

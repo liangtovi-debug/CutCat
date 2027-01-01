@@ -140,11 +140,13 @@ class DockedSourceMonitor(QWidget):
 
         self.insert_btn = QPushButton(tr('Insert (F9)'))
         self.insert_btn.setObjectName('timelineChip')
+        self.insert_btn.setMinimumWidth(0)
         self.insert_btn.setToolTip(tr('3-Point Insert (F9): ripple-insert marked source range at playhead'))
         self.insert_btn.clicked.connect(self.commit_insert)
 
         self.overwrite_btn = QPushButton(tr('Overwrite (F10)'))
         self.overwrite_btn.setObjectName('timelineChip')
+        self.overwrite_btn.setMinimumWidth(0)
         self.overwrite_btn.setToolTip(tr('3-Point Overwrite (F10): place marked source range at playhead'))
         self.overwrite_btn.clicked.connect(self.commit_overwrite)
 
@@ -178,13 +180,28 @@ class DockedSourceMonitor(QWidget):
     def dismiss_preview(self):
         self.stop()
         self.hide()
+        vid = getattr(self._window, 'video', None)
+        if vid is not None and vid.isHidden():
+            vid.show()
 
     def preview_media(self, media_id: str, *, autoplay: bool = True):
-        """Show docked Source Monitor beside Program Monitor and preview the given media."""
+        """Show Source Monitor and preview the given media without squeezing the inspector.
+
+        In dual-screen layout, Source and Program sit side-by-side. In single-monitor
+        layouts (Standard / Portrait / Timeline / Color), Source Preview cleanly takes
+        the center monitor canvas (FCP style) and Esc / clicking the timeline returns
+        instantly to Program Monitor.
+        """
+        is_dual = (getattr(self._window, '_layout_mode', 'standard') == 'dual_screen')
+        vid = getattr(self._window, 'video', None)
+        if not is_dual and vid is not None:
+            vid.hide()
+        elif vid is not None and vid.isHidden():
+            vid.show()
         was_hidden = self.isHidden()
         self.show()
         split = getattr(self._window, 'monitor_split', None)
-        if was_hidden and split is not None:
+        if is_dual and was_hidden and split is not None:
             total = max(480, split.width())
             split.setSizes([total // 2, total - total // 2])
         self.load_media(media_id)

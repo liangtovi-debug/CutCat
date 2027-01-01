@@ -744,7 +744,13 @@ class MediaBinsMixin:
         p.setPen(QPen(QColor('#4ee0c4' if getattr(media, 'compound_id', '') else ('#3c395e' if media.has_video else '#2b6173')), 1))
         p.drawRoundedRect(rect, 7.0, 7.0)
         p.end()
-        return QIcon(card)
+        # Bind the crisp HiDPI pixmap to Normal, Selected, and Active modes so Qt
+        # never washes selected video thumbnails with a blurry purple highlight overlay.
+        icon = QIcon()
+        icon.addPixmap(card, QIcon.Mode.Normal)
+        icon.addPixmap(card, QIcon.Mode.Selected)
+        icon.addPixmap(card, QIcon.Mode.Active)
+        return icon
 
     @staticmethod
     def _representative_thumb_second(duration: float) -> float:

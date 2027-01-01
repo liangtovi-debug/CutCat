@@ -751,7 +751,8 @@ class CutCatMCPHandler:
                     skipped.append(canonical)
                     continue
                 local_seen.add(key)
-                m = probe_media(canonical) if input_encoding == 'rec709' else probe_media(canonical, input_encoding=input_encoding)
+                m = (probe_media(canonical, fast=True) if input_encoding == 'rec709'
+                     else probe_media(canonical, input_encoding=input_encoding, fast=True))
                 m.path = canonical
                 results.append(m)
             except Exception as exc:

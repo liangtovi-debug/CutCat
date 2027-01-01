@@ -7368,6 +7368,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
     def select_clip(self, cid):
         if hasattr(self, "invalidate_review_selection"): self.invalidate_review_selection()
+        if (cid and hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None
+                and getattr(self, '_layout_mode', 'standard') != 'dual_screen'
+                and not self.docked_source_monitor.isHidden()):
+            self.docked_source_monitor.dismiss_preview()
         self.active_selection_type = "clip"
         self.effect_clip_selection = ""
         self.timeline.effect_clip_selection = ""
@@ -8911,6 +8915,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             bar.setValue(round(x - width * 0.5))
 
     def seek_frame(self, frame):
+        if (hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None
+                and getattr(self, '_layout_mode', 'standard') != 'dual_screen'
+                and not self.docked_source_monitor.isHidden() and self.project.clips):
+            self.docked_source_monitor.dismiss_preview()
         frame = max(0, min(max(0, self.project.duration_frames - 1), int(frame)))
         moved = frame != self.timeline.playhead
         self.display_playhead(frame)
@@ -9023,7 +9031,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self._preview_autoplay = None
         stop_source_audition(self)
         if hasattr(self, 'docked_source_monitor') and self.docked_source_monitor is not None:
-            self.docked_source_monitor.stop()
+            if getattr(self, '_layout_mode', 'standard') != 'dual_screen' and not self.docked_source_monitor.isHidden():
+                self.docked_source_monitor.dismiss_preview()
+            else:
+                self.docked_source_monitor.stop()
         self.sound_audition.stop()
         if self.preview_revision != self.revision or self.loaded_preview_mode != self.preview_mode:
             if self._monitor_play_kind():

@@ -64,9 +64,10 @@ def _extract_rgb(path: str, seconds: float, width: int, height: int) -> bytes | 
     raw = _run_extract(target, seconds, width, height)
     if raw is None:
         return None
-    # Rescue dark opening fade-ins with one bounded forward probe.
-    if float(seconds) >= 1.0 and _mean_brightness(raw) < 16.0:
-        alt = _run_extract(target, float(seconds) + 18.0, width, height)
+    # Rescue dark opening fade-ins or shadowed opening frames with one bounded forward probe.
+    if _mean_brightness(raw) < 48.0:
+        jump = 18.0 if float(seconds) >= 8.0 else 1.8
+        alt = _run_extract(target, float(seconds) + jump, width, height)
         if alt is not None and _mean_brightness(alt) > _mean_brightness(raw):
             return alt
     return raw

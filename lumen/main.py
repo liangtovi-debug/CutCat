@@ -106,6 +106,19 @@ def main(argv=None):
             if sys.stderr is not None:
                 print(f'Native self-test failed: {exc}', file=sys.stderr)
             return 1
+    if args[1:2] == ['--install-desktop']:
+        import json
+        from dataclasses import asdict
+        from .windows_desktop_installer import install_desktop_integration
+        receipt = install_desktop_integration(sys.executable)
+        print(json.dumps(asdict(receipt), ensure_ascii=True))
+        return 0 if receipt.installed else 1
+    if args[1:2] == ['--uninstall-desktop']:
+        import json
+        from .windows_desktop_installer import unregister_lumen_file_association
+        ok = unregister_lumen_file_association()
+        print(json.dumps({'uninstalled': bool(ok)}, ensure_ascii=True))
+        return 0 if ok else 1
     if args[1:2] == ['--lumen-runtime-check']:
         import json
         from dataclasses import asdict

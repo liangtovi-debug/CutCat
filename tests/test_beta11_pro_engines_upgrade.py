@@ -381,9 +381,9 @@ def test_pro_upgrade_studio_ui_wiring_and_live_fx_commit(qapp, tmp_path: Path):
         w.select_clip(clip_id)
         w._select_effect_category('live_fx')
 
-        # 1. Left Effects Live FX Gallery shows all 10 cards
-        assert len(LIVE_FX_KINDS) == 10
-        assert w.live_fx_gallery.count() == 10
+        # 1. Left Effects Live FX Gallery shows all Live FX cards (>= 10)
+        assert len(LIVE_FX_KINDS) >= 10
+        assert w.live_fx_gallery.count() == len(LIVE_FX_KINDS)
 
         # 2. Command Palette exposes all 4 new pro commands
         palette_labels = [lbl for lbl, _kw, _cb in collect_palette_actions(w)]

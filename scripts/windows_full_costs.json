@@ -237,6 +237,7 @@
     "tests/test_frame_grade_preview_source.py": 48.0,
     "tests/test_frame_grade_preview_ui.py": 74.0,
     "tests/test_frozen_range_environment.py": 4.0,
+    "tests/test_full_gap_closure_engines.py": 18.0,
     "tests/test_fx_mix_keys.py": 15.0,
     "tests/test_fx_preview_consistency.py": 60.0,
     "tests/test_gap_close_model.py": 24.11,

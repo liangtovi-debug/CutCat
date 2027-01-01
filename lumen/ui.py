@@ -775,20 +775,54 @@ class Timeline(QWidget):
         return max(highest, getattr(self, '_min_fx_tracks', 0))
 
     def _upper_lane_layout(self) -> dict:
-        """Pack non-main video clips, subtitles, stickers, and FX layers onto unified lanes above V1."""
-        video_tracks = self.project.video_tracks
+        """Pack non-main video clips, subtitles, stickers, and FX layers onto unified lanes above V1.
+
+        Uses frame-pinned caching during paintEvent plus exact structural memoization
+        so 300+ item timelines render at 60+ fps without repeated O(N^2) packing.
+        """
+        pinned = getattr(self, '_paint_upper_layout', None)
+        if pinned is not None:
+            return pinned
+        video_tracks = tuple(self.project.video_tracks)
         base_upper = max(1, len(video_tracks) - 1)
         vid_to_lane = {tid: idx for idx, tid in enumerate(video_tracks[1:])}
-        occupied: dict[int, list[tuple[int, int]]] = {}
+        min_fx_tracks = int(getattr(self, '_min_fx_tracks', 0) or 0)
+        eff_clips = getattr(self.project, 'effect_clips', ())
+        cache_key = (
+            id(self.project),
+            video_tracks,
+            min_fx_tracks,
+            tuple((c.track, c.start, c.end) for c in self.project.clips if c.track in vid_to_lane),
+            tuple((cap.id, cap.layer, cap.start, cap.end) for cap in self.project.captions),
+            tuple((ov.id, ov.z_order, ov.start, ov.end) for ov in self.project.overlays),
+            tuple((ec.id, ec.track, ec.start, ec.end) for ec in eff_clips),
+        )
+        cached = getattr(self, '_upper_layout_cache', None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+        from bisect import bisect_right, insort
+        occupied_starts: dict[int, list[int]] = {}
+        occupied_ends: dict[int, list[int]] = {}
 
         def _lane_free(lane: int, start: int, end: int) -> bool:
-            for s, e in occupied.get(lane, ()):
-                if s < end and start < e:
-                    return False
+            starts = occupied_starts.get(lane)
+            if not starts:
+                return True
+            ends = occupied_ends[lane]
+            idx = bisect_right(starts, start)
+            if idx > 0 and ends[idx - 1] > start:
+                return False
+            if idx < len(starts) and starts[idx] < end:
+                return False
             return True
 
         def _reserve(lane: int, start: int, end: int) -> None:
-            occupied.setdefault(lane, []).append((start, end))
+            starts = occupied_starts.setdefault(lane, [])
+            ends = occupied_ends.setdefault(lane, [])
+            idx = bisect_right(starts, start)
+            starts.insert(idx, start)
+            ends.insert(idx, end)
 
         for clip in self.project.clips:
             lane = vid_to_lane.get(clip.track)
@@ -812,7 +846,7 @@ class Timeline(QWidget):
             overlay_lanes[ov.id] = lane
 
         fx_lanes: dict[str, int] = {}
-        for ec in sorted(getattr(self.project, 'effect_clips', ()), key=lambda e: (e.track, e.start, e.id)):
+        for ec in sorted(eff_clips, key=lambda e: (e.track, e.start, e.id)):
             lane = max(0, int(ec.track))
             while not _lane_free(lane, ec.start, ec.end):
                 lane += 1
@@ -820,20 +854,22 @@ class Timeline(QWidget):
             fx_lanes[ec.id] = lane
 
         # When user explicitly clicks +FX, guarantee an extra unified upper lane above existing tracks
-        min_fx_lanes = base_upper + getattr(self, '_min_fx_tracks', 0) if getattr(self, '_min_fx_tracks', 0) > 0 else 0
+        min_fx_lanes = base_upper + min_fx_tracks if min_fx_tracks > 0 else 0
         max_used = max(
             [base_upper - 1, min_fx_lanes - 1,
              *caption_lanes.values(), *overlay_lanes.values(), *fx_lanes.values()],
             default=0,
         )
         upper_count = max(base_upper, max_used + 1)
-        return {
+        result = {
             'upper_count': upper_count,
             'base_upper': base_upper,
             'caption_lanes': caption_lanes,
             'overlay_lanes': overlay_lanes,
             'fx_lanes': fx_lanes,
         }
+        self._upper_layout_cache = (cache_key, result)
+        return result
 
     def upper_lane_count(self) -> int:
         return self._upper_lane_layout()['upper_count']
@@ -852,6 +888,9 @@ class Timeline(QWidget):
 
     def main_track_y(self) -> int:
         """Anchor the main storyline V1 near the vertical center with open drop space above and below."""
+        pinned_y = getattr(self, '_paint_v1_y', None)
+        if pinned_y is not None:
+            return pinned_y
         stride = self.track_stride
         upper = self.upper_lane_count()
         min_v1_y = self._RULER_HEIGHT + self._upper_blank_height() + upper * stride
@@ -1514,12 +1553,24 @@ class Timeline(QWidget):
     def paintEvent(self, event):
         self._trim_is_current()
         self._move_is_current()
+        self._paint_upper_layout = None
+        self._paint_v1_y = None
+        self._paint_upper_layout = self._upper_lane_layout()
+        self._paint_v1_y = self.main_track_y()
+        try:
+            self._paint_timeline_body(event)
+        finally:
+            self._paint_upper_layout = None
+            self._paint_v1_y = None
+
+    def _paint_timeline_body(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.fillRect(self.rect(), QColor('#0A0C11'))
+        p.fillRect(event.rect(), QColor('#0A0C11'))
         p.setFont(self.font())
         fps = float(self.project.fps)
         dirty = event.rect()
+        region = QRectF(dirty).adjusted(-8, -8, 8, 8)
         step_seconds, ticks = self.ruler_ticks(dirty.left(), dirty.right())
         track_bottom = self.timeline_content_bottom()
         # Sleek Studio 2.0 ruler header band
@@ -1672,9 +1723,11 @@ class Timeline(QWidget):
                     fh = led_h * lvl
                     lcol = '#EF4444' if lvl >= 0.92 else ('#F59E0B' if lvl >= 0.72 else '#34D399')
                     p.fillRect(QRectF(81.5, led_top + led_h - fh, 3.5, fh), QColor(lcol))
-        # Draw stretchable FX adjustment layer clips on their dedicated FX tracks
+        # Draw stretchable FX adjustment layer clips on their dedicated FX tracks (viewport-culled)
         for ec in sorted(getattr(self.project, 'effect_clips', ()), key=lambda item: (item.track, item.start)):
             er = self.effect_clip_rect(ec)
+            if not region.intersects(er):
+                continue
             fx_selected = ec.id == self.effect_clip_selection
             if fx_selected:
                 p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1711,7 +1764,6 @@ class Timeline(QWidget):
         media = {m.id: m for m in self.project.media}
         # A long timeline can contain hundreds of offscreen clips. Only
         # visit cards intersecting this paint, including their glow/handles.
-        region = QRectF(dirty).adjusted(-8,-8,8,8)
         rows = {track:index for index,track in enumerate(self.project.timeline_rows)}
         for c in sorted(self.project.clips, key=lambda c: (rows.get(c.track,0), c.start)):
             r = self.rect_for(c)
@@ -3643,8 +3695,65 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
     def open_update_page(self):
         release = getattr(self, '_pending_update_release', None)
-        if release is not None and release.url:
+        if release is None:
+            return
+        if getattr(release, 'download_url', ''):
+            ans = QMessageBox.question(
+                self,
+                tr('Update available · {tag}', tag=release.tag),
+                tr('Download the verified Windows release archive directly into Downloads/CutCatUpdates, or open the GitHub release page?'),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.download_pending_update_ui(release)
+                return
+            if ans == QMessageBox.StandardButton.Cancel:
+                return
+        if release.url:
             QDesktopServices.openUrl(QUrl(release.url))
+
+    def download_pending_update_ui(self, release=None):
+        rel = release or getattr(self, '_pending_update_release', None)
+        dl_url = str(getattr(rel, 'download_url', '') or '')
+        if not dl_url:
+            if rel is not None and rel.url:
+                QDesktopServices.openUrl(QUrl(rel.url))
+            return
+        from .windows_desktop_installer import download_verified_release_update
+        dest = Path.home() / 'Downloads' / 'CutCatUpdates'
+        self.statusBar().showMessage(tr('Downloading verified CutCat update {tag}…', tag=rel.tag), 8000)
+        try:
+            res = download_verified_release_update(dl_url, dest)
+            self.statusBar().showMessage(
+                tr('Verified update saved to {path} (SHA-256: {sha}…).', path=res['path'], sha=res['sha256'][:16]),
+                10000,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, tr('Check for updates…'), str(exc))
+
+    def install_desktop_integration_ui(self):
+        from .windows_desktop_installer import install_desktop_integration
+        if sys.platform != 'win32':
+            QMessageBox.information(self, tr('Desktop Integration'), tr('Windows desktop shortcuts & .lumen association are available on Windows builds.'))
+            return
+        try:
+            receipt = install_desktop_integration(sys.executable)
+            self.statusBar().showMessage(
+                tr('Desktop shortcuts & .lumen file association registered (no admin needed).'),
+                8000,
+            )
+            QMessageBox.information(
+                self,
+                tr('Desktop Integration'),
+                tr(
+                    'Registered .lumen file association: {assoc}\nStart Menu: {sm}\nDesktop: {dk}',
+                    assoc=tr('Yes') if receipt.association_registered else tr('No'),
+                    sm=receipt.start_menu_shortcut or '—',
+                    dk=receipt.desktop_shortcut or '—',
+                ),
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, tr('Desktop Integration'), str(exc))
 
     def _build_ui(self):
         self.audio = QAudioOutput(self); self.audio.setVolume(.8)
@@ -6630,6 +6739,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         audio_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Smart Music Remix & Sidechain Ducking…'), self.open_music_remix_dialog)
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Sync Clips by Audio Waveform'), self.sync_selected_clips_by_waveform)
         audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Pro Formant Voice Changer, Auto-Tune & DJ Scratch…'), lambda: self.open_pro_upgrade_studio_dialog(3))
+        audio_menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Live Low-Latency Audio DSP, Submix Bus & VST3 Scanner…'), lambda: self.open_pro_studio_hub_dialog(2))
         self.proxy_media_action = QAction(_ui_icon('icon-folder-plus.svg'), tr('Proxy media manager…'), self)
         self.proxy_media_action.triggered.connect(lambda: open_proxy_media(self))
         self.final_frame_preview_action = QAction(_ui_icon('icon-still.svg'), tr('Final composite still preview…'), self)
@@ -6740,6 +6850,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fx_menu.addAction(tr('Interactive Brush Liquefy & Continuous Curve Speed Studio…'), lambda: self.open_pro_upgrade_studio_dialog(1))
         fx_menu.addAction(tr('Creator Motion & Auto-Speaker Multicam (Charts / Travel Maps / Kinetic Text)…'), self.open_creator_motion_wave13_dialog)
         fx_menu.addAction(tr('Wave 14 Pro Lab (Object Remover / Beat VFX / CinemaDNG RAW / Super Slow-Mo)…'), self.open_wave14_pro_lab_dialog)
+        fx_menu.addAction(tr('Pro Engine Studio (3D Camera / Smart Roto / Portrait v4 / Particles / Plugins)…'), lambda: self.open_pro_studio_hub_dialog(0))
         from .ui_camera_scene import open_camera_scene
         self.camera_scene_action = fx_menu.addAction(tr('Camera and 3D planes · experimental'), lambda: open_camera_scene(self))
         fx_menu.addSeparator()
@@ -6903,6 +7014,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.check_updates_action = QAction(tr('Check for updates…'), self)
         self.check_updates_action.triggered.connect(lambda: self.check_for_updates(manual=True))
         helpmenu.addAction(self.check_updates_action)
+        self.desktop_install_action = QAction(tr('Install Desktop Shortcuts & .lumen File Association…'), self)
+        self.desktop_install_action.triggered.connect(self.install_desktop_integration_ui)
+        helpmenu.addAction(self.desktop_install_action)
         helpmenu.addSeparator()
         action = QAction(tr('What this build supports'), self)
         action.triggered.connect(self.show_help)
@@ -8189,6 +8303,10 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def open_neural_cache_hub_dialog(self, initial_tab: int = 0):
         from .ui_neural_cache_hub import open_neural_cache_hub_dialog
         open_neural_cache_hub_dialog(self, initial_tab=initial_tab)
+
+    def open_pro_studio_hub_dialog(self, initial_tab: int = 0):
+        from .ui_pro_studio_hub import open_pro_studio_hub_dialog
+        open_pro_studio_hub_dialog(self, initial_tab=initial_tab)
 
     def open_publish_kit_dialog(self):
         from .ui_publish_kit import open_publish_kit_dialog

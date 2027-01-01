@@ -6,7 +6,7 @@
 
 **免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 居中主轨共轨时间线 · 4K HDR 清晰预览与智能预渲染 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置深度推理多模态剪辑 Agent 与 28 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.12-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.13-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
@@ -16,7 +16,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.12 居中共轨时间线、HDR 缩略图、28 工具 MCP 与深度推理 Agent](#-v090-beta12-居中共轨时间线hdr-缩略图28-工具-mcp-与深度推理-agent-大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.13 全引擎补齐：OpenGL 3.3 实时 GPU · 117fps 超大时间线 · 3D/Roto/音频 DSP/插件中心](#-v090-beta13-全引擎能力补齐实时-opengl-33-gpu117fps-超大时间线与四大专业引擎中心) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -44,6 +44,25 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.13 全引擎能力补齐：实时 OpenGL 3.3 GPU、117fps 超大时间线与四大专业引擎中心
+
+1. **实时硬件 OpenGL 3.3 GLSL 调色与自适应影调引擎（`lumen/gpu_realtime_engine.py`）**
+   - 保持导出侧参考级 float32 数学精度不变，实时预览与擦洗自动将任意点算子 `Grade + AdaptiveTone` 烘焙为 LRU 缓存的 `33³` 3D LUT，并在桌面 OpenGL 3.3 Core 全屏三角形片元着色器中硬件三线性采样执行（原生 `glTexSubImage2D` / `glReadPixels` 零额外外部依赖，无显卡环境自动无感回退 SIMD 3D LUT）。
+   - **Windows 11 实机测速**：1080p 调色 + 自适应影调 + 暗角由纯 CPU `346.9 ms` 跃升至 **`16.89 ms`（`59.2 fps`，`20.5×` 真实硬件加速）**，相对 float32 参考管线误差仅 **`MAE = 0.172 / 255`**。
+2. **超大时间线 117 fps 视口剔除渲染 + 分区增量自动保存 + LRU 磁盘缓存配额**
+   - 为 `Timeline._upper_lane_layout()` 引入帧内锁定缓存、结构精确记忆化、`bisect_right` `O(N log N)` 区间排布与 `region.intersects` 视口剔除：**271 项超大共轨时间线视口重绘由 `215.9 ms` 降至 `8.54 ms`（`117.0 fps`，`25.3×` 加速）**。
+   - 新增 **分区增量后台自动保存引擎（`lumen/project_autosave.py`）**：按 SHA-256 仅落盘变更分区（271 项大工程单分区增量保存 `6.76 ms`、无改动跳过 `5.33 ms`，支持完整原子重建）；同时为智能预渲染缓存接入 **`4.0 GB` LRU 磁盘配额上限** 与「智能渲染缓存中心」一键清理按钮。
+3. **全新四标签「专业引擎中心」（`lumen/ui_pro_studio_hub.py`）与两项全新无损 Live FX 节点（共 12 项）**
+   - **3D 摄像机空间合成 & 动态粒子光效（`lumen/compositor_3d_roto.py`）**：真 4×4 透视投影、画家算法 Z 轴深度排序、物理光圈景深虚化（DoF）与 OpenCL `cv2.UMat` 透视变换；内置 5 套帧确定性动态粒子/光学预设（暖色虚化火星 / 三层电影雪花 / 变形宽银幕拉丝炫光 / 放射速度线 / 星光微尘），支持一键作为第 11 个无损实时特效节点 **`particle_fx`** 挂载到片段，并内置 1080p OpenGL 3.3 实时测速按钮。
+   - **交互式智能 Roto 抠像画笔 & 人像精度 v4 遮挡保护（`lumen/portrait_precision_v4.py`）**：左键绿色前景 / 右键红色背景笔触实时 GrabCut 抠像 + 笔画撤销重做 + Farneback 稠密光流逐帧传播；人像精度 v4 自动识别手部遮挡、眼镜框边缘与镜片强反光并隔离保护，配备镜头硬切瞬时重置时序稳定器，**1080p 人像遮挡美颜实测 `35.15 ms`（较前代提速 `6.1×`）**，支持一键挂载为第 12 个无损实时特效节点 **`occlusion_beauty_v4`**。
+   - **48 kHz 低延迟实时音频 DSP 链、多轨混音混响总线与零延迟 RAM 擦洗（`lumen/realtime_audio_dsp.py`）**：向量化三段参量均衡、噪声门、软拐点压缩器、等功率立体声声像、`-0.5 dBFS` 软限幅与 Schroeder 立体声混响辅助总线（1024 采样块实测仅 **`0.451 ms`**，拥有 `47×` 实时余量）；升级 `PlayheadAudioScrubber` 接入 32 MiB 限额 RAM PCM16 零延迟擦洗（实测 **`0.745 ms`**）。
+   - **VST3 / OpenFX 外部插件安全扫描与原生桥接（`lumen/pro_plugin_host.py`）**：零 DLL 注入风险，安全读取 Steinberg `moduleinfo.json`、OpenFX 清单与 PE/Mach-O/ELF 二进制头架构（`x64`/`arm64`），并自动映射至剪辑猫原生实时 DSP / Live FX 桥接槽位。
+4. **一键开源神经网络模型下载校验、零 UAC 桌面集成与应用内校验更新**
+   - 在「DirectML / ONNX 加速中心」为 RIFE / LaMa / Real-ESRGAN / RNNoise 四大槽位新增 **严格点击触发式一键下载与强制 SHA-256 校验**（`lumen/neural_model_downloader.py`，仅允许 HTTPS 且自动拦截受限域名，支持进度与取消）。
+   - 新增 **零管理员权限（Zero-UAC）Windows 桌面集成与 `.lumen` 双击关联**（`lumen/windows_desktop_installer.py`，支持菜单栏「帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…」及 `--install-desktop` / `--uninstall-desktop` CLI 开关），并升级「帮助 → 检查更新」支持应用内直下并 SHA-256 校验最新官方压缩包。
 
 ---
 
@@ -295,11 +314,11 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载预编译测试版安装包（Windows x64 / macOS Apple Silicon，免配 Python 环境）
 
-前往本仓库 **[v0.9.0-beta.12 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.12)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
-- **Windows 11 x64（最新 `v0.9.0-beta.12`）**：`CutCat-Studio-Beta-Windows-6da17be.zip`（约 **166.5 MB**，SHA-256: `ae34c8aba1c346e4001876bc1b0f5335452c4f1c78a0ea7726679446ff226a4a`，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
+前往本仓库 **[v0.9.0-beta.13 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.13)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
+- **Windows 11 x64（最新 `v0.9.0-beta.13`）**：`CutCat-Studio-Beta-Windows-70dc86c.zip`（约 **166.6 MB**，SHA-256: `df0acf22cf8a163fea2b856705e7395f8fbffd8d2fda835d2108fe041f43b7a9`，内置 OpenCV / PySide6 / OpenGL 3.3 实时着色器 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
   1. 解压压缩包到本地目录；
-  2. 双击 `CutCat Studio.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
-- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.12` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
+  2. 双击 `CutCat Studio.exe` 启动剪辑猫（可在 **帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…** 免 UAC 注册双击打开 `.lumen`；若本机尚未安装 **FFmpeg 与 ffprobe**，可在 **帮助 → FFmpeg 环境检测与安装向导** 中配置，兼容 FFmpeg 6 / 7 / 8）。
+- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.13` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
 
 ### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
 

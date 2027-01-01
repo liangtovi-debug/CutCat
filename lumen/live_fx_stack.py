@@ -29,6 +29,8 @@ LIVE_FX_KINDS: tuple[tuple[str, str], ...] = (
     ('portrait_makeup', 'Portrait Digital Makeup & Hair / Catchlight'),
     ('pro_color_lab', 'Pro Color Science (Dehaze / Backlight / Clarity / 8-Band HSL)'),
     ('brush_liquefy', 'Interactive Brush Liquefy / 2D Warp Mesh'),
+    ('particle_fx', 'Dynamic Particle & Optical Motion FX (Embers / Snow / Flare / Speed Lines)'),
+    ('occlusion_beauty_v4', 'Portrait Precision v4 Occlusion-Shielded Skin Smooth'),
 )
 
 _VALID_KINDS = frozenset(k for k, _ in LIVE_FX_KINDS)
@@ -80,6 +82,10 @@ def default_params_for_kind(kind: str) -> dict[str, Any]:
         }
     if kind == 'brush_liquefy':
         return {'strokes': [], 'smooth_sigma': 1.0, 'intensity': 1.0}
+    if kind == 'particle_fx':
+        return {'preset': 'bokeh_embers', 'intensity': 0.80, 'count': 64, 'seed': 42}
+    if kind == 'occlusion_beauty_v4':
+        return {'strength': 0.65}
     return {}
 
 
@@ -420,6 +426,22 @@ def apply_single_live_fx_node_rgb(
             p.get('strokes') or (),
             smooth_sigma=float(p.get('smooth_sigma', 1.0)),
             intensity=float(p.get('intensity', 1.0)),
+        )
+    elif node.kind == 'particle_fx':
+        from .compositor_3d_roto import render_particle_fx
+        res = render_particle_fx(
+            rgb_u8,
+            preset=str(p.get('preset', 'bokeh_embers')),
+            frame_index=int(frame_idx),
+            intensity=float(p.get('intensity', 0.80)),
+            seed=int(p.get('seed', 42)),
+        )
+    elif node.kind == 'occlusion_beauty_v4':
+        from .portrait_precision_v4 import apply_occlusion_shielded_beauty_fast
+        res, _rep = apply_occlusion_shielded_beauty_fast(
+            rgb_u8,
+            smooth=float(p.get('strength', 0.65)),
+            whiten=float(p.get('whiten', 0.12)),
         )
     else:
         return rgb_u8

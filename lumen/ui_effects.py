@@ -769,6 +769,8 @@ class EffectsPanelMixin:
             'portrait_makeup': 'portrait_glow',
             'pro_color_lab': 'saturation_boost',
             'brush_liquefy': 'fisheye_lens',
+            'particle_fx': 'dream_glow',
+            'occlusion_beauty_v4': 'portrait_soften',
         }
         cur = ''
         cur_item = self.live_fx_gallery.currentItem()

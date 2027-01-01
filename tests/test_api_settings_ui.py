@@ -210,3 +210,27 @@ def test_initial_dialog_fits_1080_screen_at_150_percent_scale(app, monkeypatch):
     assert d.width() <= 1240 and d.height() <= 680
     assert d.minimumHeight() <= d.height()
     d.reject(); d.deleteLater()
+
+
+def test_reasoning_effort_selector_maps_ultra_and_survives_locale_switch(app):
+    locale = get_locale()
+    try:
+        set_locale('zh-CN')
+        prior = ApiSettingsSession('Gateway', 'https://example.com/v1', 'gpt-6.3-astra',
+                                   'synthetic-key', 'openai', 'ultra')
+        d = ApiSettingsDialog(prior)
+        assert d.reasoning_effort.currentData() == 'max'
+        assert 'Ultra' in d.reasoning_effort.currentText()
+        set_locale('en'); app.processEvents()
+        assert d.reasoning_effort.currentData() == 'max'
+        idx_xhigh = d.reasoning_effort.findData('xhigh')
+        assert idx_xhigh >= 0
+        d.reasoning_effort.setCurrentIndex(idx_xhigh)
+        emitted = []
+        d.applied.connect(emitted.append)
+        d.apply_settings()
+        assert len(emitted) == 1
+        assert emitted[0].reasoning_effort == 'xhigh'
+        d.deleteLater(); app.processEvents()
+    finally:
+        set_locale(locale)

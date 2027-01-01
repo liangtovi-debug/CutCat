@@ -145,6 +145,7 @@ def save_api_session(session: ApiSettingsSession, path: Path | None = None) -> N
             'base_url': session.base_url,
             'model': session.model,
             'protocol': session.protocol,
+            'reasoning_effort': session.reasoning_effort,
             'api_key_protected': _protect_secret(session.api_key),
         }
     }, path=path)
@@ -160,12 +161,16 @@ def load_api_session(path: Path | None = None) -> ApiSettingsSession:
         return ApiSettingsSession()
     provider = str(data.get('provider_name', '') or '')
     protocol = str(data.get('protocol', 'auto') or 'auto')
+    reasoning_effort = str(data.get('reasoning_effort', '') or '')
     stored_key = str(data.get('api_key_protected', '') or '')
     api_key, key_ok = _unprotect_secret(stored_key)
     if stored_key and not key_ok:
         return ApiSettingsSession()
     try:
-        return validated_session(provider, base_url, model, api_key, protocol=protocol)
+        return validated_session(
+            provider, base_url, model, api_key,
+            protocol=protocol, reasoning_effort=reasoning_effort,
+        )
     except ApiSettingsValidationError:
         return ApiSettingsSession()
 

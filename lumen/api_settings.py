@@ -13,8 +13,30 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 
 DEFAULT_API_BASE_URL = 'https://holydreamshome.com/v1'
+VALID_REASONING_EFFORTS = ('', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+_WIRE_REASONING_EFFORT_MAP = {'ultra': 'max'}
 _BLOCKED_AI_DOMAINS = ('anthropic.com', 'claude.ai', 'claude.com')
 _BLOCKED_AI_RE = re.compile(r'(?:claude|anthropic)', re.IGNORECASE)
+
+
+def normalize_reasoning_effort(value: str | None) -> str:
+    """Normalize reasoning effort; '' means provider default, 'ultra' maps to 'max' on wire."""
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        _invalid('model', 'model_invalid')
+    cleaned = value.strip().lower()
+    if cleaned in ('', 'auto', 'default'):
+        return ''
+    if cleaned not in VALID_REASONING_EFFORTS:
+        _invalid('model', 'model_invalid')
+    return cleaned
+
+
+def wire_reasoning_effort(value: str | None) -> str:
+    """Map UI/session reasoning effort to standard OpenAI-compatible wire parameter value."""
+    norm = normalize_reasoning_effort(value)
+    return _WIRE_REASONING_EFFORT_MAP.get(norm, norm)
 
 
 def is_blocked_ai_host(host: str | None) -> bool:
@@ -54,6 +76,7 @@ class ApiSettingsSession:
     api_key: str = field(default='', repr=False)
 
     protocol: str = 'auto'
+    reasoning_effort: str = ''
 
     def __repr__(self) -> str:
         return '<ApiSettingsSession connection=unverified secret=redacted>'
@@ -149,7 +172,8 @@ def validate_provider(provider_name: str, base_url: str, api_key: str) -> tuple[
 
 
 def validated_session(provider_name: str, base_url: str, model: str,
-                      api_key: str = '', protocol: str = 'auto') -> ApiSettingsSession:
+                      api_key: str = '', protocol: str = 'auto',
+                      reasoning_effort: str = '') -> ApiSettingsSession:
     if is_blocked_ai_protocol(protocol):
         _invalid('base_url', 'provider_blocked')
     name, url, key = validate_provider(provider_name, base_url, api_key)
@@ -160,4 +184,5 @@ def validated_session(provider_name: str, base_url: str, model: str,
         _invalid('model', 'model_blocked')
     if protocol not in ('auto', 'openai', 'gemini'):
         _invalid('base_url', 'base_url_invalid')
-    return ApiSettingsSession(name, url, model, key, protocol)
+    effort = normalize_reasoning_effort(reasoning_effort)
+    return ApiSettingsSession(name, url, model, key, protocol, effort)

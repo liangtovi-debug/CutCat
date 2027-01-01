@@ -21,7 +21,7 @@ import time
 from urllib.parse import quote, urlsplit
 
 from .api_model_list import ModelListError, plan_model_list
-from .api_settings import ApiSettingsSession, ApiSettingsValidationError, validated_session
+from .api_settings import ApiSettingsSession, ApiSettingsValidationError, validated_session, wire_reasoning_effort
 
 _MAX_PROMPT_BYTES = 48 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
@@ -51,6 +51,7 @@ class _Request:
     key: str = field(repr=False)
     tool: MovieToolSpec | None = field(default=None, repr=False)
     local_http: bool = False
+    timeout_seconds: float = _TIMEOUT_SECONDS
 
 
 def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_context=''):
@@ -82,7 +83,8 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
     picture_data = [base64.b64encode(img).decode('ascii') for img in images]
     try:
         s = validated_session(session.provider_name, session.base_url, session.model,
-                              session.api_key, session.protocol)
+                              session.api_key, session.protocol,
+                              getattr(session, 'reasoning_effort', ''))
         discovery = plan_model_list(s.base_url, s.api_key, s.protocol)
     except ApiSettingsValidationError as exc:
         if exc.code in ('provider_blocked', 'model_blocked'):
@@ -113,6 +115,18 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
                   for x in picture_data]
         content = [{'type':'text','text':prompt},*visual]
     messages = [{'role': 'user', 'content': content}]
+    effort = wire_reasoning_effort(s.reasoning_effort)
+    output_tokens = _MAX_OUTPUT_TOKENS
+    timeout_seconds = float(_TIMEOUT_SECONDS)
+    if effort in ('xhigh', 'max'):
+        output_tokens = 16384
+        timeout_seconds = 120.0
+    elif effort == 'high':
+        output_tokens = 8192
+        timeout_seconds = 120.0
+    elif effort == 'medium':
+        output_tokens = 4096
+        timeout_seconds = 60.0
     if protocol == 'gemini':
         model_name = model_name.removeprefix('models/')
         if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}', model_name):
@@ -120,12 +134,14 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
         path = prefix + '/models/' + quote(model_name, safe='') + ':generateContent'
         inline = [{'inline_data':{'mime_type':'image/jpeg','data':x}} for x in picture_data]
         data = {'contents': [{'role': 'user', 'parts': [{'text': prompt},*inline]}],
-                'generationConfig': {'maxOutputTokens': _MAX_OUTPUT_TOKENS}}
+                'generationConfig': {'maxOutputTokens': output_tokens}}
     else:
         path = prefix + '/chat/completions'
         budget_name = 'max_completion_tokens' if parts.hostname == 'api.openai.com' else 'max_tokens'
         data = {'model': model_name, 'messages': messages, 'stream': False,
-                budget_name: _MAX_OUTPUT_TOKENS}
+                budget_name: output_tokens}
+        if effort:
+            data['reasoning_effort'] = effort
     if tool is not None or agent_tools:
         definitions = tool.definitions if tool else agent_tools
         context = tool.context if tool else agent_context
@@ -147,7 +163,7 @@ def _prepare(session, prompt, images=(), tool=None, *, agent_tools=(), agent_con
     encoded = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     if len(encoded) > (2304*1024 if images else 2*_MAX_PROMPT_BYTES):
         raise MoviePlanApiError('invalid_prompt')
-    return _Request(parts.hostname, parts.port, path, protocol, headers, encoded, s.api_key, tool, local_http)
+    return _Request(parts.hostname, parts.port, path, protocol, headers, encoded, s.api_key, tool, local_http, timeout_seconds)
 
 
 def _status_code(status):
@@ -355,7 +371,8 @@ def _exchange(request, check_cancel, extract=_extract):
         raise MoviePlanApiError('cancelled')
     if not _IN_FLIGHT.acquire(blocking=False):
         raise MoviePlanApiError('network')
-    job = _Job(request, time.monotonic() + _TIMEOUT_SECONDS, check_cancel, extract)
+    timeout = float(getattr(request, 'timeout_seconds', _TIMEOUT_SECONDS))
+    job = _Job(request, time.monotonic() + timeout, check_cancel, extract)
     try:
         threading.Thread(target=job.run, name='CutCatMovieApi', daemon=True).start()
     except RuntimeError:

@@ -442,8 +442,10 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
                 else:
                     status = tr('Ready · Built-in CutCat Agent ({tools} MCP tools, works offline)', tools=len(MCP_TOOLS))
             elif sess.base_url and sess.model:
+                eff = getattr(sess, 'reasoning_effort', '') or ''
+                eff_tag = (' · Ultra/Max' if eff in ('max', 'ultra') else (f' · {eff}' if eff else ''))
                 status = tr('API · {model} · Sends your request and timeline summary. Edits run on reply.',
-                            model=sess.model)
+                            model=sess.model + eff_tag)
             else:
                 status = tr('Choose and apply a model in Settings → Custom model API first.')
             self.agent_status_label.setText(status)

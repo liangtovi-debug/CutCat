@@ -169,11 +169,14 @@ def test_neutral_controls_fit_narrow_inspector(window, app, language):
     w = window; set_locale(language)
     try:
         w.resize(1280, 900); w.side_tabs.setFixedWidth(320)
+        w.side_tabs.setCurrentWidget(w.color_panel)
         w.color_tabs.setCurrentIndex(0)
+        w.color_advanced_drawer.set_expanded(True)
+        w.show()
         app.processEvents()
-        w.inspector.ensureWidgetVisible(w.white_balance_group, 0, 0)
+        w.color_panel.ensureWidgetVisible(w.white_balance_group, 0, 0)
         app.processEvents()
-        assert w.inspector.horizontalScrollBar().maximum() == 0
+        assert w.color_panel.horizontalScrollBar().maximum() == 0
         for control in (w.white_balance_enabled, w.white_balance_pick, w.white_balance_reset):
             assert control.visibleRegion().boundingRect() == control.rect()
             assert control.fontMetrics().horizontalAdvance(control.text()) < control.width() - 10

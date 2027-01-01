@@ -3994,7 +3994,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         view_layout.addWidget(self.monitor_controls_bar)
         # Keep preview_label live for programmatic/tooltip/status inspection without cluttering cinema canvas
         self.preview_label = PreviewStatusLabel(tr('Import and add a clip to begin.')); self.preview_label.setProperty('secondaryText', True); self.preview_label.hide(); view_layout.addWidget(self.preview_label)
-        self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); self.scopes.hide(); view_layout.addWidget(self.scopes, 3)
+        self.scopes = Scopes(); self.scopes.setObjectName('scopesCard'); self.scopes.hide(); view_layout.addWidget(self.scopes, 4)
         self.main_split.addWidget(viewer)
         class _StudioInspectorTabs(QTabWidget):
             """Pure Right Property Inspector host; routes legacy Left Library panel calls cleanly."""
@@ -9467,7 +9467,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.restore_source_audio_selection(audio_before)
             if not self.selected_clip_ids:
                 restored_ids = [c.id for c in self.project.clips if c.id not in before_clip_ids]
-                if restored_ids:
+                if len(restored_ids) == 1 and not any(restored_ids[0] in g.clip_ids for g in self.project.clip_groups):
                     self.select_clip(restored_ids[0])
 
     def undo(self):

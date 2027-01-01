@@ -275,7 +275,7 @@ def read_checked(path, *, executable=False, limit=16384, cancel=None):
         small = bytearray()
         while remaining:
             cancelled(cancel)
-            chunk = reader.read(min(1024**2, remaining))
+            chunk = reader.read(min(16 * 1024**2, remaining))
             if not chunk:
                 raise ValueError(CHANGED)
             digest.update(chunk)

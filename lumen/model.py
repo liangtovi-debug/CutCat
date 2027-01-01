@@ -2106,7 +2106,7 @@ def _relative_path(path: str, base: Path) -> str:
     # on macOS.  ``Path`` alone would treat it as relative and serialize it as
     # ``<project-dir>/\\server\share``.  Preserve it for cross-platform relink.
     raw = str(path)
-    if PureWindowsPath(raw).is_absolute():
+    if os.name != 'nt' and PureWindowsPath(raw).is_absolute():
         return raw
     absolute = Path(path).expanduser().resolve()
     try:

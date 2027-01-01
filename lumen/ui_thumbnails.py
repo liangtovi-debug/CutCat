@@ -211,7 +211,10 @@ class ThumbnailController(QObject):
             self._deferred = True
             return None
         if key not in self._inflight and len(self._inflight) < _MAX_PENDING:
-            future = self._pool.submit(_extract_rgb, path, bucket, width, height, color_info)
+            if color_info is None:
+                future = self._pool.submit(_extract_rgb, path, bucket, width, height)
+            else:
+                future = self._pool.submit(_extract_rgb, path, bucket, width, height, color_info)
             self._inflight[key] = future
             if not self._timer.isActive():
                 self._timer.start()

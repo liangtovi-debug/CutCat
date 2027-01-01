@@ -229,6 +229,7 @@ def test_direct_on_timeline_rubberband_audio_envelope_mouse_editing(qapp, tmp_pa
         assert mid_kf2.sample > mid_kf.sample
 
         # 3. Alt+Right-Click on that emerald dot deletes it cleanly
+        r = w.timeline.rect_for(c2)
         dot_pos2 = w.timeline._env_kf_pos(c2, r, mid_kf2.sample, mid_kf2.offset_db)
         ctx = QContextMenuEvent(
             QContextMenuEvent.Reason.Mouse,

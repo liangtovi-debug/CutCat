@@ -285,13 +285,24 @@ class SmartRenderCacheManager:
         enabled: bool = True,
         auto_idle_render: bool = True,
         max_height: int = 720,
+        max_cache_bytes: int = 4 * 1024 ** 3,
     ):
         self.cache_dir = Path(cache_dir).expanduser() if cache_dir else DEFAULT_SMART_CACHE_DIR
         self.enabled = bool(enabled)
         self.auto_idle_render = bool(auto_idle_render)
         self.max_height = max(240, int(max_height))
+        self.max_cache_bytes = max(32 * 1024 ** 2, int(max_cache_bytes))
         self._lock = threading.Lock()
         self._rendering_ids: set[str] = set()
+
+    def enforce_quota(self, *, protected: frozenset[str] = frozenset()):
+        from .project_autosave import enforce_disk_cache_quota
+        return enforce_disk_cache_quota(
+            self.cache_dir,
+            max_bytes=self.max_cache_bytes,
+            protected_names=protected,
+            suffixes=('.mp4',),
+        )
 
     def cache_path_for(self, fingerprint: str) -> Path:
         return self.cache_dir / f'clip_{fingerprint}.mp4'
@@ -442,6 +453,7 @@ class SmartRenderCacheManager:
             if not tmp_path.is_file() or tmp_path.stat().st_size < 512:
                 raise RuntimeError('Smart cache render produced empty output')
             tmp_path.replace(target)
+            self.enforce_quota(protected=frozenset({target.name}))
             return target
         finally:
             engine.close()

@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout,
@@ -12,7 +13,11 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from .gpu_realtime_engine import OpenGLShaderProbe, benchmark_gpu_realtime_1080p
 from .i18n import tr
+from .neural_model_downloader import (
+    NEURAL_DOWNLOAD_CATALOG, download_and_verify_neural_model,
+)
 from .neural_onnx_bridge import (
     DEFAULT_NEURAL_MODEL_DIR, NEURAL_MODEL_SLOTS, detect_onnx_runtime_status,
     discover_neural_models, import_neural_model, run_neural_hardware_benchmark,
@@ -22,6 +27,39 @@ from .smart_render_cache import (
     CACHE_STATE_NEEDS, CACHE_STATE_RENDERING, SmartRenderCacheManager,
 )
 from .ui_style import apply_ui_layout_tokens
+
+
+_SLOT_TO_CATALOG = {
+    'frame_interp': 'rife',
+    'object_remove': 'lama',
+    'super_res': 'realesrgan',
+    'voice_denoise': 'rnnoise',
+}
+_CATALOG_BY_ID = {spec.slot_id: spec for spec in NEURAL_DOWNLOAD_CATALOG}
+
+
+class _NeuralModelDownloadWorker(QThread):
+    progressed = Signal(int, int)
+    completed = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, spec, parent=None):
+        super().__init__(parent)
+        self._spec = spec
+        self.cancel_event = threading.Event()
+
+    def run(self):
+        try:
+            res = download_and_verify_neural_model(
+                self._spec.url,
+                self._spec.filename,
+                expected_sha256=self._spec.sha256,
+                cancel=self.cancel_event,
+                progress=lambda got, tot: self.progressed.emit(int(got), int(tot)),
+            )
+            self.completed.emit(res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class NeuralCacheHubDialog(QDialog):
@@ -34,6 +72,7 @@ class NeuralCacheHubDialog(QDialog):
         self._manager: SmartRenderCacheManager = (
             self._controller.manager if self._controller is not None else SmartRenderCacheManager()
         )
+        self._dl_worker: _NeuralModelDownloadWorker | None = None
 
         self.setWindowTitle(tr('Smart Render Cache & DirectML / ONNX Neural Acceleration Hub'))
         self.resize(840, 620)
@@ -63,6 +102,9 @@ class NeuralCacheHubDialog(QDialog):
         apply_ui_layout_tokens(self)
 
     def closeEvent(self, event):
+        if self._dl_worker is not None and self._dl_worker.isRunning():
+            self._dl_worker.cancel_event.set()
+            self._dl_worker.wait(500)
         if self._controller is not None:
             try:
                 self._controller.spans_changed.disconnect(self._refresh_cache_table)
@@ -127,10 +169,13 @@ class NeuralCacheHubDialog(QDialog):
         self.btn_prerender_now.clicked.connect(self._prerender_now)
         self.btn_refresh_cache = QPushButton(tr('Refresh Status'))
         self.btn_refresh_cache.clicked.connect(self._refresh_cache_table)
+        self.btn_enforce_quota = QPushButton(tr('Enforce LRU Disk Quota'))
+        self.btn_enforce_quota.clicked.connect(self._enforce_disk_quota)
         self.btn_clear_cache = QPushButton(tr('Clear Disk Cache'))
         self.btn_clear_cache.clicked.connect(self._clear_disk_cache)
         actions.addWidget(self.btn_prerender_now)
         actions.addWidget(self.btn_refresh_cache)
+        actions.addWidget(self.btn_enforce_quota)
         actions.addWidget(self.btn_clear_cache)
         actions.addStretch(1)
         layout.addLayout(actions)
@@ -188,6 +233,18 @@ class NeuralCacheHubDialog(QDialog):
             else:
                 self.status_lbl.setText(tr('All heavy timeline clips are already cached (Blue) or no heavy clips exist.'))
         self._refresh_cache_table()
+
+    def _enforce_disk_quota(self):
+        rep = self._manager.enforce_quota()
+        if self._controller is not None:
+            self._controller.refresh_spans()
+        self._refresh_cache_table()
+        quota_gb = getattr(self._manager, 'max_cache_bytes', 4 * 1024 ** 3) / (1024.0 ** 3)
+        evicted = int(getattr(rep, 'evicted_files', 0))
+        self.status_lbl.setText(tr(
+            'LRU disk quota check complete ({gb:.1f} GB limit): evicted {n} stale segment(s).',
+            gb=quota_gb, n=evicted,
+        ))
 
     def _clear_disk_cache(self):
         if self._controller is not None:
@@ -261,7 +318,14 @@ class NeuralCacheHubDialog(QDialog):
         self.bench_lbl.setText(tr('Running live 1080p CST / Optical Flow / ONNX benchmark…'))
         try:
             res = run_neural_hardware_benchmark()
-            self.bench_lbl.setText(res.summary_text)
+            gpu_res = benchmark_gpu_realtime_1080p(frames=6)
+            gl_probe = OpenGLShaderProbe.probe_glsl_shader_compilation()
+            gpu_line = tr(
+                'OpenGL {ver} GPU 1080p Grade+Tone: {ms:.2f} ms ({fps:.1f} fps · {backend})',
+                ver=gl_probe.get('version') or 'N/A',
+                ms=gpu_res['avg_ms'], fps=gpu_res['fps'], backend=gpu_res['backend'],
+            )
+            self.bench_lbl.setText(f'{res.summary_text}\n{gpu_line}')
             self.status_lbl.setText(tr('Hardware benchmark complete: 1080p Live CST {ms:.1f} ms ({fps:.1f} fps).', ms=res.lut_1080p_ms, fps=res.lut_1080p_fps))
         except Exception as exc:
             self.bench_lbl.setText(str(exc))
@@ -300,9 +364,48 @@ class NeuralCacheHubDialog(QDialog):
             self.neural_table.setItem(row, 1, st_item)
             self.neural_table.setItem(row, 2, sha_item)
 
+            act_box = QWidget()
+            ah = QHBoxLayout(act_box)
+            ah.setContentsMargins(2, 2, 2, 2)
+            ah.setSpacing(4)
             btn = QPushButton(tr('Import Model…'))
             btn.clicked.connect(lambda _=False, s=slot: self._import_slot_model(s))
-            self.neural_table.setCellWidget(row, 3, btn)
+            ah.addWidget(btn)
+            cat_id = _SLOT_TO_CATALOG.get(slot)
+            spec = _CATALOG_BY_ID.get(cat_id) if cat_id else None
+            if spec is not None:
+                dl_btn = QPushButton(tr('Download ({mb:.0f} MB)', mb=spec.approx_mb))
+                dl_btn.setToolTip(f'{spec.license_name} · {spec.url}')
+                dl_btn.clicked.connect(lambda _=False, sp=spec: self._download_slot_model(sp))
+                ah.addWidget(dl_btn)
+            self.neural_table.setCellWidget(row, 3, act_box)
+
+    def _download_slot_model(self, spec):
+        if self._dl_worker is not None and self._dl_worker.isRunning():
+            self.status_lbl.setText(tr('A neural model download is already running.'))
+            return
+        self.status_lbl.setText(tr('Downloading {name} ({mb:.1f} MB) with SHA-256 verification…', name=spec.filename, mb=spec.approx_mb))
+        worker = _NeuralModelDownloadWorker(spec, self)
+        self._dl_worker = worker
+        worker.progressed.connect(lambda got, tot: self.status_lbl.setText(
+            tr('Downloading {name}: {mb:.1f} MB…', name=spec.filename, mb=got / (1024.0 * 1024.0))
+        ))
+        worker.completed.connect(self._on_download_complete)
+        worker.failed.connect(self._on_download_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_download_complete(self, receipt: dict):
+        self._dl_worker = None
+        self._refresh_neural_panel()
+        self.status_lbl.setText(tr(
+            'Downloaded & SHA-256 verified model "{path}" ({sha}…).',
+            path=Path(receipt.get('path', '')).name, sha=str(receipt.get('sha256', ''))[:16],
+        ))
+
+    def _on_download_failed(self, err: str):
+        self._dl_worker = None
+        self.status_lbl.setText(tr('Model download did not complete: {err}', err=err))
 
     def _import_slot_model(self, slot: str):
         flt = tr('Neural Voice Models (*.rnnn *.onnx)') if slot == 'voice_denoise' else tr('ONNX Neural Models (*.onnx)')

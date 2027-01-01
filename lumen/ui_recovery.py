@@ -140,6 +140,8 @@ class RecoveryMixin:
         self._pending_recovery_source = None
         root = Path(root) if root is not None else Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / 'project-recovery-v1'
         self.recovery_store = RecoveryStore(root)
+        from .project_autosave import IncrementalProjectAutosaver
+        self.delta_autosaver = IncrementalProjectAutosaver(root / 'delta-autosave')
         self.recovery_identity = str(uuid.uuid4())
         self.recovery_original_path = None
         self.recovery_last_fingerprint = None
@@ -202,6 +204,17 @@ class RecoveryMixin:
             if not self.dirty or fingerprint == self.recovery_last_fingerprint: return
             self.recovery_store.write(self.project, self.recovery_identity,
                                       self.project_path or self.recovery_original_path)
+            try:
+                rev = int(getattr(self, '_delta_autosave_rev', 0)) + 1
+                self._delta_autosave_rev = rev
+                self.delta_autosaver.save_if_changed(
+                    self.project.to_dict(),
+                    revision=rev,
+                    project_key=self.recovery_identity,
+                    async_write=True,
+                )
+            except Exception:
+                pass
             self.recovery_last_fingerprint = fingerprint
             self.recovery_message = 'Recovery snapshot saved locally'
             self.recovery_error = ''

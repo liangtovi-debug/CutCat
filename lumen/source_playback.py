@@ -86,10 +86,22 @@ def _is_grade_active(grade) -> bool:
 
 
 def _apply_live_grade_rgb24(pixels: bytes, width: int, height: int, grade) -> bytes:
-    """Apply real CutCat float32 Grade onto a 640x360 RGB24 scrub frame in ~15 ms."""
+    """Apply real-time GPU/3D-LUT accelerated Grade onto an RGB24 preview frame, keeping float32 exact fallback."""
     import numpy as np
-    from .color import apply_grade
     arr = np.frombuffer(pixels, dtype=np.uint8).reshape((height, width, 3))
+    pointwise = (
+        getattr(grade, 'input_encoding', 'rec709') != 'apple_log_bt2020'
+        and not getattr(getattr(grade, 'qualifier', None), 'enabled', False)
+        and abs(float(getattr(grade, 'midtone_detail', 0.0) or 0.0)) < 1e-4
+    )
+    if pointwise:
+        try:
+            from .gpu_realtime_engine import realtime_grade_preview_rgb
+            out = realtime_grade_preview_rgb(arr, grade)
+            return np.ascontiguousarray(out, dtype=np.uint8).tobytes()
+        except Exception:
+            pass
+    from .color import apply_grade
     f32 = arr.astype(np.float32) * (1.0 / 255.0)
     graded = apply_grade(f32, grade)
     out = np.clip(np.rint(graded * 255.0), 0.0, 255.0).astype(np.uint8)

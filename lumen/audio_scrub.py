@@ -68,7 +68,7 @@ def extract_audio_scrub_grain(
 
 
 class PlayheadAudioScrubber(QObject):
-    """Non-blocking playhead scrub audio player with LRU grain cache."""
+    """Non-blocking playhead scrub audio player with Zero-Lag RAM PCM cache + real-time DSP + FFmpeg fallback."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -77,17 +77,38 @@ class PlayheadAudioScrubber(QObject):
         self._sink = None
         self._buf: QBuffer | None = None
         self._last_key: tuple[str, int] | None = None
+        from .realtime_audio_dsp import RealtimeAudioDspParams, ZeroLagAudioScrubber
+        self._ram_scrubber = ZeroLagAudioScrubber(max_cache_bytes=32 * 1024 * 1024)
+        self.dsp_params = RealtimeAudioDspParams()
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
         if not self.enabled:
             self.stop()
 
+    def set_dsp_params(self, params) -> None:
+        self.dsp_params = params
+
+    def preload_media(self, media_path: str | Path, *, max_seconds: float = 30.0) -> bool:
+        """Decode bounded stereo PCM16 into RAM for sub-millisecond zero-lag playhead scrubbing."""
+        return self._ram_scrubber.preload_media(media_path, max_seconds=max_seconds)
+
     def clear_cache(self) -> None:
         self._cache.clear()
+        self._ram_scrubber.clear()
         self._last_key = None
 
     def _grain_for(self, path: str, time_sec: float, gain_db: float) -> bytes:
+        from dataclasses import replace
+        # Fast path: sub-millisecond RAM PCM slice with live DSP chain (EQ / Gate / Comp / Pan / Limiter)
+        if self._ram_scrubber.has_media(path):
+            params = replace(self.dsp_params, gain_db=float(self.dsp_params.gain_db) + float(gain_db))
+            key = str(Path(path).expanduser())
+            ram_pcm = self._ram_scrubber.extract_grain_pcm16(key, time_sec, duration_ms=65, dsp_params=params)
+            if not ram_pcm:
+                ram_pcm = self._ram_scrubber.extract_grain_pcm16(path, time_sec, duration_ms=65, dsp_params=params)
+            if ram_pcm:
+                return ram_pcm
         bucket = int(round(max(0.0, time_sec) * 24.0))
         gain_key = int(round(gain_db * 2.0))
         key = (path, bucket, gain_key)
@@ -96,6 +117,16 @@ class PlayheadAudioScrubber(QObject):
             self._cache.move_to_end(key)
             return cached
         pcm = extract_audio_scrub_grain(path, bucket / 24.0, gain_db=gain_db)
+        if pcm and not self.dsp_params.is_neutral():
+            try:
+                import numpy as np
+                from .realtime_audio_dsp import RealtimeAudioDspChain
+                raw = np.frombuffer(pcm, dtype=np.int16).astype(np.float32).reshape(-1, 2) / 32768.0
+                dsp = RealtimeAudioDspChain(replace(self.dsp_params, gain_db=0.0))
+                out = np.clip(dsp.process_block(raw) * 32767.0, -32768.0, 32767.0).astype(np.int16)
+                pcm = out.tobytes()
+            except Exception:
+                pass
         if pcm:
             self._cache[key] = pcm
             if len(self._cache) > _MAX_CACHE_ENTRIES:

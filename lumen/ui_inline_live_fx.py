@@ -29,6 +29,8 @@ _NODE_PRIMARY_SPEC: dict[str, tuple[str, str, str, float, float, float, str]] = 
     'portrait_makeup': ('Portrait Makeup', 'lipstick', 'Lip', 0.0, 1.0, 100.0, '{:.0%}'),
     'pro_color_lab': ('Dehaze & HSL', 'dehaze', 'Dehaze', 0.0, 1.0, 100.0, '{:.0%}'),
     'brush_liquefy': ('Brush Liquefy', 'intensity', 'Warp', 0.0, 1.0, 100.0, '{:.0%}'),
+    'particle_fx': ('Particle & Motion FX', 'intensity', 'Intensity', 0.0, 1.5, 100.0, '{:.0%}'),
+    'occlusion_beauty_v4': ('Occlusion Beauty v4', 'strength', 'Smooth', 0.0, 1.0, 100.0, '{:.0%}'),
 }
 
 

@@ -22,6 +22,7 @@ class ReleaseInfo:
     url: str
     published_at: str
     prerelease: bool
+    download_url: str = ''
 
 
 def parse_version(value: str) -> tuple[int, int, int, tuple[int, tuple]]:
@@ -50,12 +51,21 @@ def newer_release(releases: list[dict], current: str) -> ReleaseInfo | None:
             continue
         key = parse_version(tag)
         if key > current_key:
+            dl_url = ''
+            for asset in (item.get('assets') or ()):
+                if isinstance(asset, dict):
+                    aname = str(asset.get('name') or '').lower()
+                    aurl = str(asset.get('browser_download_url') or '')
+                    if aurl.startswith('https://') and aname.endswith('.zip') and 'windows' in aname:
+                        dl_url = aurl
+                        break
             candidates.append((key, str(item.get('published_at') or ''), ReleaseInfo(
                 tag=tag,
                 name=str(item.get('name') or tag),
                 url=str(item.get('html_url') or ''),
                 published_at=str(item.get('published_at') or ''),
                 prerelease=bool(item.get('prerelease')),
+                download_url=dl_url,
             )))
     if not candidates:
         return None

@@ -373,6 +373,7 @@
     "tests/test_matte_smoothing_render.py": 46.367,
     "tests/test_matte_smoothing_ui.py": 66.0,
     "tests/test_matte_tracking.py": 50.0,
+    "tests/test_mcp_full_control_and_sessions.py": 15.0,
     "tests/test_media_bins_model.py": 4.0,
     "tests/test_media_bins_persistence.py": 6.0,
     "tests/test_media_bins_signal.py": 6.0,

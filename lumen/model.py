@@ -2140,12 +2140,15 @@ def _relative_path(path: str, base: Path) -> str:
 class Editor:
     """Validated all-or-nothing edits with independent undo/redo snapshots."""
 
-    def __init__(self, project: Project | None = None):
+    DEFAULT_MAX_UNDO_STEPS = 80
+
+    def __init__(self, project: Project | None = None, *, max_undo_steps: int = DEFAULT_MAX_UNDO_STEPS):
         self._owner_thread = threading.get_ident()
         self._lock = threading.RLock()
         self.__transaction_active = False
         self.session_id = uuid4().hex
         self.revision = 0
+        self.max_undo_steps = max(8, int(max_undo_steps))
         self._project = project if project is not None else Project()
         self.project.validate()
         self._undo: list[Project] = []
@@ -2370,6 +2373,8 @@ class Editor:
             if self.project != before:
                 if self._undo_group_depth == 0 or not self._undo_group_pushed:
                     self._undo.append(before)
+                    if len(self._undo) > self.max_undo_steps:
+                        del self._undo[:-self.max_undo_steps]
                     if self._undo_group_depth > 0:
                         self._undo_group_pushed = True
                 self._redo.clear()
@@ -6177,6 +6182,8 @@ class Editor:
             if not self._undo:
                 return False
             self._redo.append(deepcopy(self.project))
+            if len(self._redo) > self.max_undo_steps:
+                del self._redo[:-self.max_undo_steps]
             self._project = self._undo.pop()
             self.revision += 1
             return True
@@ -6189,6 +6196,8 @@ class Editor:
             if not self._redo:
                 return False
             self._undo.append(deepcopy(self.project))
+            if len(self._undo) > self.max_undo_steps:
+                del self._undo[:-self.max_undo_steps]
             self._project = self._redo.pop()
             self.revision += 1
             return True

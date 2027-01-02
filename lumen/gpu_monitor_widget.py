@@ -118,6 +118,8 @@ class GpuMonitorSurface(QOpenGLWidget):
         self._c_gen_textures = None
         self._c_del_textures = None
         self._loc: dict[str, int] = {}
+        self._pending_graph = None
+        self._shader_compositor = None
         self.frames_presented: int = 0
 
     @property
@@ -136,8 +138,14 @@ class GpuMonitorSurface(QOpenGLWidget):
         """Queue an HxWx4 uint8 RGBA frame for zero-readback GPU upload on next paintGL."""
         if rgba_u8 is None or rgba_u8.ndim != 3 or rgba_u8.shape[2] != 4:
             return
+        self._pending_graph = None
         self._pending_rgba = np.ascontiguousarray(rgba_u8, dtype=np.uint8)
         self._frame_dirty = True
+        self.update()
+
+    def submit_frame_graph(self, graph) -> None:
+        """Queue a Full-GPU multi-track GpuFrameGraph rendered directly into default FBO (zero readback)."""
+        self._pending_graph = graph
         self.update()
 
     def submit_qimage(self, image: QImage) -> bool:
@@ -236,6 +244,19 @@ class GpuMonitorSurface(QOpenGLWidget):
         gl.glViewport(0, 0, vw, vh)
         gl.glClearColor(0.043, 0.047, 0.067, 1.0)
         gl.glClear(_GL_COLOR_BUFFER_BIT)
+
+        if self._pending_graph is not None:
+            from .gpu_shader_compositor import FullGpuShaderCompositor
+            if self._shader_compositor is None:
+                comp = FullGpuShaderCompositor(own_context=False)
+                if comp.initialize(existing_ctx=self.context()):
+                    self._shader_compositor = comp
+            if self._shader_compositor is not None and self._shader_compositor.is_ready:
+                self._shader_compositor.composite_graph(
+                    self._pending_graph, target_fbo=int(self.defaultFramebufferObject()), readback=False,
+                )
+                self.frames_presented += 1
+                return
 
         if self._pending_rgba is None:
             return

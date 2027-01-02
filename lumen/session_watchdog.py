@@ -35,6 +35,50 @@ class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
     ]
 
 
+class _MACH_TASK_BASIC_INFO_64(ctypes.Structure):
+    """The current resident and peak sizes returned by macOS ``task_info``."""
+
+    _fields_ = [
+        ('virtual_size', ctypes.c_uint64),
+        ('resident_size', ctypes.c_uint64),
+        ('resident_size_max', ctypes.c_uint64),
+        ('user_time_seconds', ctypes.c_int32),
+        ('user_time_microseconds', ctypes.c_int32),
+        ('system_time_seconds', ctypes.c_int32),
+        ('system_time_microseconds', ctypes.c_int32),
+        ('policy', ctypes.c_int32),
+        ('suspend_count', ctypes.c_int32),
+    ]
+
+
+def _sample_macos_memory() -> tuple[float, float, float] | None:
+    """Read current and peak process memory from the macOS Mach task API."""
+    try:
+        libsystem = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        mach_task_self = libsystem.mach_task_self
+        mach_task_self.argtypes = []
+        mach_task_self.restype = ctypes.c_uint32
+        task_info = libsystem.task_info
+        task_info.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.POINTER(_MACH_TASK_BASIC_INFO_64),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        task_info.restype = ctypes.c_int32
+        info = _MACH_TASK_BASIC_INFO_64()
+        count = ctypes.c_uint32(ctypes.sizeof(info) // ctypes.sizeof(ctypes.c_int32))
+        # TASK_BASIC_INFO_64 is the stable flavor exposed by mach/task_info.h.
+        if task_info(mach_task_self(), 20, ctypes.byref(info), ctypes.byref(count)) != 0:
+            return None
+        mib = 1024.0 * 1024.0
+        rss_mb = info.resident_size / mib
+        peak_mb = info.resident_size_max / mib
+        return rss_mb, peak_mb, rss_mb
+    except Exception:
+        return None
+
+
 def sample_process_memory() -> dict[str, float]:
     """Return current process RSS, peak RSS, and private working memory in MiB."""
     rss_mb = 0.0
@@ -60,12 +104,22 @@ def sample_process_memory() -> dict[str, float]:
             pass
     else:
         try:
-            import resource
-            ru = resource.getrusage(resource.RUSAGE_SELF)
-            scale = (1024.0 * 1024.0) if sys.platform == 'darwin' else 1024.0
-            rss_mb = ru.ru_maxrss / scale
-            peak_mb = rss_mb
-            private_mb = rss_mb
+            if sys.platform == 'darwin':
+                mach_memory = _sample_macos_memory()
+                if mach_memory is not None:
+                    rss_mb, peak_mb, private_mb = mach_memory
+                else:
+                    import resource
+                    ru = resource.getrusage(resource.RUSAGE_SELF)
+                    rss_mb = ru.ru_maxrss / (1024.0 * 1024.0)
+                    peak_mb = rss_mb
+                    private_mb = rss_mb
+            else:
+                import resource
+                ru = resource.getrusage(resource.RUSAGE_SELF)
+                rss_mb = ru.ru_maxrss / 1024.0
+                peak_mb = rss_mb
+                private_mb = rss_mb
         except Exception:
             pass
     return {

@@ -978,8 +978,14 @@ class MediaBinsMixin:
                 canonical, display_name = entry
                 try:
                     if ui.probe is _real_probe:
+                        # Fast probing skips the bounded decoded-video EOF check.
+                        # That is safe for ordinary imports, where legacy
+                        # metadata is enough for a first timeline, but Apple
+                        # Log imports must retain an exact frame endpoint. A
+                        # short 8-frame source can otherwise round 0.333333s
+                        # down to seven frames when converted to 24 fps.
                         media = (ui.probe(canonical, fast=True) if input_encoding == 'rec709'
-                                 else ui.probe(canonical, input_encoding=input_encoding, fast=True))
+                                 else ui.probe(canonical, input_encoding=input_encoding))
                     else:
                         media = (ui.probe(canonical) if input_encoding == 'rec709'
                                  else ui.probe(canonical, input_encoding=input_encoding))

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import ImageFilter
 
 from .clip_motion import evaluate_clip_motion, validate_motion_keyframes
 from .color import apply_grade, load_look_cube
@@ -291,14 +291,14 @@ class EffectStage:
         if isinstance(table, np.ndarray):
             out = cv2.LUT(src, table)
         elif table is not None:
-            # Prefer real-time GPU / vectorized 33^3 LUT engine for SDR point-wise grading parity
-            try:
-                from .gpu_realtime_engine import realtime_grade_preview_rgb
-                rgb_in = cv2.cvtColor(src, cv2.COLOR_RGBA2RGB)
-                graded_rgb = realtime_grade_preview_rgb(rgb_in, g)
-                out = _rgb_with_alpha(graded_rgb, cv2.extractChannel(src, 3))
-            except Exception:
-                out = np.array(Image.fromarray(src).filter(table))
+            # The playback stage is the byte-exact monitor reference. The
+            # realtime 33^3 LUT accelerator is intentionally approximate on
+            # CPU and can differ by several 8-bit code values for creative
+            # grades. Evaluate the reference float pipeline here so monitor,
+            # export and verification share the same result.
+            rgb = cv2.cvtColor(src, cv2.COLOR_RGBA2RGB).astype(np.float32) / 255
+            pixels = apply_grade(rgb, g, cancel=lambda: self._check(cancel))
+            out = _rgb_with_alpha(_byte(pixels * 255), cv2.extractChannel(src, 3))
         else:
             rgb = cv2.cvtColor(src, cv2.COLOR_RGBA2RGB).astype(np.float32) / 255
             pixels = apply_grade(rgb, g, cancel=lambda: self._check(cancel))

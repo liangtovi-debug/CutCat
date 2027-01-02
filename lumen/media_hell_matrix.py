@@ -33,6 +33,29 @@ def _run_ff(args: list[str]) -> None:
     subprocess.run(cmd, check=True, timeout=60)
 
 
+def _vorbis_encoder() -> str:
+    """Select the available Vorbis encoder for the configured FFmpeg build.
+
+    Homebrew's minimal macOS bottle exposes FFmpeg's native ``vorbis``
+    encoder, while some full builds also provide ``libvorbis``.  Both produce
+    the same WebM Vorbis stream required by this profile.
+    """
+    result = subprocess.run(
+        [ffmpeg_binary(), '-hide_banner', '-encoders'],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    encoders = {line.split()[1] for line in result.stdout.splitlines()
+                if len(line.split()) >= 2 and line.lstrip().startswith('A')}
+    if 'libvorbis' in encoders:
+        return 'libvorbis'
+    if 'vorbis' in encoders:
+        return 'vorbis'
+    raise RuntimeError('Configured FFmpeg has no Vorbis audio encoder')
+
+
 def _gen_base_2s_loop(work_dir: Path, name: str, v_args: list[str], a_args: list[str], loops: int, out_path: Path) -> None:
     """Create a real multi-hour (e.g. 7200s) media file in ~1.5s via stream-copied GOP looping."""
     seg = work_dir / f'_seg_{name}'
@@ -287,7 +310,8 @@ def materialize_device_profile(profile: DeviceMediaProfile, root_dir: Path) -> P
     elif pid == '38_webm_vp8_vorbis_44k1':
         _run_ff(['-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24:duration=1.0',
                  '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=1.0',
-                 '-c:v', 'libvpx', '-speed', '8', '-deadline', 'realtime', '-c:a', 'libvorbis', str(out)])
+                 '-c:v', 'libvpx', '-speed', '8', '-deadline', 'realtime', '-strict', '-2',
+                 '-c:a', _vorbis_encoder(), '-ac', '2', str(out)])
     elif pid == '39_screen_capture_lowfps_vfr':
         _run_ff([*v_std, *a_44, '-vf', 'select=eq(mod(n\\,4)\\,0)+gt(n\\,22),setpts=PTS', '-fps_mode', 'vfr',
                  '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-ac', '2', str(out)])

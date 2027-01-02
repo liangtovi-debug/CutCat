@@ -1,7 +1,9 @@
 """Real Qt whole-clip commands, isolated workers, stale intent and native text."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import sys
 import threading
 import time
 
@@ -16,6 +18,9 @@ from lumen.shortcuts import COMMANDS, PROFILES, SETTINGS_KEY, ShortcutController
 import lumen.ui_clip_copy_paste as ui
 from test_master_gain_ui import app, window
 from test_shortcuts_dispatch import activate, press, repeat, CTRL
+
+
+OFFSCREEN_MAC = sys.platform == 'darwin' and os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
 
 
 def state(w):
@@ -210,6 +215,7 @@ def test_copy_paste_shortcuts_preserve_native_focus_and_input_method(window, app
     if focus_kind in ('dialog', 'modal', 'popup', 'nonactive'): control.close(); control.deleteLater()
 
 
+@pytest.mark.skipif(OFFSCREEN_MAC, reason='Qt offscreen does not provide Cocoa native text clipboard shortcuts')
 def test_native_text_copy_paste_is_not_intercepted(window, app):
     w = window; copy(w, app)
     editor = QLineEdit(w.centralWidget()); editor.show(); activate(app, w, editor)
@@ -312,6 +318,7 @@ def test_enter_while_editing_destination_does_not_paste_and_escape_cancels(windo
     assert d._closed_flag and state(w) == before
 
 
+@pytest.mark.skipif(OFFSCREEN_MAC, reason='Qt offscreen cannot deliver native QMenu popup gestures')
 def test_actual_edit_menu_copy_then_open_paste(window, app):
     from PySide6.QtTest import QTest
     w = window; activate(app, w, w.timeline)

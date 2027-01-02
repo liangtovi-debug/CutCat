@@ -121,7 +121,9 @@ def test_unselected_body_replaces_group_on_press(timeline):
     p = press(widget, 'sound')
     assert widget.selected_clip_ids == ('sound',) and widget.selection == 'sound'
     assert widget.select_signals == ['sound'] and widget.drag.clip_ids == ('sound',)
-    release(widget, move(widget, p, 3, y=214))
+    audio_row = widget.project.track_row_index(3)
+    target_y = widget.video_tracks_top() + audio_row * widget.track_stride + widget.track_stride / 2
+    release(widget, move(widget, p, 3, y=target_y))
     assert widget.move_signals == [('sound', 18, 3)] and not widget.group_signals
 
 
@@ -405,15 +407,17 @@ def test_selection_order_does_not_change_project_order_preview(timeline):
     assert widget.group_signals == [(('b', 'a'), 3)]
 
 
-@pytest.mark.parametrize('track,y,expected', [(0, 60, 1), (0, 110, 0), (0, 190, 0), (2, 214, 3), (2, 60, 2)])
-def test_single_move_retains_same_role_track_changes(timeline, track, y, expected):
+@pytest.mark.parametrize('track,expected', [(0, 1), (0, 0), (2, 3), (2, 2)])
+def test_single_move_retains_same_role_track_changes(timeline, track, expected):
     widget = timeline
     cid = 'a' if track < 2 else 'sound'
     widget.set_project(widget.project, cid, (cid,))
     clip = next(c for c in widget.project.clips if c.id == cid)
     start = clip.start
     p = press(widget, cid)
-    release(widget, move(widget, p, 5, y=y))
+    target_row = widget.project.track_row_index(expected)
+    target_y = widget.video_tracks_top() + target_row * widget.track_stride + widget.track_stride / 2
+    release(widget, move(widget, p, 5, y=target_y))
     assert widget.move_signals == [(cid, start + 5, expected)]
 
 
@@ -465,8 +469,14 @@ def test_window_marquee_preserves_previous_selection_on_cancel(window, interrupt
     w.refresh()
     t = w.timeline
     t.scale = 2
-    start = QPointF(88 + 50 * t.scale, 38).toPoint()
-    end = QPointF(88 + 84 * t.scale, 117).toPoint()
+    targets = [t.rect_for(next(c for c in w.project.clips if c.id == cid))
+               for cid in ('b', 'upper')]
+    left = min(rect.left() for rect in targets)
+    right = max(rect.right() for rect in targets)
+    top = min(rect.top() for rect in targets)
+    bottom = max(rect.bottom() for rect in targets)
+    start = QPointF(left - 5, top - 5).toPoint()
+    end = QPointF(right + 5, bottom + 5).toPoint()
     before = w.project.to_dict(), w.revision, len(w.editor._undo)
     assert w.selected_clip_ids == ('c',)
     QTest.mousePress(t, Qt.MouseButton.LeftButton, pos=start)

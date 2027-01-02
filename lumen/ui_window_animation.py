@@ -277,12 +277,19 @@ class WindowAnimationDialog(QDialog):
         self.status.setText(text)
         focus = self.focusWidget()
         message = self.status.text()
-        def reveal():
-            # A later user navigation supersedes an earlier queued reveal.
-            if (self.isVisible() and self.focusWidget() is focus
-                    and self.status.text() == message):
-                self.reveal_control(self.status)
-        QTimer.singleShot(0, self, reveal)
+        self._status_reveal_focus = focus
+        self._status_reveal_message = message
+        QTimer.singleShot(0, self, self._reveal_status_if_current)
+        QTimer.singleShot(50, self, self._reveal_status_if_current)
+        QTimer.singleShot(100, self, self._reveal_status_if_current)
+
+    def _reveal_status_if_current(self):
+        focus = getattr(self, '_status_reveal_focus', None)
+        message = getattr(self, '_status_reveal_message', None)
+        if (focus is not None and self.isVisible() and self.focusWidget() is focus
+                and self.status.text() == message):
+            self.scroll.widget().layout().activate()
+            self._reveal_control_fully(self.status)
 
     def _refresh_preview_description(self, *_):
         text = self.preview_choice.currentText()
@@ -292,10 +299,12 @@ class WindowAnimationDialog(QDialog):
             self.preview_choice.setItemData(index, self.preview_choice.itemText(index), Qt.ItemDataRole.ToolTipRole)
         if self.preview_choice.hasFocus():
             QTimer.singleShot(0, self, self._reveal_preview_description)
+            QTimer.singleShot(50, self, self._reveal_preview_description)
 
     def _reveal_preview_description(self):
         if self.isVisible() and self.preview_choice.hasFocus():
-            self.scroll.ensureWidgetVisible(self.preview_description, 0, 8)
+            self.scroll.widget().layout().activate()
+            self._reveal_control_fully(self.preview_description)
 
     def _schedule_rows(self, *_):
         if not getattr(self, '_rows_pending', True):
@@ -340,6 +349,21 @@ class WindowAnimationDialog(QDialog):
             required = sum(button.sizeHint().width() for button in buttons) + max(0, row.spacing())
             row.setDirection(QBoxLayout.Direction.LeftToRight if required <= available
                              else QBoxLayout.Direction.TopToBottom)
+        # A queued font or resize event can finish after FocusIn has already
+        # revealed a control. Re-run the reveal after row metrics and the
+        # scroll area's content geometry have settled so the focused control
+        # cannot remain clipped by a late layout pass.
+        focus = self.focusWidget()
+        if focus is not None and hasattr(self, 'scroll'):
+            target = (focus.parent() if focus in [spin.lineEdit() for spin in
+                      [*self.controls.values(), self.key_time]] else focus)
+            if target is not self.scroll and self.scroll.widget().isAncestorOf(target):
+                self._reveal_focused_control(target)
+                QTimer.singleShot(50, self, lambda control=target: self._reveal_focused_control(control))
+        if getattr(self, '_status_reveal_focus', None) is focus:
+            QTimer.singleShot(0, self, self._reveal_status_if_current)
+            QTimer.singleShot(50, self, self._reveal_status_if_current)
+            QTimer.singleShot(100, self, self._reveal_status_if_current)
 
     def _button(self, text, callback):
         button = _WrappingActionButton(tr(text)); button.setAutoDefault(False)
@@ -734,13 +758,18 @@ class WindowAnimationDialog(QDialog):
                 return True
         if event.type() in (QEvent.Type.Resize, QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.LayoutRequest):
             self._schedule_rows()
+        if event.type() == QEvent.Type.FocusIn and watched is not self.status:
+            self._status_reveal_focus = None
         if watched is getattr(self, 'preview_choice', None) and event.type() == QEvent.Type.FocusIn:
             QTimer.singleShot(0, self, self._reveal_preview_description)
+            QTimer.singleShot(50, self, self._reveal_preview_description)
         if event.type() == QEvent.Type.FocusIn and hasattr(self, 'scroll'):
             target = watched.parent() if watched in [spin.lineEdit() for spin in [*self.controls.values(), self.key_time]] else watched
             if target is not self.scroll and self.scroll.widget().isAncestorOf(target):
+                self.scroll.widget().layout().activate()
                 self._reveal_control_fully(target)
-                QTimer.singleShot(0, self, lambda control=target: self._reveal_control_fully(control))
+                QTimer.singleShot(0, self, lambda control=target: self._reveal_focused_control(control))
+                QTimer.singleShot(50, self, lambda control=target: self._reveal_focused_control(control))
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event):
@@ -776,6 +805,18 @@ class WindowAnimationDialog(QDialog):
             return
         self.reveal_control(target)
         self.scroll.ensureWidgetVisible(target, 0, 0)
+
+    def _reveal_focused_control(self, target):
+        focus = self.focusWidget()
+        if focus is not target and focus.parentWidget() is not target:
+            return
+        status_focus = getattr(self, '_status_reveal_focus', None)
+        if (self.status.text() == getattr(self, '_status_reveal_message', None)
+                and (status_focus is focus or status_focus is target
+                     or status_focus is focus.parentWidget()
+                     or status_focus is target.parentWidget())):
+            return
+        self._reveal_control_fully(target)
 
 
 def open_window_animation(window):

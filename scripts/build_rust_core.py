@@ -89,7 +89,7 @@ def build(output: Path, *, cargo: Path | None = None) -> dict:
     dest_lib = output / DLL_NAME
     shutil.copy2(built_lib, dest_lib)
     receipt = {
-        'abi': 100,
+        'abi': 200,
         'library': DLL_NAME,
         'source_sha256': source_tree_digest(CRATE_DIR),
         'binary_sha256': sha256_file(dest_lib),
@@ -128,7 +128,7 @@ def main() -> int:
     parser.add_argument('--cargo', type=Path, default=None)
     parser.add_argument('--output', type=Path, default=ROOT / 'build' / 'rust_core')
     args = parser.parse_args()
-    receipt = build(args.output.resolve(), cargo=args.cargo.resolve() if args.cargo else None)
+    receipt = build(args.output.resolve(), cargo=args.cargo if args.cargo else None)
     print(json.dumps(receipt, indent=2))
     return 0
 

@@ -4,15 +4,18 @@
 //! machine code into CutCat's Python/Qt/OpenGL runtime & FFmpeg export pipeline.
 
 pub mod audio_dsp;
+pub mod audio_mixer;
 pub mod bezier_anim;
 pub mod color_lut;
 pub mod curve_speed;
 pub mod offset_map;
+pub mod speech_tools;
 pub mod timeline_solver;
+pub mod waveform_peaks;
 
 use std::slice;
 
-pub const RUST_CORE_ABI_VERSION: i32 = 100;
+pub const RUST_CORE_ABI_VERSION: i32 = 200;
 
 #[no_mangle]
 pub extern "C" fn cc_rust_abi_version() -> i32 {
@@ -262,4 +265,150 @@ pub unsafe extern "C" fn cc_rust_solve_magnetic_attachments(
         slice::from_raw_parts_mut(out_new_starts, n_items),
     );
     0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cc_rust_process_track_dsp_f32(
+    stereo: *mut f32,
+    n_frames: usize,
+    sample_rate: u32,
+    params: *const audio_mixer::TrackDspParamsC,
+    out_meter: *mut audio_mixer::AudioMeterOut,
+) -> i32 {
+    if stereo.is_null() || params.is_null() || n_frames == 0 {
+        return -1;
+    }
+    let meter = audio_mixer::process_track_dsp_inplace(
+        slice::from_raw_parts_mut(stereo, n_frames * 2),
+        sample_rate,
+        &*params,
+    );
+    if !out_meter.is_null() {
+        *out_meter = meter;
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cc_rust_mix_add_stereo_ramp_f32(
+    src_stereo: *const f32,
+    dst_stereo: *mut f32,
+    n_frames: usize,
+    gain_start: f32,
+    gain_end: f32,
+    pan: f32,
+) -> i32 {
+    if src_stereo.is_null() || dst_stereo.is_null() || n_frames == 0 {
+        return -1;
+    }
+    audio_mixer::mix_add_stereo_ramp(
+        slice::from_raw_parts(src_stereo, n_frames * 2),
+        slice::from_raw_parts_mut(dst_stereo, n_frames * 2),
+        gain_start,
+        gain_end,
+        pan,
+    );
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cc_rust_apply_volume_envelope_f32(
+    stereo: *mut f32,
+    n_frames: usize,
+    sample_rate: u32,
+    block_start_sec: f64,
+    key_times: *const f64,
+    key_dbs: *const f32,
+    n_keys: usize,
+) -> i32 {
+    if stereo.is_null() || n_frames == 0 {
+        return -1;
+    }
+    if key_times.is_null() || key_dbs.is_null() || n_keys == 0 {
+        return 0;
+    }
+    audio_mixer::apply_volume_envelope_inplace(
+        slice::from_raw_parts_mut(stereo, n_frames * 2),
+        sample_rate,
+        block_start_sec,
+        slice::from_raw_parts(key_times, n_keys),
+        slice::from_raw_parts(key_dbs, n_keys),
+    );
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cc_rust_compute_waveform_peaks_f32(
+    pcm: *const f32,
+    total_samples: usize,
+    channels: usize,
+    samples_per_bin: usize,
+    out_bins: *mut waveform_peaks::PeakBinC,
+    max_bins: usize,
+) -> i64 {
+    if pcm.is_null() || out_bins.is_null() || total_samples == 0 || max_bins == 0 {
+        return 0;
+    }
+    waveform_peaks::compute_waveform_peaks(
+        slice::from_raw_parts(pcm, total_samples),
+        channels,
+        samples_per_bin,
+        slice::from_raw_parts_mut(out_bins, max_bins),
+    ) as i64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cc_rust_detect_silence_ranges_f32(
+    pcm: *const f32,
+    total_samples: usize,
+    channels: usize,
+    sample_rate: u32,
+    threshold_db: f32,
+    min_silence_sec: f64,
+    pad_sec: f64,
+    out_spans: *mut speech_tools::SilenceSpanC,
+    max_spans: usize,
+) -> i64 {
+    if pcm.is_null() || out_spans.is_null() || total_samples == 0 || max_spans == 0 {
+        return 0;
+    }
+    speech_tools::detect_silence_ranges(
+        slice::from_raw_parts(pcm, total_samples),
+        channels,
+        sample_rate,
+        threshold_db,
+        min_silence_sec,
+        pad_sec,
+        slice::from_raw_parts_mut(out_spans, max_spans),
+    ) as i64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cc_rust_compute_ducking_curve_db_f32(
+    dialogue_pcm: *const f32,
+    total_samples: usize,
+    channels: usize,
+    sample_rate: u32,
+    speech_thresh_db: f32,
+    duck_db: f32,
+    attack_sec: f32,
+    release_sec: f32,
+    step_hz: f32,
+    out_db: *mut f32,
+    max_steps: usize,
+) -> i64 {
+    if dialogue_pcm.is_null() || out_db.is_null() || total_samples == 0 || max_steps == 0 {
+        return 0;
+    }
+    speech_tools::compute_auto_ducking_curve_db(
+        slice::from_raw_parts(dialogue_pcm, total_samples),
+        channels,
+        sample_rate,
+        speech_thresh_db,
+        duck_db,
+        attack_sec,
+        release_sec,
+        step_hz,
+        slice::from_raw_parts_mut(out_db, max_steps),
+    ) as i64
 }

@@ -4,20 +4,20 @@
 
 # CutCat · 剪辑猫 Studio
 
-**免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 居中主轨共轨时间线 · 4K HDR 清晰预览与智能预渲染 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置深度推理多模态剪辑 Agent 与 28 工具本机 MCP**
+**免费、本地优先的原生桌面专业视频剪辑软件：Rust 原生核心引擎 v2 · 7 阶段 4K GPU 零回读直出与硬件加速导出 · 实时多轨调音台与 Rust VAD 静音/闪避 · 30fps 平滑 AI 3D 吉祥物助手 · 可编程模板/局域网扫码传素材/34 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.16-7B5CF5)
-![Rust](https://img.shields.io/badge/Core-Rust%20Native%20Engine-DEA584?logo=rust&logoColor=white)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.17-7B5CF5)
+![Rust](https://img.shields.io/badge/Core-Rust%20Native%20v2%20(ABI%20200)-DEA584?logo=rust&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
 ![DirectML](https://img.shields.io/badge/AI%20Matting-DirectML%20%2B%20MODNet-0078D4)
-![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20(28%20Tools)-8A6BFF)
+![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20(34%20Tools)-8A6BFF)
 ![AI Policy](https://img.shields.io/badge/AI%20Policy-No%20Claude%20%2F%20Anthropic-E11D48)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.16 Rust 原生内核 · 7 阶段 4K 全 GPU 实时直出 · 日常剪辑极速化与 3D 吉祥物助手](#-v090-beta16-rust-原生内核7-阶段-4k-全-gpu-实时直出日常极速交互与-ai-3d-吉祥物助手) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.17 Rust v2 音画同步与全 GPU 硬件导出 · 30fps 平滑 3D 吉祥物 · 生态中心与 34 工具 MCP](#-v090-beta17-rust-v2-实时音画引擎全-gpu-硬件导出创作生态中心与-30fps-平滑-3d-吉祥物) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -45,6 +45,29 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.17 Rust v2 实时音画引擎、全 GPU 硬件导出、创作生态中心与 30fps 平滑 3D 吉祥物
+
+> **性能、生态与新手体验全面收口**：`v0.9.0-beta.17` 将 Rust 原生核心升级至 **ABI=200**，打通实时多轨混音主时钟、后台有界预解码与全 GPU 硬件编码极速导出，并同步落地 **10 套可编程参数化模板、BYOK 生成式素材工作台、零云端局域网扫码传素材、多平台发布与双语字幕、34 工具 MCP 一键接入中心**，同时重构 30fps 平滑 3D 吉祥物、精简顶栏入口并推出 4 步首次启动配置引导向导。
+
+1. **Rust 原生核心引擎 v2（`ABI=200`，内置 `cutcat_rust_core.dll`）与音画同步零卡顿管线**
+   - **实时 48 kHz 立体声多轨混音与 DSP 引擎（`audio_mixer.rs` + `lumen/realtime_audio_player.py`）**：原生实现每轨 3 段双二阶参量 EQ、噪声门、软拐点压缩器、等功率声像、`-0.5 dBFS` 砖墙限幅器、48 kHz 音量包络求值与 K 加权瞬时 LUFS 响度计量；通过 `QAudioSink` 主时钟直连默认 `GPU 直出` 播放，配合严格有界 96 MiB LRU 音频缓存与后台有界预解码环（零 OOM 保证），按空格即可边播边听 Rust 变声、曲线变速与调音台效果。
+   - **多线程波形峰值金字塔 & Rust VAD 静音/自动闪避引擎（`waveform_peaks.rs` / `speech_tools.rs`）**：单遍缓存友好提取多级 LOD 波形峰值（2 分钟 48 kHz 立体声实测 `< 400 ms`），同步赋能一键 **Rust VAD 智能移除静音/气口**、**人声触发 BGM 平滑闪避（自动写入时间线翡翠绿包络关键帧）** 与 **广播级 -14 LUFS 响度标准化**。
+   - **全 GPU 7 阶段离屏合成 + 硬件编码极速导出通路（`lumen/gpu_export_pipeline.py`）**：自动探测 `h264_nvenc / h264_amf / h264_qsv / h264_videotoolbox`（不可用时无感回退 `libx264`），结合 Rust v2 流式音频混音，以严格有界内存直出成品 MP4。
+2. **高频直操曲线面板、实时多轨调音台与 4 步首次启动配置向导**
+   - **右侧检视器内嵌可视化曲线双引擎（`lumen/ui_curve_graph_editors.py`）**：新增可直接在画布拖点调节的 **「可视化曲线变速（Rust 解析引擎）」**（6 套一键预设 + 实时解析时长预报 + 自动更新 `ClipTimeMap` 避免超源长报错）与 **「关键帧贝塞尔曲线图（Rust 求解）」**（自由拖动青/紫 P1/P2 手柄）。
+   - **实时多轨调音台（`lumen/ui_audio_mixer.py`）**：每轨独立纵向推子、声像、3 段 EQ、LED 峰值柱，顶部一键直达 Rust VAD 静音剪除、自动闪避与 `-14 LUFS` 标准化。
+   - **首次启动 4 步配置与新手引导向导（`lumen/ui_onboarding_wizard.py`）**：自动完成画布/布局选择 → Rust ABI 200 / 原生 C / GPU / FFmpeg 实时体检 → 离线/开放 API 与 3D 吉祥物偏好 → 60 秒核心手势速览（随时可在「帮助」菜单重开）。
+3. **创作者生态中心（`lumen/ui_studio_growth_hub.py`）与 34 工具 MCP 一键接入**
+   - **10 套可商用可编程参数化模板 + 自定义模板保存（`lumen/programmable_templates.py`）**：一键套用画幅、画布模糊/渐变、电影调色、Rust 动效、曲线变速与花字风格，支持保存当前工程为自定义预设并开放给 AI Agent / MCP 直接调用。
+   - **BYOK 生成式 AI 配音与 B-Roll 工作台（`lumen/generative_byok.py`）**：明确区分「纯本机离线生成」与「云端 BYOK 调用」（绝不内置私钥、严格拦截 Claude/Anthropic），生成的旁白与高清片头/B-Roll 一键自动入库上轨。
+   - **手机局域网扫码传素材（`lumen/lan_mobile_ingest.py`）**：纯 Python 原生生成标准可扫描二维码 + 6 位随机安全 PIN + 500 MB 限额保护，手机连同一 Wi-Fi 扫码即无损直传素材进桌面素材库，100% 零云端上传。
+   - **多平台发布规格预设、双语字幕与 34 工具 MCP 接入中心（`lumen/publish_presets.py` / `lumen/mcp_server.py`）**：一键套用多平台画幅与安全框、一键复制标题/章节时间戳/标签、一键堆叠双语字幕；MCP 扩充至 **34 项可撤销全控工具**，支持一键复制 HTTP / stdio 客户端配置 JSON。
+4. **30fps Live2D 式平滑 3D 吉祥物重构 & 顶栏精简**
+   - 彻底重构 `scripts/build_mascot_assets.py` 与 `lumen/mascot/widget.py`：采用 **锚定底座光环 + 30 fps 关节级非刚性网格变形**（胸腔呼吸、延迟头部/耳尖微动、自然眨眼、敲键盘节奏与发光绿猫 Logo 呼吸，配合单调时钟锁帧播放），消除全部跨帧重影与循环跳变（全循环接缝可视均差 `< 2.7 / 255`）。
+   - 移除顶栏右上角重复的 `AI剪片` 按钮，统一收口至清爽的 **`AI 助手`** 开关与 **`导出影片`** 按钮；同时修复双屏副监视器在默认 `GPU 直出` 模式下的 4-Up 示波器实时帧同步。
 
 ---
 
@@ -345,15 +368,23 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ---
 
-### 5. 双屏专业模式：主屏宽幅色轮曲线台 + 副屏独立四联示波器
+### 5. 可视化曲线变速 + 贝塞尔关键帧图 + 24 套视觉花字与双屏四联示波器
 
-选择顶栏 **「双屏剪辑」**，主屏自动展开为宽幅双栏专业调色台——**左侧 2×2 四组色轮与右侧实时 RGB 曲线编辑器同屏并排调节**，无需反复切页：
+在主工作台即可零弹窗直调 **Rust 解析曲线变速（拖点实时缩放时长）**、**关键帧贝塞尔手柄曲线图** 与 **左侧 24 套视觉花字 / 8 套一键花字预设**：
 
-<img src="docs/assets/showcase/05-dual-screen-color-deck.png" alt="双屏模式主屏宽幅四色轮与实时曲线调色台" width="100%" />
+<img src="docs/assets/showcase/05-dual-screen-color-deck.png" alt="可视化曲线变速、贝塞尔关键帧图与花字字幕工作台" width="100%" />
 
-与此同时弹出风格统一的 **独立副屏监视器窗口**，支持一键「移至第二屏幕」与 `F11` 全屏监看，下方集成专业 **4-Up 示波器**（含 `100/75/50/25/0 IRE` 刻度的 RGB 分量与亮度波形、带肤色参考线的矢量示波器以及平滑 RGB 直方图）：
+切换顶栏 **「双屏剪辑」** 后弹出风格统一的 **独立副屏监视器窗口**，支持一键「移至第二屏幕」与 `F11` 全屏监看，下方实时联动专业 **4-Up 示波器**（RGB 分量 / 亮度波形 / 带肤色 I-Line 参考线的矢量示波器 / 平滑 RGB 直方图）：
 
 <img src="docs/assets/showcase/06-dual-screen-scopes-monitor.png" alt="双屏模式副屏独立监视器与专业四联示波器" width="100%" />
+
+---
+
+### 6. 首次启动 4 步配置向导与本地原生引擎实时体检
+
+首次打开剪辑猫自动弹出 4 步引导向导，30 秒完成画布布局选择、**Rust ABI 200 / 原生 C 零拷贝媒体图 / OpenGL 3.3 GPU 直出 / FFmpeg** 四项实时体检、离线或开放 BYOK AI 偏好与 3D 剪辑猫动态模式配置：
+
+<img src="docs/assets/showcase/07-onboarding-setup-wizard.png" alt="剪辑猫首次启动 4 步配置与硬件引擎体检向导" width="100%" />
 
 ---
 
@@ -361,8 +392,8 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 剪辑猫内置双层决策剪辑 Agent 与标准 **Model Context Protocol (JSON-RPC 2.0)** 服务端：
 
-- **直接用自然语言对话剪辑**：在左侧 **「AI」** 面板或顶栏 **「AI剪片」** 输入指令（如 *「改成 9:16 竖屏，应用青橙电影调色，加自然清透美颜和柔光特效轨道，添加字幕“剪辑猫 Studio”」*），Agent 将自动编排并调用多步真实剪辑工具，每一步均可 `Ctrl+Z` 撤销；无外部 API 时可 100% 离线使用，也可配置自定义大模型与视觉/语音模型增强规划能力。
-- **GUI 实时 HTTP MCP 模式**（推荐）：在「AI → MCP 本地服务接口」勾选启用，即可在支持标准 MCP 的开放 AI 客户端（如 Cursor、Antigravity 及本地自研 Agent）中配置接入（注：根据 AI 生态立场策略，本服务主动拒绝 Claude / Anthropic 客户端连接）：
+- **直接用自然语言对话剪辑**：在左侧 **「AI」** 面板或右上角 **「AI 助手」** 区域输入指令（如 *「改成 9:16 竖屏，应用青橙电影调色，加自然清透美颜和柔光特效轨道，添加字幕“剪辑猫 Studio”」*），Agent 将自动编排并调用多步真实剪辑工具，每一步均可 `Ctrl+Z` 撤销；无外部 API 时可 100% 离线使用，也可配置自定义开放大模型与视觉/语音模型增强规划能力。
+- **GUI 实时 HTTP MCP 模式**（推荐）：在「AI → MCP 34 工具一键接入中心」或左侧 AI 面板一键启用并复制 JSON 配置，即可接入 Cursor、Antigravity 及任意开放 MCP 客户端（注：根据 AI 生态立场策略，本服务主动拒绝 Claude / Anthropic 客户端连接）：
   ```json
   {
     "mcpServers": {
@@ -378,8 +409,8 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
   python -m lumen.mcp_server --project path/to/your_project.lumen
   ```
 
-**已开放的 28 项可撤销 / 全控 MCP 剪辑工具**：
-`get_project_state` · `list_media` · `set_canvas_size` · `add_clip` · `split_clip` · `trim_clip` · `delete_clips` · `set_clip_speed` · `apply_color_grade` · `apply_mask_and_key` · `apply_beauty` · `add_fx_track_clip` · `add_caption` · `group_clips` · `create_compound_clip` · `assemble_movie_draft` · `set_layer_motion` · `set_effect_mix` · `create_storyboard_draft` · `get_mcp_capabilities` · `import_media` · `list_sound_library` · `insert_builtin_sound` · `save_project` · `open_project` · `export_video` · `undo` · `redo`
+**已开放的 34 项可撤销 / 全控 MCP 剪辑工具**：
+`get_project_state` · `list_media` · `set_canvas_size` · `add_clip` · `split_clip` · `trim_clip` · `delete_clips` · `set_clip_speed` · `apply_color_grade` · `apply_mask_and_key` · `apply_beauty` · `add_fx_track_clip` · `add_caption` · `group_clips` · `create_compound_clip` · `assemble_movie_draft` · `set_layer_motion` · `set_effect_mix` · `create_storyboard_draft` · `get_mcp_capabilities` · `import_media` · `list_sound_library` · `insert_builtin_sound` · `save_project` · `open_project` · `export_video` · `list_programmable_templates` · `apply_programmable_template` · `apply_canvas_background` · `apply_clip_animation` · `apply_voice_changer` · `auto_remove_silences` · `undo` · `redo`
 
 ---
 
@@ -387,11 +418,11 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载预编译测试版安装包（Windows x64 / macOS Apple Silicon，免配 Python 环境）
 
-前往本仓库 **[v0.9.0-beta.16 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.16)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
-- **Windows 11 x64（最新 `v0.9.0-beta.16`）**：`CutCat-Studio-Beta-Windows-68d08b8.zip`（约 **175.5 MB**，SHA-256: `4b27f7937fc00cdeb77f5a9391e1e54b4c7d460c3ff62773cc6eecbaf4c786a7`，内置 Rust 原生核心 `cutcat_rust_core.dll` / 原生 C 零拷贝媒体图 `cutcat_native_graph.dll` & `cutcat_qtav.dll` / 7 阶段 4K OpenGL 3.3 GPU 合成器 / 全套 3D 吉祥物助手资产 / OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / FriBidi / MODNet / YuNet）：
+前往本仓库 **[v0.9.0-beta.17 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.17)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
+- **Windows 11 x64（最新 `v0.9.0-beta.17`）**：`CutCat-Studio-Beta-Windows-168fda1.zip`（约 **176.7 MB**，SHA-256: `24e531df7e7658e270c53510c8b61614f950d7f39de596a1834357e8e12bf090`，内置 Rust 原生核心 v2 `cutcat_rust_core.dll` ABI 200 / 原生 C 零拷贝媒体图 `cutcat_native_graph.dll` & `cutcat_qtav.dll` / 7 阶段 4K OpenGL 3.3 GPU 合成器与硬件编码快导 / 30fps 平滑 3D 吉祥物助手资产 / 4 步首次启动引导 / 34 工具 MCP / OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / FriBidi / MODNet / YuNet）：
   1. 解压压缩包到本地目录；
-  2. 双击 `CutCat Studio.exe` 启动剪辑猫（可在 **帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…** 免 UAC 注册双击打开 `.lumen`；若本机尚未安装 **FFmpeg 与 ffprobe**，可在 **帮助 → FFmpeg 环境检测与安装向导** 中配置，兼容 FFmpeg 6 / 7 / 8）。
-- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.16` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
+  2. 双击 `CutCat Studio.exe` 启动剪辑猫，首次打开将自动弹出 **4 步配置引导向导** 协助检测本地引擎与 FFmpeg（亦可在 **帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…** 免 UAC 注册双击打开 `.lumen`；兼容 FFmpeg 6 / 7 / 8）。
+- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.17` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
 
 ### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
 

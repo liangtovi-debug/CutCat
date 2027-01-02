@@ -1,18 +1,12 @@
-"""Build Alan's (Muse) AI 3D Mascot transparent 512x512 stills & 24fps animated WebP loops.
+"""Build silky-smooth 30 fps Live2D-style AI 3D Mascot assets for CutCat Studio.
 
-Sources:
-  - docs/mascot/CutCat_AI_3D_Design_v2.webp      (2048x1152 master character & 4 key poses)
-  - docs/mascot/CutCat_AI_3D_Storyboard_v1.webp  (2048x1152 12-frame storyboard poses)
-
-Outputs into lumen/assets/mascot/:
-  - manifest.json
-  - stills/mascot_<state>.png                    (512x512 transparent PNG, reduced-motion mode)
-  - mascot_<state>_<phase>.webp                  (320x320 24fps transparent animated WebP loops)
-
-Strictly follows CutCat_AI_3D_DevDoc_Alang.md:
-  - Transparent background, zero jagged card chunks, zero `?` / checkmark / arrow artifacts
-  - Working states retain 100% of the laptop + glowing mint-green CutCat logo (no black box)
-  - Seamless first-to-last frame ease-in-out loops at 24 fps
+Eliminates ALL pose-crossfade ghosting and loop-seam jumps by:
+  1. Extracting crisp 512x512 transparent master character cutouts (pinned paws + laptop intact).
+  2. Keeping the glowing lavender floor aura rock-solid on the ground (never tilts!).
+  3. Animating each state via continuous articulated 2.5D Live2D non-rigid UV mesh deformation
+     (anchored base, organic chest breathing, phase-delayed head tilt & ear sway, natural quick
+     eyelid blink, rhythmic paw-typing micro-bounce, pulsing mint CutCat logo glow & rising sparkles)
+     with exact 0..2*pi periodic closure at 30 fps.
 """
 from __future__ import annotations
 
@@ -31,21 +25,20 @@ STILLS_DIR = OUT_DIR / 'stills'
 
 STILL_SIZE = 512
 ANIM_SIZE = 320
-FPS = 24
+FPS = 30
 
 
-def _extract_transparent_kitten(
+def _extract_character_only(
     rgb_crop: np.ndarray,
     *,
     erase_rects: tuple[tuple[float, float, float, float], ...] = (),
     has_laptop: bool = False,
     pad_frac: float = 0.08,
 ) -> np.ndarray:
-    """Clean border-seeded Lab background matte preserving 100% of the kitten & laptop."""
+    """Clean border-seeded Lab matte placing ONLY the character (+ laptop) onto a 512x512 RGBA canvas."""
     src = rgb_crop.copy()
     h, w = src.shape[:2]
 
-    # Sample dark-purple card background color from outer top corners
     bg_samples = np.concatenate([
         src[4:16, 4:w // 6].reshape(-1, 3),
         src[4:16, (5 * w) // 6:w - 4].reshape(-1, 3),
@@ -53,14 +46,12 @@ def _extract_transparent_kitten(
     ], axis=0)
     bg_rgb = np.median(bg_samples, axis=0).astype(np.float32)
 
-    # Erase storyboard text/badges/motion arrows cleanly to background
     for (x0f, y0f, x1f, y1f) in erase_rects:
         x0, y0 = max(0, int(x0f * w)), max(0, int(y0f * h))
         x1, y1 = min(w, int(x1f * w)), min(h, int(y1f * h))
         if x1 > x0 and y1 > y0:
             src[y0:y1, x0:x1] = bg_rgb.astype(np.uint8)
 
-    # Convert to CIE Lab & HSV for robust dark-purple card vs lavender-fur / white-chest / laptop separation
     lab = cv2.cvtColor(src, cv2.COLOR_RGB2LAB).astype(np.float32)
     bg_lab = cv2.cvtColor(bg_rgb.astype(np.uint8).reshape(1, 1, 3), cv2.COLOR_RGB2LAB).astype(np.float32)[0, 0]
     d_lab = np.linalg.norm(lab - bg_lab[None, None, :], axis=2)
@@ -70,18 +61,12 @@ def _extract_transparent_kitten(
     sat = hsv[:, :, 1].astype(np.float32)
     val = hsv[:, :, 2].astype(np.float32)
 
-    # Background pixels share the dark purple/indigo hue (hue 115..148) with low/mid brightness (val < 132)
-    # and small-to-moderate Lab distance from the card backdrop.
-    # Kitten fur is bright lavender/white/pink (val >= 115 or lower sat or pinkish-lavender),
-    # and eyes/nose/mint-logo have distinct chroma or high brightness.
     is_bg_color = (
         (d_lab < 32.0)
         | ((hue >= 112.0) & (hue <= 152.0) & (val < 122.0) & (sat > 85.0))
         | ((val < 78.0) & (d_lab < 44.0))
     )
 
-    # Protect the laptop body & screen when `has_laptop=True`:
-    # Locate the unmistakable glowing mint-green CutCat logo on the laptop lid!
     laptop_protect = np.zeros((h, w), dtype=bool)
     if has_laptop:
         mint = (hue >= 62.0) & (hue <= 106.0) & (sat > 75.0) & (val > 85.0)
@@ -91,55 +76,44 @@ def _extract_transparent_kitten(
             ly0, ly1 = int(mys.min()), int(mys.max())
             lcx = 0.5 * (lx0 + lx1)
             lcy = 0.5 * (ly0 + ly1)
-            lw = max(28.0, (lx1 - lx0) * 1.0)
-            lh = max(26.0, (ly1 - ly0) * 1.0)
-            # Build clean slightly-tilted laptop lid + base polygon around the CutCat logo
+            lw = max(28.0, float(lx1 - lx0))
+            lh = max(26.0, float(ly1 - ly0))
             pts = np.array([
-                [int(lcx - lw * 1.35), int(lcy - lh * 0.95)],  # top-left lid corner
-                [int(lcx + lw * 1.38), int(lcy - lh * 1.15)],  # top-right lid corner
-                [int(lcx + lw * 1.18), int(lcy + lh * 1.18)],  # bottom-right hinge
-                [int(lcx - lw * 1.95), int(lcy + lh * 1.28)],  # bottom-left keyboard base
-                [int(lcx - lw * 2.15), int(lcy + lh * 0.72)],  # keyboard left edge
+                [int(lcx - lw * 1.35), int(lcy - lh * 0.95)],
+                [int(lcx + lw * 1.38), int(lcy - lh * 1.15)],
+                [int(lcx + lw * 1.18), int(lcy + lh * 1.18)],
+                [int(lcx - lw * 1.95), int(lcy + lh * 1.28)],
+                [int(lcx - lw * 2.15), int(lcy + lh * 0.72)],
             ], dtype=np.int32)
             pts[:, 0] = np.clip(pts[:, 0], 0, w - 1)
             pts[:, 1] = np.clip(pts[:, 1], 0, h - 1)
             mask_poly = np.zeros((h, w), dtype=np.uint8)
             cv2.fillConvexPoly(mask_poly, pts, 255)
-            # Keep every pixel inside the laptop polygon that is either the glowing bezel/logo or dark metallic lid
             laptop_protect = (mask_poly > 0)
 
-    # Flood-fill background strictly from the outer borders so dark eyes/pupils & interior shadows stay 100% solid!
     bg_candidate = (is_bg_color & (~laptop_protect)).astype(np.uint8) * 255
-    # Ensure 1-px outer border is seedable
     bg_candidate[0, :] = 255
     bg_candidate[-1, :] = 255
     bg_candidate[:, 0] = 255
     bg_candidate[:, -1] = 255
 
-    # Connected components on bg_candidate: keep ONLY components touching the outer border as true background!
-    num_bg, bg_lbls = cv2.connectedComponents(bg_candidate, connectivity=4)
+    _n_bg, bg_lbls = cv2.connectedComponents(bg_candidate, connectivity=4)
     border_labels = set(np.unique(np.concatenate([
         bg_lbls[0, :], bg_lbls[-1, :], bg_lbls[:, 0], bg_lbls[:, -1],
     ])))
     border_labels.discard(0)
-    is_outer_bg = np.isin(bg_lbls, list(border_labels))
+    fg_bin = (~np.isin(bg_lbls, list(border_labels))).astype(np.uint8) * 255
 
-    fg_bin = (~is_outer_bg).astype(np.uint8) * 255
-
-    # Keep only the main character (+ laptop) connected component so stray card floor sparkles disappear
     num_fg, fg_lbls, stats, _ = cv2.connectedComponentsWithStats(fg_bin, connectivity=8)
     if num_fg > 1:
-        areas = stats[1:, cv2.CC_STAT_AREA]
-        main_lbl = 1 + int(np.argmax(areas))
+        main_lbl = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
         fg_bin = np.where(fg_lbls == main_lbl, 255, 0).astype(np.uint8)
 
-    # Gentle morphological smoothing + 1.4px soft alpha feather + dark-purple fringe trim
     k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_OPEN, k3, iterations=1)
     fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, k3, iterations=1)
 
     alpha = cv2.GaussianBlur(fg_bin.astype(np.float32) / 255.0, (0, 0), sigmaX=1.35)
-    # Trim ultra-dark outer halo fringe slightly while keeping soft fur anti-aliasing
     dark_rim = (alpha < 0.72) & (val < 95.0) & (~laptop_protect)
     alpha[dark_rim] *= 0.45
     alpha = np.clip((alpha - 0.06) / 0.88, 0.0, 1.0)
@@ -153,20 +127,7 @@ def _extract_transparent_kitten(
     x0, x1 = int(xs.min()), int(xs.max()) + 1
     crop_rgba = np.dstack([src[y0:y1, x0:x1], np.clip(np.rint(alpha[y0:y1, x0:x1] * 255.0), 0, 255).astype(np.uint8)])
 
-    # Compose onto 512x512 transparent canvas with soft lavender floor aura ellipse
     canvas = np.zeros((STILL_SIZE, STILL_SIZE, 4), dtype=np.uint8)
-    yy, xx = np.mgrid[0:STILL_SIZE, 0:STILL_SIZE].astype(np.float32)
-    ex = (xx - STILL_SIZE * 0.50) / (STILL_SIZE * 0.36)
-    ey = (yy - STILL_SIZE * 0.86) / (STILL_SIZE * 0.068)
-    ed = np.sqrt(ex * ex + ey * ey)
-    halo_a = np.clip(1.0 - ed, 0.0, 1.0) ** 2.3 * 0.38
-    ring = np.exp(-((ed - 0.78) / 0.10) ** 2) * 0.22
-    floor_a = np.clip(halo_a + ring, 0.0, 0.52)
-    canvas[:, :, 0] = 152
-    canvas[:, :, 1] = 128
-    canvas[:, :, 2] = 255
-    canvas[:, :, 3] = np.clip(np.rint(floor_a * 255.0), 0, 255).astype(np.uint8)
-
     ch, cw = crop_rgba.shape[:2]
     max_h = int(STILL_SIZE * (1.0 - 2.0 * pad_frac))
     max_w = int(STILL_SIZE * (1.0 - 1.4 * pad_frac))
@@ -178,87 +139,157 @@ def _extract_transparent_kitten(
     ox = (STILL_SIZE - nw) // 2
     oy = int(STILL_SIZE * 0.88) - nh
     oy = max(int(STILL_SIZE * 0.05), min(STILL_SIZE - nh - 8, oy))
-
-    dst = canvas[oy:oy + nh, ox:ox + nw].astype(np.float32)
-    fg = resized.astype(np.float32)
-    fa = fg[:, :, 3:4] / 255.0
-    ba = dst[:, :, 3:4] / 255.0
-    out_a = fa + ba * (1.0 - fa)
-    safe_a = np.maximum(out_a, 1e-5)
-    out_rgb = (fg[:, :, :3] * fa + dst[:, :, :3] * ba * (1.0 - fa)) / safe_a
-    canvas[oy:oy + nh, ox:ox + nw, :3] = np.clip(np.rint(out_rgb), 0, 255).astype(np.uint8)
-    canvas[oy:oy + nh, ox:ox + nw, 3] = np.clip(np.rint(out_a[:, :, 0] * 255.0), 0, 255).astype(np.uint8)
+    canvas[oy:oy + nh, ox:ox + nw] = resized
     return canvas
 
 
-def _warp_pose(
-    rgba: np.ndarray,
+def _compose_on_pinned_floor(char_rgba: np.ndarray, *, aura_pulse: float = 0.0, tint_rgb: tuple[int, int, int] = (152, 128, 255)) -> np.ndarray:
+    """Composite warped character cleanly over a rock-solid grounded floor aura ring."""
+    h, w = char_rgba.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    ex = (xx - w * 0.50) / (w * (0.36 + 0.015 * aura_pulse))
+    ey = (yy - h * 0.86) / (h * 0.068)
+    ed = np.sqrt(ex * ex + ey * ey)
+    halo_a = np.clip(1.0 - ed, 0.0, 1.0) ** 2.2 * (0.36 + 0.10 * aura_pulse)
+    ring = np.exp(-((ed - 0.78) / 0.095) ** 2) * (0.24 + 0.12 * aura_pulse)
+    floor_a = np.clip(halo_a + ring, 0.0, 0.58)
+
+    out = np.zeros((h, w, 4), dtype=np.float32)
+    out[:, :, 0] = tint_rgb[0]
+    out[:, :, 1] = tint_rgb[1]
+    out[:, :, 2] = tint_rgb[2]
+    out[:, :, 3] = floor_a
+
+    fg = char_rgba.astype(np.float32)
+    fa = fg[:, :, 3:4] / 255.0
+    ba = out[:, :, 3:4]
+    out_a = fa + ba * (1.0 - fa)
+    safe_a = np.maximum(out_a, 1e-5)
+    out_rgb = (fg[:, :, :3] * fa + out[:, :, :3] * ba * (1.0 - fa)) / safe_a
+    res = np.empty((h, w, 4), dtype=np.uint8)
+    res[:, :, :3] = np.clip(np.rint(out_rgb), 0, 255).astype(np.uint8)
+    res[:, :, 3] = np.clip(np.rint(out_a[:, :, 0] * 255.0), 0, 255).astype(np.uint8)
+    return res
+
+
+def _live2d_deform(
+    char_rgba: np.ndarray,
     *,
-    dy_px: float = 0.0,
-    dx_px: float = 0.0,
-    scale_x: float = 1.0,
-    scale_y: float = 1.0,
-    rot_deg: float = 0.0,
-    pivot_y: float = 0.82,
-    glow_boost: float = 0.0,
-    sparkle_phase: float = -1.0,
+    breath: float = 0.0,       # -1 .. +1 torso chest breathing
+    head_sway: float = 0.0,    # -1 .. +1 gentle horizontal head/ear tilt
+    head_nod: float = 0.0,     # -1 .. +1 subtle vertical nod/bounce
+    ear_perk: float = 0.0,     # -1 .. +1 ear tip flutter
+    hop_px: float = 0.0,       # vertical jump/bounce in px (positive = upward)
+    blink_amt: float = 0.0,    # 0 .. 1 natural eyelid close squash
+    glow_boost: float = 0.0,   # mint CutCat logo & screen pulse
+    sparkle_u: float = -1.0,   # 0 .. 1 periodic rising ambient sparkles
+    aura_pulse: float = 0.0,
+    aura_tint: tuple[int, int, int] = (152, 128, 255),
 ) -> np.ndarray:
-    h, w = rgba.shape[:2]
-    px, py = w * 0.5, h * pivot_y
-    rad = math.radians(rot_deg)
-    ca, sa = math.cos(rad), math.sin(rad)
-    a00, a01 = ca * scale_x, -sa * scale_y
-    a10, a11 = sa * scale_x, ca * scale_y
-    b0 = px + dx_px - (a00 * px + a01 * py)
-    b1 = py + dy_px - (a10 * px + a11 * py)
-    M = np.float32([[a00, a01, b0], [a10, a11, b1]])
-    out = cv2.warpAffine(
-        rgba, M, (w, h),
-        flags=cv2.INTER_LINEAR,
+    """Articulated 2.5D Live2D-style non-rigid UV mesh deformation (zero seam, zero ghosting)."""
+    h, w = char_rgba.shape[:2]
+    # Work at ANIM_SIZE for fast, razor-sharp cubic remap
+    if h != ANIM_SIZE or w != ANIM_SIZE:
+        base = cv2.resize(char_rgba, (ANIM_SIZE, ANIM_SIZE), interpolation=cv2.INTER_AREA)
+    else:
+        base = char_rgba
+    sz = ANIM_SIZE
+    yy, xx = np.mgrid[0:sz, 0:sz].astype(np.float32)
+    nx = (xx - sz * 0.5) / (sz * 0.5)   # -1 .. +1
+    ny = yy / float(sz)                  # 0 (top) .. 1 (bottom)
+
+    # Smooth articulation weights:
+    # 1. Feet/paws anchored near y >= 0.80 -> anchor_w goes 0 at bottom to 1 above waist
+    anchor_w = np.clip((0.84 - ny) / 0.42, 0.0, 1.0)
+    anchor_w = anchor_w * anchor_w * (3.0 - 2.0 * anchor_w)
+
+    # 2. Head & ears region weight (y < 0.56)
+    head_w = np.clip((0.58 - ny) / 0.28, 0.0, 1.0)
+    head_w = head_w * head_w * (3.0 - 2.0 * head_w)
+
+    # 3. Ear tips weight (top corners: y < 0.34 & |nx| > 0.14)
+    ear_w = np.clip((0.36 - ny) / 0.18, 0.0, 1.0) * np.clip((np.abs(nx) - 0.12) / 0.28, 0.0, 1.0)
+
+    # 4. Torso breathing bulge (mid region 0.42..0.78)
+    torso_w = np.exp(-((ny - 0.60) / 0.16) ** 2)
+
+    # Inverse-map pixel displacements (dx, dy in pixels):
+    # Breathing lifts upper body smoothly and widens chest subtly
+    dy = -breath * 3.4 * anchor_w + head_nod * 3.2 * head_w + hop_px
+    dx = -head_sway * 5.2 * head_w - breath * 2.2 * nx * torso_w
+
+    # Gentle head rotation around neck pivot (0.5, 0.56)
+    theta = math.radians(head_sway * 3.4)
+    if abs(theta) > 1e-4:
+        px, py = sz * 0.5, sz * 0.56
+        rx = xx - px
+        ry = yy - py
+        ct, st = math.cos(theta), math.sin(theta)
+        rot_dx = (rx * ct - ry * st + px) - xx
+        rot_dy = (rx * st + ry * ct + py) - yy
+        dx = dx + rot_dx * head_w
+        dy = dy + rot_dy * head_w
+
+    # Cute ear perk micro-flutter
+    if abs(ear_perk) > 1e-4:
+        dx = dx - np.sign(nx) * ear_perk * 2.6 * ear_w
+        dy = dy - ear_perk * 2.8 * ear_w
+
+    # Natural organic eyelid blink: gently compresses upper/lower eye band vertically around y~0.42
+    if blink_amt > 1e-3:
+        eye_band = np.exp(-((ny - 0.415) / 0.042) ** 2) * np.exp(-((np.abs(nx) - 0.21) / 0.16) ** 2)
+        dy = dy + (ny - 0.415) * (sz * 1.15) * blink_amt * eye_band
+
+    map_x = (xx - dx).astype(np.float32)
+    map_y = (yy - dy).astype(np.float32)
+
+    warped = cv2.remap(
+        base, map_x, map_y,
+        interpolation=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(0, 0, 0, 0),
     )
 
+    # Pulse glowing mint-green CutCat logo on the laptop screen
     if abs(glow_boost) > 1e-3:
-        hsv = cv2.cvtColor(out[:, :, :3], cv2.COLOR_RGB2HSV)
-        mint = (hsv[:, :, 0] >= 62) & (hsv[:, :, 0] <= 106) & (hsv[:, :, 1] > 70) & (out[:, :, 3] > 120)
+        hsv = cv2.cvtColor(warped[:, :, :3], cv2.COLOR_RGB2HSV)
+        mint = (hsv[:, :, 0] >= 62) & (hsv[:, :, 0] <= 106) & (hsv[:, :, 1] > 65) & (warped[:, :, 3] > 100)
         if np.any(mint):
-            boosted = out[:, :, :3].astype(np.float32)
-            boosted[mint] = np.clip(boosted[mint] * (1.0 + glow_boost) + glow_boost * 24.0, 0, 255)
-            out[:, :, :3] = boosted.astype(np.uint8)
+            rgb_f = warped[:, :, :3].astype(np.float32)
+            rgb_f[mint] = np.clip(rgb_f[mint] * (1.0 + glow_boost) + glow_boost * 28.0, 0, 255)
+            warped[:, :, :3] = rgb_f.astype(np.uint8)
 
-    if sparkle_phase >= 0.0:
-        pts = [
-            (0.20, 0.28, 0.0), (0.82, 0.24, 0.2), (0.15, 0.52, 0.4),
-            (0.86, 0.48, 0.15), (0.30, 0.16, 0.3), (0.72, 0.15, 0.35),
-        ]
-        for (fx, fy, offset) in pts:
-            local = sparkle_phase - offset
-            if 0.0 < local < 0.75:
-                alpha_s = math.sin((local / 0.75) * math.pi)
-                cx, cy = int(fx * w), int((fy - local * 0.06) * h)
-                rad_s = max(2, int(round(6 * alpha_s)))
-                color = (224, 248, 255, int(220 * alpha_s))
-                cv2.line(out, (cx - rad_s, cy), (cx + rad_s, cy), color, 2, cv2.LINE_AA)
-                cv2.line(out, (cx, cy - rad_s), (cx, cy + rad_s), color, 2, cv2.LINE_AA)
-    return out
+    composed = _compose_on_pinned_floor(warped, aura_pulse=aura_pulse, tint_rgb=aura_tint)
+
+    # Smooth periodic floating sparkles (exact 0..1 wraparound)
+    if sparkle_u >= 0.0:
+        specs = (
+            (0.18, 0.42, 0.00), (0.84, 0.36, 0.25), (0.14, 0.60, 0.50),
+            (0.86, 0.55, 0.75), (0.28, 0.22, 0.38), (0.76, 0.20, 0.66),
+        )
+        for fx, fy, phase_off in specs:
+            p = (sparkle_u + phase_off) % 1.0
+            a = math.sin(p * math.pi) ** 1.4
+            if a > 0.08:
+                cx = int(round(fx * sz))
+                cy = int(round((fy - p * 0.10) * sz))
+                rad = max(2, int(round(5.0 * a)))
+                col = (232, 248, 255, int(round(215 * a)))
+                cv2.line(composed, (cx - rad, cy), (cx + rad, cy), col, 2, cv2.LINE_AA)
+                cv2.line(composed, (cx, cy - rad), (cx, cy + rad), col, 2, cv2.LINE_AA)
+    return composed
 
 
-def _crossfade(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
-    u = max(0.0, min(1.0, float(t)))
-    if u <= 1e-4:
-        return a
-    if u >= 1.0 - 1e-4:
-        return b
-    w = u * u * (3.0 - 2.0 * u)
-    return np.clip(np.rint(a.astype(np.float32) * (1.0 - w) + b.astype(np.float32) * w), 0, 255).astype(np.uint8)
+def _blink_curve(u: float, center: float = 0.48, half_w: float = 0.045) -> float:
+    d = abs(u - center)
+    if d >= half_w:
+        return 0.0
+    t = 1.0 - (d / half_w)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def _save_webp_anim(frames: list[np.ndarray], out_path: Path, *, fps: int = FPS, loop: bool = True) -> None:
-    pil_frames = [
-        Image.fromarray(cv2.resize(f, (ANIM_SIZE, ANIM_SIZE), interpolation=cv2.INTER_AREA), mode='RGBA')
-        for f in frames
-    ]
+    pil_frames = [Image.fromarray(f, mode='RGBA') for f in frames]
     duration_ms = max(20, int(round(1000.0 / fps)))
     pil_frames[0].save(
         out_path,
@@ -267,7 +298,7 @@ def _save_webp_anim(frames: list[np.ndarray], out_path: Path, *, fps: int = FPS,
         append_images=pil_frames[1:],
         duration=duration_ms,
         loop=0 if loop else 1,
-        quality=82,
+        quality=84,
         method=4,
     )
 
@@ -277,152 +308,190 @@ def build_all() -> dict:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     STILLS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Exact unclipped inner storyboard cells (zero ear clipping, zero badge artifacts!)
-    s_idle_1 = _extract_transparent_kitten(story[190:435, 295:630], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.0, 0.45, 0.25, 0.72)))
-    s_idle_2 = _extract_transparent_kitten(story[190:435, 725:1060], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.0, 0.45, 0.25, 0.72)))
-    s_idle_3 = _extract_transparent_kitten(story[190:435, 1155:1490], erase_rects=((0.0, 0.0, 0.25, 0.14),))
-    s_idle_4 = _extract_transparent_kitten(
-        story[190:435, 1585:1920],
-        erase_rects=((0.0, 0.0, 0.25, 0.14), (0.0, 0.18, 0.23, 0.85), (0.80, 0.18, 1.0, 0.85)),
-    )
-
-    s_work_1 = _extract_transparent_kitten(story[500:735, 295:640], erase_rects=((0.0, 0.0, 0.22, 0.14),), has_laptop=True)
-    s_work_2 = _extract_transparent_kitten(story[500:735, 725:1070], erase_rects=((0.0, 0.0, 0.22, 0.14),), has_laptop=True)
-    s_work_3 = _extract_transparent_kitten(
+    # Extract ultra-clean character-only cutouts (no floor aura baked in so aura stays rock-solid pinned!)
+    c_idle = _extract_character_only(story[190:435, 295:630], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.0, 0.45, 0.25, 0.72)))
+    c_work_1 = _extract_character_only(story[500:735, 295:640], erase_rects=((0.0, 0.0, 0.22, 0.14),), has_laptop=True)
+    c_work_2 = _extract_character_only(story[500:735, 725:1070], erase_rects=((0.0, 0.0, 0.22, 0.14),), has_laptop=True)
+    c_work_3 = _extract_character_only(
         story[500:735, 1155:1500],
         erase_rects=((0.0, 0.0, 0.22, 0.14), (0.80, 0.44, 1.0, 0.70)),
         has_laptop=True,
     )
-    s_work_4 = _extract_transparent_kitten(story[500:735, 1585:1930], erase_rects=((0.0, 0.0, 0.22, 0.14),), has_laptop=True)
-
-    s_succ_1 = _extract_transparent_kitten(story[796:1025, 295:630], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.72, 0.0, 1.0, 0.22)))
-    s_succ_2 = _extract_transparent_kitten(story[796:1025, 725:1060], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.72, 0.0, 1.0, 0.22)))
-    s_err_1 = _extract_transparent_kitten(story[796:1025, 1155:1490], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.72, 0.0, 1.0, 0.22)))
-    s_err_2 = _extract_transparent_kitten(story[796:1025, 1585:1920], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.72, 0.0, 1.0, 0.22)))
+    c_work_4 = _extract_character_only(story[500:735, 1585:1930], erase_rects=((0.0, 0.0, 0.22, 0.14),), has_laptop=True)
+    c_succ = _extract_character_only(story[796:1025, 295:630], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.72, 0.0, 1.0, 0.22)))
+    c_err = _extract_character_only(story[796:1025, 1585:1920], erase_rects=((0.0, 0.0, 0.25, 0.14), (0.72, 0.0, 1.0, 0.22)))
 
     stills = {
-        'mascot_idle.png': s_idle_1,
-        'mascot_working_analyzing.png': s_work_1,
-        'mascot_working_rough_cut.png': s_work_2,
-        'mascot_working_beauty_color.png': s_work_3,
-        'mascot_working_music.png': s_work_4,
-        'mascot_working_exporting.png': s_work_1,
-        'mascot_success.png': s_succ_1,
-        'mascot_error.png': s_err_2,
+        'mascot_idle.png': _compose_on_pinned_floor(c_idle),
+        'mascot_working_analyzing.png': _compose_on_pinned_floor(c_work_1),
+        'mascot_working_rough_cut.png': _compose_on_pinned_floor(c_work_2),
+        'mascot_working_beauty_color.png': _compose_on_pinned_floor(c_work_3),
+        'mascot_working_music.png': _compose_on_pinned_floor(c_work_4),
+        'mascot_working_exporting.png': _compose_on_pinned_floor(c_work_1),
+        'mascot_success.png': _compose_on_pinned_floor(c_succ, aura_pulse=0.7, tint_rgb=(110, 231, 183)),
+        'mascot_error.png': _compose_on_pinned_floor(c_err, aura_pulse=0.5, tint_rgb=(244, 114, 182)),
     }
     for fname, img in stills.items():
         Image.fromarray(img, mode='RGBA').save(STILLS_DIR / fname, format='PNG', optimize=True)
 
-    # 1. IDLE (4.0s = 96 frames @ 24fps)
+    # 1. IDLE (3.0s = 90 frames @ 30fps): smooth breathing + phase-delayed head/ear sway + organic double-blink
     idle_frames = []
-    for i in range(96):
-        u = i / 96.0
-        breath = math.sin(2.0 * math.pi * 2.0 * u)
-        sy, sx, dy = 1.0 + 0.014 * breath, 1.0 - 0.008 * breath, -2.5 * breath
-        if u < 0.24:
-            base = s_idle_1
-        elif u < 0.28:
-            base = _crossfade(s_idle_1, s_idle_2, (u - 0.24) / 0.04)
-        elif u < 0.35:
-            base = s_idle_2
-        elif u < 0.40:
-            base = _crossfade(s_idle_2, s_idle_1, (u - 0.35) / 0.05)
-        elif u < 0.50:
-            base = _crossfade(s_idle_1, s_idle_3, (u - 0.40) / 0.10)
-        elif u < 0.70:
-            base = s_idle_3
-        elif u < 0.80:
-            base = _crossfade(s_idle_3, s_idle_4, (u - 0.70) / 0.10)
-        elif u < 0.90:
-            base = s_idle_4
-        else:
-            base = _crossfade(s_idle_4, s_idle_1, (u - 0.90) / 0.10)
-        idle_frames.append(_warp_pose(base, dy_px=dy, scale_x=sx, scale_y=sy, rot_deg=1.4 * math.sin(2.0 * math.pi * u)))
+    for i in range(90):
+        u = i / 90.0
+        th = 2.0 * math.pi * u
+        blink = max(_blink_curve(u, 0.36, 0.042), _blink_curve(u, 0.78, 0.038))
+        idle_frames.append(_live2d_deform(
+            c_idle,
+            breath=math.sin(th * 2.0),
+            head_sway=0.65 * math.sin(th - 0.45),
+            head_nod=0.35 * math.sin(th * 2.0 - 0.6),
+            ear_perk=0.55 * math.sin(th * 3.0 - 0.9),
+            blink_amt=blink,
+            aura_pulse=0.5 + 0.5 * math.sin(th * 2.0),
+        ))
     _save_webp_anim(idle_frames, OUT_DIR / 'mascot_idle_loop.webp', fps=FPS, loop=True)
 
-    # 2. WORKING.ANALYZING (2.0s = 48 frames)
-    ana_frames = [
-        _warp_pose(
-            _crossfade(s_work_1, s_work_4, 0.5 - 0.5 * math.cos(2.0 * math.pi * (i / 48.0))) if i > 26 else s_work_1,
-            dx_px=3.0 * math.sin(4.0 * math.pi * i / 48.0),
-            dy_px=-2.0 * math.sin(2.0 * math.pi * i / 48.0),
-            scale_y=1.0 + 0.012 * math.sin(2.0 * math.pi * i / 48.0),
-            rot_deg=1.6 * math.sin(4.0 * math.pi * i / 48.0),
-            glow_boost=0.22 * (0.5 + 0.5 * math.sin(4.0 * math.pi * i / 48.0)),
-        )
-        for i in range(48)
-    ]
+    # 2. WORKING.ANALYZING (2.0s = 60 frames @ 30fps): attentive scanning tilt + glowing CutCat laptop pulse
+    ana_frames = []
+    for i in range(60):
+        u = i / 60.0
+        th = 2.0 * math.pi * u
+        ana_frames.append(_live2d_deform(
+            c_work_1,
+            breath=0.8 * math.sin(th * 2.0),
+            head_sway=0.85 * math.sin(th),
+            head_nod=0.45 * math.sin(th * 2.0 - 0.4),
+            ear_perk=0.70 * math.sin(th * 2.0 - 0.8),
+            blink_amt=_blink_curve(u, 0.62, 0.045),
+            glow_boost=0.32 * (0.5 + 0.5 * math.sin(th * 2.0)),
+            aura_pulse=0.5 + 0.5 * math.sin(th * 2.0),
+        ))
     _save_webp_anim(ana_frames, OUT_DIR / 'mascot_working_analyzing_loop.webp', fps=FPS, loop=True)
 
-    # 3. WORKING.ROUGH_CUT (2.0s = 48 frames)
+    # 3. WORKING.ROUGH_CUT (1.6s = 48 frames @ 30fps): brisk rhythmic keyboard typing micro-bounce
     rc_frames = []
     for i in range(48):
         u = i / 48.0
-        base = (
-            _crossfade(s_work_1, s_work_2, u / 0.25) if u < 0.25 else
-            _crossfade(s_work_2, s_work_3, (u - 0.25) / 0.30) if u < 0.55 else
-            _crossfade(s_work_3, s_work_4, (u - 0.55) / 0.25) if u < 0.80 else
-            _crossfade(s_work_4, s_work_1, (u - 0.80) / 0.20)
-        )
-        tap = math.sin(2.0 * math.pi * 6.0 * u)
-        rc_frames.append(_warp_pose(base, dy_px=-3.2 * abs(tap), scale_x=1.0 + 0.008 * tap, scale_y=1.0 - 0.010 * tap, rot_deg=1.1 * math.sin(4.0 * math.pi * u), glow_boost=0.18 * abs(tap)))
+        th = 2.0 * math.pi * u
+        tap = 0.5 - 0.5 * math.cos(th * 4.0)
+        rc_frames.append(_live2d_deform(
+            c_work_2,
+            breath=0.7 * math.sin(th * 2.0),
+            head_sway=0.55 * math.sin(th * 2.0),
+            head_nod=0.65 * tap,
+            ear_perk=0.80 * math.sin(th * 4.0 - 0.5),
+            hop_px=2.4 * tap,
+            glow_boost=0.28 * tap,
+            aura_pulse=0.4 + 0.6 * tap,
+        ))
     _save_webp_anim(rc_frames, OUT_DIR / 'mascot_working_rough_cut_loop.webp', fps=FPS, loop=True)
 
-    # 4. WORKING.BEAUTY_COLOR (2.0s = 48 frames)
-    bc_frames = [
-        _warp_pose(
-            _crossfade(s_work_3, s_work_1, 0.5 - 0.5 * math.cos(2.0 * math.pi * (i / 48.0))),
-            dx_px=2.2 * math.sin(2.0 * math.pi * i / 48.0),
-            dy_px=-1.8 * math.cos(4.0 * math.pi * i / 48.0),
-            rot_deg=2.8 * math.sin(2.0 * math.pi * i / 48.0),
-            scale_y=1.0 + 0.010 * math.sin(2.0 * math.pi * i / 48.0),
-            glow_boost=0.16 * (0.5 + 0.5 * math.sin(2.0 * math.pi * i / 48.0)),
-        )
-        for i in range(48)
-    ]
+    # 4. WORKING.BEAUTY_COLOR (2.0s = 60 frames @ 30fps): artistic head tilt + sparkles + warm lavender pulse
+    bc_frames = []
+    for i in range(60):
+        u = i / 60.0
+        th = 2.0 * math.pi * u
+        bc_frames.append(_live2d_deform(
+            c_work_3,
+            breath=0.85 * math.sin(th),
+            head_sway=0.95 * math.sin(th - 0.3),
+            head_nod=0.35 * math.cos(th * 2.0),
+            ear_perk=0.65 * math.sin(th * 2.0 - 0.7),
+            glow_boost=0.25 * (0.5 + 0.5 * math.sin(th * 2.0)),
+            sparkle_u=u,
+            aura_pulse=0.5 + 0.5 * math.sin(th * 2.0),
+        ))
     _save_webp_anim(bc_frames, OUT_DIR / 'mascot_working_beauty_color_loop.webp', fps=FPS, loop=True)
 
-    # 5. WORKING.MUSIC (2.0s = 48 frames)
+    # 5. WORKING.MUSIC (1.6s = 48 frames @ 30fps): upbeat tempo bob & musical groove sway
     mus_frames = []
     for i in range(48):
         u = i / 48.0
-        beat = abs(math.sin(4.0 * math.pi * u))
-        sway = math.sin(4.0 * math.pi * u)
-        base = _crossfade(s_work_2, s_work_4, 0.5 - 0.5 * math.cos(2.0 * math.pi * u))
-        mus_frames.append(_warp_pose(base, dx_px=3.5 * sway, dy_px=-5.5 * (beat ** 1.5), scale_x=1.0 + 0.015 * (1.0 - beat), scale_y=1.0 + 0.020 * beat, rot_deg=3.0 * sway, glow_boost=0.25 * beat))
+        th = 2.0 * math.pi * u
+        beat = (0.5 - 0.5 * math.cos(th * 4.0)) ** 1.3
+        mus_frames.append(_live2d_deform(
+            c_work_4,
+            breath=0.75 * math.sin(th * 2.0),
+            head_sway=1.05 * math.sin(th * 2.0),
+            head_nod=0.70 * beat,
+            ear_perk=0.90 * math.sin(th * 4.0 - 0.4),
+            hop_px=4.8 * beat,
+            glow_boost=0.34 * beat,
+            sparkle_u=u,
+            aura_pulse=0.35 + 0.65 * beat,
+        ))
     _save_webp_anim(mus_frames, OUT_DIR / 'mascot_working_music_loop.webp', fps=FPS, loop=True)
 
-    # 6. WORKING.EXPORTING (3.0s = 72 frames)
-    exp_frames = [
-        _warp_pose(
-            s_work_1,
-            dy_px=-1.5 * math.sin(2.0 * math.pi * i / 72.0),
-            scale_y=1.0 + 0.008 * math.sin(2.0 * math.pi * i / 72.0),
-            scale_x=1.0 - 0.005 * math.sin(2.0 * math.pi * i / 72.0),
-            glow_boost=0.14 * (0.5 + 0.5 * math.sin(2.0 * math.pi * i / 72.0)),
-        )
-        for i in range(72)
-    ]
+    # 6. WORKING.EXPORTING (2.4s = 72 frames @ 30fps): steady focused rendering glow
+    exp_frames = []
+    for i in range(72):
+        u = i / 72.0
+        th = 2.0 * math.pi * u
+        exp_frames.append(_live2d_deform(
+            c_work_1,
+            breath=0.65 * math.sin(th * 2.0),
+            head_sway=0.40 * math.sin(th),
+            head_nod=0.25 * math.sin(th * 2.0),
+            blink_amt=_blink_curve(u, 0.52, 0.042),
+            glow_boost=0.38 * (0.5 + 0.5 * math.sin(th * 3.0)),
+            sparkle_u=u,
+            aura_pulse=0.45 + 0.55 * math.sin(th * 2.0),
+            aura_tint=(94, 234, 212),
+        ))
     _save_webp_anim(exp_frames, OUT_DIR / 'mascot_working_exporting_loop.webp', fps=FPS, loop=True)
 
-    # 7. SUCCESS ENTER (1.2s = 28 frames)
+    # 7. SUCCESS ENTER (1.3s = 39 frames @ 30fps): joyful elastic celebration hop + mint sparkles
     suc_frames = []
-    for i in range(28):
-        u = i / 27.0
-        pop = math.sin(min(1.0, u * 1.6) * math.pi)
-        base = s_succ_1 if u < 0.52 else (_crossfade(s_succ_1, s_succ_2, (u - 0.52) / 0.16) if u < 0.68 else s_succ_2)
-        suc_frames.append(_warp_pose(base, dy_px=-12.0 * pop, scale_x=1.0 + 0.03 * pop, scale_y=1.0 + 0.045 * pop, rot_deg=2.2 * math.sin(u * math.pi * 2.0), sparkle_phase=u))
+    for i in range(39):
+        u = i / 38.0
+        hop = math.sin(min(1.0, u * 1.45) * math.pi) ** 1.15
+        suc_frames.append(_live2d_deform(
+            c_succ,
+            breath=0.8 * math.sin(u * math.pi * 2.0),
+            head_sway=0.75 * math.sin(u * math.pi * 2.0),
+            head_nod=-0.5 * hop,
+            ear_perk=1.0 * hop,
+            hop_px=9.5 * hop,
+            sparkle_u=u,
+            aura_pulse=0.6 + 0.4 * hop,
+            aura_tint=(110, 231, 183),
+        ))
     _save_webp_anim(suc_frames, OUT_DIR / 'mascot_success_enter.webp', fps=FPS, loop=False)
 
-    # 8. ERROR ENTER (1.0s = 24 frames) + ERROR LOOP (3.0s = 72 frames)
-    err_enter = [_warp_pose(_crossfade(s_err_1, s_err_2, i / 23.0), dy_px=3.0 * (i / 23.0), rot_deg=-3.2 * math.sin((i / 23.0) * math.pi * 0.5)) for i in range(24)]
+    # 8. ERROR ENTER (0.9s = 27 frames) + ERROR LOOP (2.4s = 72 frames): gentle empathetic head tilt
+    err_enter = []
+    for i in range(27):
+        u = i / 26.0
+        ease = u * u * (3.0 - 2.0 * u)
+        err_enter.append(_live2d_deform(
+            c_err,
+            breath=0.4 * math.sin(u * math.pi),
+            head_sway=-0.85 * ease,
+            head_nod=0.45 * ease,
+            ear_perk=-0.65 * ease,
+            aura_pulse=0.5 * ease,
+            aura_tint=(244, 114, 182),
+        ))
     _save_webp_anim(err_enter, OUT_DIR / 'mascot_error_enter.webp', fps=FPS, loop=False)
 
-    err_loop = [_warp_pose(s_err_2, dy_px=3.0 - 1.5 * math.sin(2.0 * math.pi * i / 72.0), scale_y=1.0 + 0.008 * math.sin(2.0 * math.pi * i / 72.0), rot_deg=-3.2 + 1.1 * math.sin(2.0 * math.pi * i / 72.0)) for i in range(72)]
+    err_loop = []
+    for i in range(72):
+        u = i / 72.0
+        th = 2.0 * math.pi * u
+        err_loop.append(_live2d_deform(
+            c_err,
+            breath=0.65 * math.sin(th * 2.0),
+            head_sway=-0.85 + 0.25 * math.sin(th),
+            head_nod=0.45 + 0.20 * math.sin(th * 2.0),
+            ear_perk=-0.55 + 0.25 * math.sin(th),
+            blink_amt=_blink_curve(u, 0.50, 0.045),
+            aura_pulse=0.35 + 0.35 * math.sin(th * 2.0),
+            aura_tint=(244, 114, 182),
+        ))
     _save_webp_anim(err_loop, OUT_DIR / 'mascot_error_loop.webp', fps=FPS, loop=True)
 
     manifest = {
-        'version': 1,
+        'version': 2,
         'transition_ms': 250,
         'states': {
             'idle': {'loop': 'mascot_idle_loop.webp', 'fps': FPS, 'still': 'stills/mascot_idle.png'},
@@ -442,4 +511,4 @@ def build_all() -> dict:
 if __name__ == '__main__':
     m = build_all()
     total_kb = sum(p.stat().st_size for p in OUT_DIR.rglob('*') if p.is_file()) / 1024.0
-    print(f'Rebuilt clean mascot assets ({len(m["states"])} states, total {total_kb:.1f} KB)')
+    print(f'Rebuilt silky-smooth 30fps Live2D mascot assets ({len(m["states"])} states, total {total_kb:.1f} KB)')

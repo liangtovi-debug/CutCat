@@ -68,7 +68,7 @@ def test_capabilities_manifest_and_resource():
     assert manifest['ok'] is True
     assert manifest['server']['version'] == SERVER_INFO['version'] == '1.1.0'
     assert manifest['session_header'] == MCP_SESSION_HEADER
-    assert manifest['tool_count'] == len(MCP_TOOLS) == 28
+    assert manifest['tool_count'] == len(MCP_TOOLS) == 34
     for expected in (
         'get_mcp_capabilities',
         'import_media',
@@ -77,6 +77,12 @@ def test_capabilities_manifest_and_resource():
         'save_project',
         'open_project',
         'export_video',
+        'list_programmable_templates',
+        'apply_programmable_template',
+        'apply_canvas_background',
+        'apply_clip_animation',
+        'apply_voice_changer',
+        'auto_remove_silences',
     ):
         assert expected in manifest['tools']
     assert res['result']['_meta']['cutcatReceipt'] == {
@@ -111,7 +117,7 @@ def test_http_session_lifecycle_receipts_and_claude_isolation():
         status, _hdrs, health = _http_json(f'{base}/health', method='GET')
         assert status == 200
         assert health['ok'] is True
-        assert health['tools'] == len(MCP_TOOLS) == 28
+        assert health['tools'] == len(MCP_TOOLS) == 34
         assert health['sessionHeader'] == MCP_SESSION_HEADER
 
         # Initialize creates session and returns Mcp-Session-Id response header

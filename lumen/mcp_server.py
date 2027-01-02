@@ -363,6 +363,86 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        'name': 'list_programmable_templates',
+        'description': 'List all built-in commercial-safe and user-saved programmable CutCat project templates.',
+        'inputSchema': {'type': 'object', 'properties': {}},
+    },
+    {
+        'name': 'apply_programmable_template',
+        'description': 'Apply a programmable template (canvas ratio, background fill, color look, Rust clip animation, Flower-Text style) atomically in 1 Undo step.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'template_id': {'type': 'string'},
+                'width': {'type': 'integer', 'minimum': 128, 'maximum': 7680},
+                'height': {'type': 'integer', 'minimum': 128, 'maximum': 7680},
+                'flower_text_key': {'type': 'string'},
+            },
+            'required': ['template_id'],
+        },
+    },
+    {
+        'name': 'apply_canvas_background',
+        'description': 'Configure project-level Canvas Background Fill (black, 17-tap blur, solid, or gradient) rendered live on GPU and in final export.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'mode': {'type': 'string', 'enum': ['black', 'blur', 'solid', 'gradient']},
+                'blur_strength': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
+                'color_primary': {'type': 'string'},
+                'color_secondary': {'type': 'string'},
+                'dim_amount': {'type': 'number', 'minimum': 0.0, 'maximum': 0.85},
+            },
+            'required': ['mode'],
+        },
+    },
+    {
+        'name': 'apply_clip_animation',
+        'description': 'Attach non-destructive Rust In/Out/Combo clip animations to a video clip (1 Undo).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'clip_id': {'type': 'string'},
+                'in_preset': {'type': 'string'},
+                'in_duration_frames': {'type': 'integer', 'minimum': 1, 'maximum': 600},
+                'out_preset': {'type': 'string'},
+                'out_duration_frames': {'type': 'integer', 'minimum': 1, 'maximum': 600},
+                'combo_preset': {'type': 'string'},
+            },
+            'required': ['clip_id'],
+        },
+    },
+    {
+        'name': 'apply_voice_changer',
+        'description': 'Apply Rust WSOLA pitch-preserving 3-parameter formant voice changer preset or custom pitch/formant shifts to a clip (1 Undo).',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'clip_id': {'type': 'string'},
+                'preset': {'type': 'string'},
+                'pitch_semitones': {'type': 'number', 'minimum': -12.0, 'maximum': 12.0},
+                'formant_semitones': {'type': 'number', 'minimum': -6.0, 'maximum': 6.0},
+                'crispness': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
+                'robot_mod': {'type': 'number', 'minimum': 0.0, 'maximum': 1.0},
+            },
+            'required': ['clip_id'],
+        },
+    },
+    {
+        'name': 'auto_remove_silences',
+        'description': 'Detect silent and breath-pause gaps on an audio/video clip using Rust VAD and ripple-remove them cleanly in 1 Undo step.',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'clip_id': {'type': 'string'},
+                'threshold_db': {'type': 'number', 'minimum': -80.0, 'maximum': -3.0},
+                'min_silence_sec': {'type': 'number', 'minimum': 0.1, 'maximum': 10.0},
+                'pad_sec': {'type': 'number', 'minimum': 0.0, 'maximum': 0.5},
+            },
+            'required': ['clip_id'],
+        },
+    },
+    {
         'name': 'undo',
         'description': 'Undo the last CutCat timeline edit.',
         'inputSchema': {'type': 'object', 'properties': {}},
@@ -515,7 +595,7 @@ class CutCatMCPHandler:
 
     _READ_ONLY_TOOLS = frozenset((
         'get_project_state', 'list_media', 'get_agent_task_status',
-        'get_mcp_capabilities', 'list_sound_library',
+        'get_mcp_capabilities', 'list_sound_library', 'list_programmable_templates',
     ))
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *, cancel=None) -> dict[str, Any]:
@@ -1537,6 +1617,88 @@ class CutCatMCPHandler:
                 'caption_count': len(new_proj.captions),
                 'revision': new_ed.revision,
             }
+
+        if name == 'list_programmable_templates':
+            from .programmable_templates import list_all_templates
+            tpls = list_all_templates()
+            return {
+                'ok': True,
+                'count': len(tpls),
+                'templates': [t.to_dict() for t in tpls],
+            }
+
+        if name == 'apply_programmable_template':
+            from .programmable_templates import apply_programmable_template
+            tid = str(args.get('template_id') or '').strip()
+            ov = {k: args[k] for k in ('width', 'height', 'flower_text_key') if k in args and args[k] is not None}
+            res = apply_programmable_template(ed, tid, overrides=ov)
+            self._notify()
+            return {'ok': True, **res}
+
+        if name == 'apply_canvas_background':
+            from .clip_creative_configs import CanvasBackgroundConfig
+            cur = getattr(proj, 'canvas_background', None) or CanvasBackgroundConfig()
+            cfg = CanvasBackgroundConfig(
+                mode=str(args.get('mode', cur.mode)),
+                blur_strength=float(args.get('blur_strength', cur.blur_strength)),
+                color_primary=str(args.get('color_primary', cur.color_primary)),
+                color_secondary=str(args.get('color_secondary', cur.color_secondary)),
+                dim_amount=float(args.get('dim_amount', cur.dim_amount)),
+            )
+            ed.set_canvas_background(cfg)
+            self._notify()
+            return {'ok': True, 'canvas_background': cfg.to_dict()}
+
+        if name == 'apply_clip_animation':
+            from .clip_creative_configs import ClipAnimationConfig
+            cid = str(args['clip_id'])
+            cfg = ClipAnimationConfig(
+                in_preset=str(args.get('in_preset', '')),
+                in_duration_frames=int(args.get('in_duration_frames', 15)),
+                out_preset=str(args.get('out_preset', '')),
+                out_duration_frames=int(args.get('out_duration_frames', 15)),
+                combo_preset=str(args.get('combo_preset', '')),
+            )
+            ed.set_clip_animation(cid, cfg)
+            self._notify()
+            return {'ok': True, 'clip_id': cid, 'clip_animation': cfg.to_dict()}
+
+        if name == 'apply_voice_changer':
+            from .clip_creative_configs import VoiceChangerConfig
+            cid = str(args['clip_id'])
+            preset = str(args.get('preset', '') or '')
+            if preset:
+                base = VoiceChangerConfig.from_preset(preset)
+                cfg = VoiceChangerConfig(
+                    preset=base.preset,
+                    pitch_semitones=float(args.get('pitch_semitones', base.pitch_semitones)),
+                    formant_semitones=float(args.get('formant_semitones', base.formant_semitones)),
+                    crispness=float(args.get('crispness', base.crispness)),
+                    robot_mod=float(args.get('robot_mod', base.robot_mod)),
+                )
+            else:
+                cfg = VoiceChangerConfig(
+                    pitch_semitones=float(args.get('pitch_semitones', 0.0)),
+                    formant_semitones=float(args.get('formant_semitones', 0.0)),
+                    crispness=float(args.get('crispness', 0.0)),
+                    robot_mod=float(args.get('robot_mod', 0.0)),
+                )
+            ed.set_clip_voice_changer(cid, cfg)
+            self._notify()
+            return {'ok': True, 'clip_id': cid, 'voice_changer': cfg.to_dict()}
+
+        if name == 'auto_remove_silences':
+            from .ui_audio_mixer import apply_smart_silence_removal
+            cid = str(args['clip_id'])
+            removed = apply_smart_silence_removal(
+                ed,
+                cid,
+                threshold_db=float(args.get('threshold_db', -34.0)),
+                min_silence_sec=float(args.get('min_silence_sec', 0.35)),
+                pad_sec=float(args.get('pad_sec', 0.06)),
+            )
+            self._notify()
+            return {'ok': True, 'clip_id': cid, 'silences_removed': int(removed)}
 
         if name == 'undo':
             ok = ed.undo()

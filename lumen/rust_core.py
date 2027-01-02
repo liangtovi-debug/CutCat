@@ -155,6 +155,54 @@ class _AttachedItemSpanC(ct.Structure):
     ]
 
 
+class _AudioMeterOutC(ct.Structure):
+    _fields_ = [
+        ('peak_l', ct.c_float),
+        ('peak_r', ct.c_float),
+        ('rms_l', ct.c_float),
+        ('rms_r', ct.c_float),
+        ('lufs_m', ct.c_float),
+    ]
+
+
+class _TrackDspParamsC(ct.Structure):
+    _fields_ = [
+        ('gain_db', ct.c_float),
+        ('pan', ct.c_float),
+        ('low_db', ct.c_float),
+        ('mid_db', ct.c_float),
+        ('high_db', ct.c_float),
+        ('gate_thresh_db', ct.c_float),
+        ('comp_thresh_db', ct.c_float),
+        ('comp_ratio', ct.c_float),
+        ('limiter_db', ct.c_float),
+    ]
+
+
+class _PeakBinC(ct.Structure):
+    _fields_ = [
+        ('min_val', ct.c_float),
+        ('max_val', ct.c_float),
+        ('rms', ct.c_float),
+    ]
+
+
+class _SilenceSpanC(ct.Structure):
+    _fields_ = [
+        ('start_sec', ct.c_double),
+        ('end_sec', ct.c_double),
+    ]
+
+
+@dataclass(frozen=True)
+class AudioMeterReading:
+    peak_l: float = 0.0
+    peak_r: float = 0.0
+    rms_l: float = 0.0
+    rms_r: float = 0.0
+    lufs_m: float = -70.0
+
+
 @dataclass(frozen=True)
 class ClipAnimPose:
     dx: float = 0.0
@@ -202,7 +250,7 @@ def _load_rust_lib():
     if not lib_path.is_file() or not receipt_path.is_file():
         return None
     info = json.loads(receipt_path.read_text(encoding='ascii'))
-    if info.get('abi') != 100:
+    if info.get('abi') not in (100, 200):
         return None
     if hashlib.sha256(lib_path.read_bytes()).hexdigest() != info.get('binary_sha256'):
         return None
@@ -210,7 +258,8 @@ def _load_rust_lib():
     lib = ct.CDLL(str(lib_path))
     lib.cc_rust_abi_version.argtypes = []
     lib.cc_rust_abi_version.restype = ct.c_int32
-    if lib.cc_rust_abi_version() != 100:
+    abi_ver = int(lib.cc_rust_abi_version())
+    if abi_ver not in (100, 200):
         return None
 
     lib.cc_rust_fnv1a64.argtypes = [ct.c_char_p, ct.c_size_t]
@@ -273,6 +322,45 @@ def _load_rust_lib():
         ct.POINTER(ct.c_int64),
     ]
     lib.cc_rust_solve_magnetic_attachments.restype = ct.c_int32
+
+    if abi_ver >= 200:
+        lib.cc_rust_process_track_dsp_f32.argtypes = [
+            ct.POINTER(ct.c_float), ct.c_size_t, ct.c_uint32,
+            ct.POINTER(_TrackDspParamsC), ct.POINTER(_AudioMeterOutC),
+        ]
+        lib.cc_rust_process_track_dsp_f32.restype = ct.c_int32
+
+        lib.cc_rust_mix_add_stereo_ramp_f32.argtypes = [
+            ct.POINTER(ct.c_float), ct.POINTER(ct.c_float), ct.c_size_t,
+            ct.c_float, ct.c_float, ct.c_float,
+        ]
+        lib.cc_rust_mix_add_stereo_ramp_f32.restype = ct.c_int32
+
+        lib.cc_rust_apply_volume_envelope_f32.argtypes = [
+            ct.POINTER(ct.c_float), ct.c_size_t, ct.c_uint32, ct.c_double,
+            ct.POINTER(ct.c_double), ct.POINTER(ct.c_float), ct.c_size_t,
+        ]
+        lib.cc_rust_apply_volume_envelope_f32.restype = ct.c_int32
+
+        lib.cc_rust_compute_waveform_peaks_f32.argtypes = [
+            ct.POINTER(ct.c_float), ct.c_size_t, ct.c_size_t, ct.c_size_t,
+            ct.POINTER(_PeakBinC), ct.c_size_t,
+        ]
+        lib.cc_rust_compute_waveform_peaks_f32.restype = ct.c_int64
+
+        lib.cc_rust_detect_silence_ranges_f32.argtypes = [
+            ct.POINTER(ct.c_float), ct.c_size_t, ct.c_size_t, ct.c_uint32,
+            ct.c_float, ct.c_double, ct.c_double,
+            ct.POINTER(_SilenceSpanC), ct.c_size_t,
+        ]
+        lib.cc_rust_detect_silence_ranges_f32.restype = ct.c_int64
+
+        lib.cc_rust_compute_ducking_curve_db_f32.argtypes = [
+            ct.POINTER(ct.c_float), ct.c_size_t, ct.c_size_t, ct.c_uint32,
+            ct.c_float, ct.c_float, ct.c_float, ct.c_float, ct.c_float,
+            ct.POINTER(ct.c_float), ct.c_size_t,
+        ]
+        lib.cc_rust_compute_ducking_curve_db_f32.restype = ct.c_int64
     return lib
 
 
@@ -680,3 +768,237 @@ def rust_solve_magnetic_attachments(
         if rc == 0:
             return [int(out[i]) for i in range(n_it)]
     return [int(st) for _, st, _, _ in attached_items]
+
+
+def rust_process_track_dsp(
+    stereo_f32: np.ndarray,
+    *,
+    sample_rate: int = 48000,
+    gain_db: float = 0.0,
+    pan: float = 0.0,
+    low_db: float = 0.0,
+    mid_db: float = 0.0,
+    high_db: float = 0.0,
+    gate_thresh_db: float = -96.0,
+    comp_thresh_db: float = 0.0,
+    comp_ratio: float = 1.0,
+    limiter_db: float = -0.5,
+) -> tuple[np.ndarray, AudioMeterReading]:
+    """Process `(N, 2)` float32 stereo audio through Rust 3-band EQ, gate, compressor, pan & limiter."""
+    buf = np.ascontiguousarray(stereo_f32, dtype=np.float32).copy()
+    if buf.ndim == 1:
+        buf = np.column_stack([buf, buf])
+    n_frames = int(buf.shape[0])
+    if n_frames == 0:
+        return buf, AudioMeterReading()
+    lib = _load_rust_lib()
+    if lib is not None and hasattr(lib, 'cc_rust_process_track_dsp_f32'):
+        params = _TrackDspParamsC(
+            gain_db=float(gain_db),
+            pan=float(pan),
+            low_db=float(low_db),
+            mid_db=float(mid_db),
+            high_db=float(high_db),
+            gate_thresh_db=float(gate_thresh_db),
+            comp_thresh_db=float(comp_thresh_db),
+            comp_ratio=float(comp_ratio),
+            limiter_db=float(limiter_db),
+        )
+        meter = _AudioMeterOutC()
+        rc = lib.cc_rust_process_track_dsp_f32(
+            buf.ctypes.data_as(ct.POINTER(ct.c_float)),
+            n_frames,
+            int(sample_rate),
+            ct.byref(params),
+            ct.byref(meter),
+        )
+        if rc == 0:
+            return buf, AudioMeterReading(
+                peak_l=float(meter.peak_l),
+                peak_r=float(meter.peak_r),
+                rms_l=float(meter.rms_l),
+                rms_r=float(meter.rms_r),
+                lufs_m=float(meter.lufs_m),
+            )
+    g = float(10.0 ** (max(-60.0, min(24.0, gain_db)) / 20.0))
+    buf = np.clip(buf * g, -0.999, 0.999)
+    pl = float(np.max(np.abs(buf[:, 0])))
+    pr = float(np.max(np.abs(buf[:, 1])))
+    rl = float(np.sqrt(np.mean(buf[:, 0] ** 2)))
+    rr = float(np.sqrt(np.mean(buf[:, 1] ** 2)))
+    ms = max(1e-12, float(np.mean(buf ** 2)) * 2.0)
+    lufs = max(-70.0, min(0.0, -0.691 + 10.0 * math.log10(ms)))
+    return buf, AudioMeterReading(pl, pr, rl, rr, lufs)
+
+
+def rust_mix_add_stereo_ramp(
+    src_stereo: np.ndarray,
+    dst_stereo: np.ndarray,
+    *,
+    gain_start: float = 1.0,
+    gain_end: float = 1.0,
+    pan: float = 0.0,
+) -> None:
+    """In-place add `src_stereo` into `dst_stereo` with smooth gain ramp and equal-power pan."""
+    n = min(int(src_stereo.shape[0]), int(dst_stereo.shape[0]))
+    if n <= 0:
+        return
+    src = np.ascontiguousarray(src_stereo[:n], dtype=np.float32)
+    lib = _load_rust_lib()
+    if lib is not None and hasattr(lib, 'cc_rust_mix_add_stereo_ramp_f32') and dst_stereo.flags['C_CONTIGUOUS']:
+        rc = lib.cc_rust_mix_add_stereo_ramp_f32(
+            src.ctypes.data_as(ct.POINTER(ct.c_float)),
+            dst_stereo.ctypes.data_as(ct.POINTER(ct.c_float)),
+            n,
+            float(gain_start),
+            float(gain_end),
+            float(pan),
+        )
+        if rc == 0:
+            return
+    ramp = np.linspace(float(gain_start), float(gain_end), n, dtype=np.float32)[:, None]
+    dst_stereo[:n] += src * ramp
+
+
+def rust_apply_volume_envelope(
+    stereo_f32: np.ndarray,
+    *,
+    sample_rate: int = 48000,
+    block_start_sec: float = 0.0,
+    key_times_sec: Sequence[float] = (),
+    key_dbs: Sequence[float] = (),
+) -> np.ndarray:
+    """Apply piecewise-linear dB volume keyframes directly in Rust."""
+    buf = np.ascontiguousarray(stereo_f32, dtype=np.float32)
+    n_frames = int(buf.shape[0])
+    n_keys = min(len(key_times_sec), len(key_dbs))
+    if n_frames == 0 or n_keys == 0:
+        return buf
+    lib = _load_rust_lib()
+    if lib is not None and hasattr(lib, 'cc_rust_apply_volume_envelope_f32'):
+        kt = np.ascontiguousarray(key_times_sec[:n_keys], dtype=np.float64)
+        kd = np.ascontiguousarray(key_dbs[:n_keys], dtype=np.float32)
+        rc = lib.cc_rust_apply_volume_envelope_f32(
+            buf.ctypes.data_as(ct.POINTER(ct.c_float)),
+            n_frames,
+            int(sample_rate),
+            float(block_start_sec),
+            kt.ctypes.data_as(ct.POINTER(ct.c_double)),
+            kd.ctypes.data_as(ct.POINTER(ct.c_float)),
+            n_keys,
+        )
+        if rc == 0:
+            return buf
+    ts = block_start_sec + np.arange(n_frames, dtype=np.float64) / max(8000, int(sample_rate))
+    dbs = np.interp(ts, np.asarray(key_times_sec[:n_keys], dtype=np.float64), np.asarray(key_dbs[:n_keys], dtype=np.float64))
+    gains = np.where(dbs <= -59.5, 0.0, 10.0 ** (np.clip(dbs, -60.0, 24.0) / 20.0)).astype(np.float32)
+    buf *= gains[:, None]
+    return buf
+
+
+def rust_compute_waveform_peaks(
+    pcm_f32: np.ndarray,
+    *,
+    channels: int = 2,
+    samples_per_bin: int = 1024,
+) -> np.ndarray:
+    """Compute `(N_bins, 3)` float32 array `[min_val, max_val, rms]` via native Rust."""
+    flat = np.ascontiguousarray(pcm_f32.reshape(-1), dtype=np.float32)
+    ch = max(1, int(channels))
+    spb = max(1, int(samples_per_bin))
+    total_frames = flat.size // ch
+    if total_frames == 0:
+        return np.zeros((0, 3), dtype=np.float32)
+    max_bins = (total_frames + spb - 1) // spb
+    lib = _load_rust_lib()
+    if lib is not None and hasattr(lib, 'cc_rust_compute_waveform_peaks_f32'):
+        out_raw = np.empty((max_bins, 3), dtype=np.float32)
+        written = int(lib.cc_rust_compute_waveform_peaks_f32(
+            flat.ctypes.data_as(ct.POINTER(ct.c_float)),
+            flat.size,
+            ch,
+            spb,
+            out_raw.ctypes.data_as(ct.POINTER(_PeakBinC)),
+            max_bins,
+        ))
+        if written > 0:
+            return out_raw[:written]
+    mono = flat.reshape(total_frames, ch).mean(axis=1)
+    pad = (max_bins * spb) - total_frames
+    if pad > 0:
+        mono = np.pad(mono, (0, pad))
+    blocks = mono.reshape(max_bins, spb)
+    return np.column_stack([blocks.min(axis=1), blocks.max(axis=1), np.sqrt(np.mean(blocks ** 2, axis=1))]).astype(np.float32)
+
+
+def rust_detect_silence_ranges(
+    pcm_f32: np.ndarray,
+    *,
+    channels: int = 2,
+    sample_rate: int = 48000,
+    threshold_db: float = -34.0,
+    min_silence_sec: float = 0.35,
+    pad_sec: float = 0.06,
+    max_spans: int = 4096,
+) -> list[tuple[float, float]]:
+    """Detect silent / breath-pause intervals `(start_sec, end_sec)` via native Rust VAD."""
+    flat = np.ascontiguousarray(pcm_f32.reshape(-1), dtype=np.float32)
+    ch = max(1, int(channels))
+    if flat.size < ch:
+        return []
+    lib = _load_rust_lib()
+    if lib is not None and hasattr(lib, 'cc_rust_detect_silence_ranges_f32'):
+        out_arr = (_SilenceSpanC * max(1, int(max_spans)))()
+        n = int(lib.cc_rust_detect_silence_ranges_f32(
+            flat.ctypes.data_as(ct.POINTER(ct.c_float)),
+            flat.size,
+            ch,
+            int(sample_rate),
+            float(threshold_db),
+            float(min_silence_sec),
+            float(pad_sec),
+            out_arr,
+            int(max_spans),
+        ))
+        return [(float(out_arr[i].start_sec), float(out_arr[i].end_sec)) for i in range(max(0, n))]
+    return []
+
+
+def rust_compute_ducking_curve_db(
+    dialogue_pcm_f32: np.ndarray,
+    *,
+    channels: int = 2,
+    sample_rate: int = 48000,
+    speech_thresh_db: float = -30.0,
+    duck_db: float = -12.0,
+    attack_sec: float = 0.12,
+    release_sec: float = 0.35,
+    step_hz: float = 20.0,
+) -> np.ndarray:
+    """Compute smooth per-step dB auto-ducking curve from dialogue PCM via native Rust."""
+    flat = np.ascontiguousarray(dialogue_pcm_f32.reshape(-1), dtype=np.float32)
+    ch = max(1, int(channels))
+    total_frames = flat.size // ch
+    if total_frames == 0:
+        return np.zeros((0,), dtype=np.float32)
+    hop = max(64, int(round(max(8000, int(sample_rate)) / max(2.0, float(step_hz)))))
+    max_steps = (total_frames + hop - 1) // hop
+    lib = _load_rust_lib()
+    if lib is not None and hasattr(lib, 'cc_rust_compute_ducking_curve_db_f32'):
+        out = np.empty((max_steps,), dtype=np.float32)
+        n = int(lib.cc_rust_compute_ducking_curve_db_f32(
+            flat.ctypes.data_as(ct.POINTER(ct.c_float)),
+            flat.size,
+            ch,
+            int(sample_rate),
+            float(speech_thresh_db),
+            float(duck_db),
+            float(attack_sec),
+            float(release_sec),
+            float(step_hz),
+            out.ctypes.data_as(ct.POINTER(ct.c_float)),
+            max_steps,
+        ))
+        if n > 0:
+            return out[:n]
+    return np.zeros((max_steps,), dtype=np.float32)

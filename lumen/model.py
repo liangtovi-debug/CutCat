@@ -2404,11 +2404,13 @@ class Editor:
             clip = self._clip(clip_id)
             self.guard_track_editable(clip.track)
             mapping = clip.timing
-            src_span = float(mapping.source_out - mapping.source_in)
+            src_span_frac = mapping.source_out - mapping.source_in
+            src_span = float(src_span_frac)
             old_end = clip.end
             if not cleaned:
                 clip.curve_speed_points = ()
-                new_dur = max(1, duration_frames(mapping))
+                candidate_tm = ClipTimeMap(mapping.source_in, mapping.source_out, parse_speed(Fraction(1)))
+                new_dur = max(1, duration_frames(candidate_tm))
             else:
                 pts = list(cleaned)
                 if pts[0][0] > 0.0:
@@ -2416,9 +2418,12 @@ class Editor:
                 if pts[-1][0] < 1.0:
                     pts[-1] = (1.0, pts[-1][1])
                 clip.curve_speed_points = tuple(pts)
-                new_dur = max(1, int(round(rust_curve_speed_duration(pts, src_span))))
+                est_dur = max(1, int(round(rust_curve_speed_duration(pts, src_span))))
+                avg_spd = max(Fraction(1, 4), min(Fraction(4), src_span_frac / Fraction(est_dur))).limit_denominator(1000)
+                candidate_tm = ClipTimeMap(mapping.source_in, mapping.source_out, parse_speed(avg_spd))
+                new_dur = max(1, duration_frames(candidate_tm))
             delta = new_dur - clip.duration
-            if delta > 0 and ripple:
+            if delta > 0:
                 for other in self.project.clips:
                     if other.id != clip.id and other.track == clip.track and other.start >= old_end:
                         other.start += delta
@@ -2426,7 +2431,7 @@ class Editor:
                 for other in self.project.clips:
                     if other.id != clip.id and other.track == clip.track and other.start >= old_end:
                         other.start = max(clip.start + new_dur, other.start + delta)
-            clip.duration = new_dur
+            self._set_clip_timing(clip, candidate_tm)
             clip.fade_in = min(clip.fade_in, clip.duration)
             clip.fade_out = min(clip.fade_out, clip.duration)
             return clip

@@ -4039,7 +4039,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.sentence_movie_button = self._button(tr(ONE_SENTENCE), self.open_sentence_movie)
         self.sentence_movie_button.setObjectName('sentenceMovie')
         self.sentence_movie_button.setProperty('compactTopBar', True)
-        head.addWidget(self.sentence_movie_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.sentence_movie_button.hide()
         self.mascot_toggle_button = self._button('AI 助手' if str(get_locale() or '').lower().startswith('zh') else tr('AI Assistant'), self._toggle_mascot_workspace_panel)
         self.mascot_toggle_button.setObjectName('soundCatChip')
         self.mascot_toggle_button.setProperty('compactTopBar', True)
@@ -4596,6 +4596,7 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.statusBar().addPermanentWidget(self.update_notice_button)
         self.statusBar().showMessage(tr('Start here: import → add to track → select clip → cut or color → build preview → export'))
         self._project_lut_notice()
+        QTimer.singleShot(450, self._maybe_show_first_run_onboarding)
 
     def _on_monitor_zoom_choice(self, *_):
         val = self.monitor_zoom_choice.currentData()
@@ -6370,10 +6371,15 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         editing = QWidget(); edit_layout = QVBoxLayout(editing)
         edit_layout.setContentsMargins(0, 0, 0, 0)
         from .ui_inline_creative_panels import InlineCanvasBackgroundCard, InlineClipAnimationCard
+        from .ui_curve_graph_editors import InlineBezierGraphCard, InlineSpeedRampCurveCard
         self.inline_canvas_bg_card = InlineCanvasBackgroundCard(self)
         self.inline_clip_anim_card = InlineClipAnimationCard(self)
+        self.inline_speed_ramp_card = InlineSpeedRampCurveCard(self)
+        self.inline_bezier_graph_card = InlineBezierGraphCard(self)
         edit_layout.addWidget(self.inline_canvas_bg_card)
         edit_layout.addWidget(self.inline_clip_anim_card)
+        edit_layout.addWidget(self.inline_speed_ramp_card)
+        edit_layout.addWidget(self.inline_bezier_graph_card)
         edit_layout.addWidget(timing)
         edit_layout.addWidget(self.build_transform_controls())
         edit_layout.addWidget(self.build_stabilization_controls())
@@ -6977,6 +6983,12 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         from .ui_inline_creative_panels import InlineVoiceChangerCard
         self.inline_voice_changer_card = InlineVoiceChangerCard(self)
         aform.addRow(self.inline_voice_changer_card)
+        _zh_a = str(get_locale() or '').lower().startswith('zh')
+        self.realtime_mixer_btn = self._button(
+            '🎛️ 实时多轨调音台 · Rust 静音剪除 / 自动闪避…' if _zh_a else tr('Real-Time Multi-Track Mixer & Rust VAD…'),
+            self.open_realtime_audio_mixer_dialog,
+        )
+        aform.addRow(self.realtime_mixer_btn)
         layout.addWidget(audio)
         layout.addStretch()
         return scroll
@@ -7167,6 +7179,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('Pro Audio Envelope, 5.1 Surround, Voice Isolation & HTML Client Review…'), lambda: self.open_audio_review_wave13_dialog(3))
         menus['File'].addAction(_ui_icon('icon-folder-plus.svg'), tr('Project Template Hub (12 Blueprints) & CinemaDNG RAW Lab…'), lambda: self.open_wave14_pro_lab_dialog(4))
         menus['File'].addAction(_ui_icon('icon-export.svg'), tr('One-Click Multi-Platform Publish Kit (MP4 + Covers + SRT + Chapters)…'), self.open_publish_kit_dialog)
+        _zh_f = str(get_locale() or '').lower().startswith('zh')
+        menus['File'].addAction(_ui_icon('icon-export.svg'), '⚡ 全 GPU + 硬件编码极速导出 MP4…' if _zh_f else tr('Full-GPU Hardware-Accelerated Fast Export MP4…'), self.export_gpu_fast_dialog)
         menus['File'].addAction(_ui_icon('icon-delete.svg'), tr('Remove all unused project media'), self.clean_unused_media_ui)
 
         menus['Edit'].addSeparator()
@@ -7259,6 +7273,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_SENTENCE) + '…', self.open_sentence_movie)
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr(ONE_CLICK) + '…', self.make_one_click_movie)
+        _zh_ai = str(get_locale() or '').lower().startswith('zh')
+        ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), '✨ 创作生态中心（模板 / BYOK 生成 / 手机传素材 / MCP 一键接入）…' if _zh_ai else tr('Creator Ecosystem Hub (Templates / BYOK / Mobile Drop / MCP)…'), lambda: self.open_studio_growth_hub(0))
+        ai_menu.addAction(_ui_icon('icon-tab-sound.svg'), '📱 手机局域网扫码传素材（零云端）…' if _zh_ai else tr('Mobile Wi-Fi QR Media Drop (Zero-Cloud)…'), lambda: self.open_studio_growth_hub(2))
+        ai_menu.addAction(_ui_icon('icon-export.svg'), '🚀 多平台发布预设与双语字幕助手…' if _zh_ai else tr('Platform Publish Presets & Bilingual Subtitles…'), lambda: self.open_studio_growth_hub(3))
+        ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), '🔌 MCP 34 工具一键接入中心…' if _zh_ai else tr('MCP 34-Tool One-Click Integration Hub…'), lambda: self.open_studio_growth_hub(4))
         ai_menu.addAction(_ui_icon('icon-tab-ai.svg'), tr('Beauty & Atmosphere Auto-Edit Studio (Previewable Plan)…'), self.open_auto_movie_studio_dialog)
         ai_menu.addSeparator()
         ai_menu.addAction(_ui_icon('icon-tab-sound.svg'), tr('Detect music beats…'), self.detect_beats_for_selected_clip)
@@ -7362,6 +7381,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         for view in (self.caption_list, self.overlay_list, self.effect_list):
             view.currentItemChanged.connect(lambda *_: self.shortcuts.update_enabled())
         helpmenu = self.menuBar().addMenu(tr('Help'))
+        _zh_h = str(get_locale() or '').lower().startswith('zh')
+        self.onboarding_wizard_action = QAction(
+            '首次配置与新手引导向导…' if _zh_h else tr('First-Run Setup & Onboarding Guide…'),
+            self,
+        )
+        self.onboarding_wizard_action.triggered.connect(self.open_onboarding_wizard)
+        helpmenu.addAction(self.onboarding_wizard_action)
         from .ui_ffmpeg_setup import open_ffmpeg_setup
         self.ffmpeg_setup_action = QAction(tr('FFmpeg Environment & Guided Setup…'), self)
         self.ffmpeg_setup_action.triggered.connect(lambda: open_ffmpeg_setup(self))
@@ -8301,6 +8327,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.inline_canvas_bg_card.sync_from_project()
         if hasattr(self, 'inline_clip_anim_card'):
             self.inline_clip_anim_card.sync_clip(c)
+        if hasattr(self, 'inline_speed_ramp_card'):
+            self.inline_speed_ramp_card.sync_clip(c)
         if hasattr(self, 'inline_voice_changer_card'):
             self.inline_voice_changer_card.sync_clip(c)
         if hasattr(self, 'audio_panel'):
@@ -10418,6 +10446,44 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return
         vis = bool(self.mascot_toggle_button.isChecked())
         panel.setVisible(vis)
+
+    def open_realtime_audio_mixer_dialog(self):
+        from .ui_audio_mixer import MultiTrackAudioMixerDialog
+        dlg = MultiTrackAudioMixerDialog(self, parent=self)
+        dlg.exec()
+
+    def open_studio_growth_hub(self, initial_tab: int = 0):
+        from .ui_studio_growth_hub import StudioGrowthHubDialog
+        dlg = StudioGrowthHubDialog(self, initial_tab=initial_tab, parent=self)
+        dlg.exec()
+
+    def open_onboarding_wizard(self):
+        from .ui_onboarding_wizard import FirstRunOnboardingWizard
+        dlg = FirstRunOnboardingWizard(self, parent=self)
+        dlg.exec()
+
+    def export_gpu_fast_dialog(self):
+        from PySide6.QtWidgets import QFileDialog
+        from .gpu_export_pipeline import export_project_gpu_fast
+        if not self.project.clips:
+            self.statusBar().showMessage(tr('Add at least one clip to the timeline before exporting.'), 4000)
+            return
+        out_path, _ = QFileDialog.getSaveFileName(self, '全 GPU 硬件极速导出 MP4', 'CutCat_GPU_Fast.mp4', 'MP4 Video (*.mp4)')
+        if not out_path:
+            return
+        rep = export_project_gpu_fast(self.project, out_path, prefer_hardware_encoder=True)
+        self.statusBar().showMessage(
+            f'⚡ GPU 极速导出完成：{rep.output_path.name}（{rep.encoder_used} · {rep.fps_achieved:.1f} fps · {rep.elapsed_sec:.2f}s）',
+            8000,
+        )
+
+    def _maybe_show_first_run_onboarding(self):
+        if getattr(self, 'closing', False) or not self.isVisible():
+            return
+        from .ui_onboarding_wizard import FirstRunOnboardingWizard, should_auto_show_onboarding
+        if should_auto_show_onboarding(getattr(self, 'settings', None)):
+            dlg = FirstRunOnboardingWizard(self, parent=self)
+            dlg.exec()
 
     @staticmethod
     def _mascot_stage_for_job_kind(kind: str) -> str:

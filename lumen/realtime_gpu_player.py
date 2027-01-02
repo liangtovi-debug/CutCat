@@ -543,7 +543,49 @@ class RealtimeNativeGpuEngine:
         )
         return self._offscreen_comp.composite_graph(graph, target_fbo=None, readback=True)
 
+    def prefetch_upcoming(self, project, start_frame: int, *, count: int = 4, max_preview_dim: int = 1920) -> None:
+        """Warm the bounded LRU decoder ring on a background worker (zero GUI stalls, zero OOM)."""
+        if project is None or count <= 0:
+            return
+        if not hasattr(self, '_prefetch_pool'):
+            from concurrent.futures import ThreadPoolExecutor
+            self._prefetch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cutcat-prefetch')
+            self._prefetch_busy = threading.Event()
+        if self._prefetch_busy.is_set():
+            return
+        fps = max(1.0, float(project.fps))
+        media_by_id = {m.id: m for m in getattr(project, 'media', ())}
+        jobs: list[tuple[str, float]] = []
+        for f in range(int(start_frame), min(int(project.duration_frames), int(start_frame) + int(count))):
+            for c in getattr(project, 'clips', ()):
+                if project.is_video_track(c.track) and getattr(c, 'enabled', True) and c.start <= f < c.end:
+                    m = media_by_id.get(c.media_id)
+                    if m is not None and getattr(m, 'has_video', False) and not getattr(m, 'compound_id', ''):
+                        jobs.append((str(m.path), compute_clip_source_time_sec(c, int(f - c.start), fps)))
+        if not jobs:
+            return
+        self._prefetch_busy.set()
+
+        def _worker():
+            try:
+                for path_str, t_sec in jobs[:8]:
+                    self._decoder.decode_rgba_at(path_str, t_sec, max_dim=max_preview_dim)
+            except Exception:
+                pass
+            finally:
+                self._prefetch_busy.clear()
+
+        try:
+            self._prefetch_pool.submit(_worker)
+        except RuntimeError:
+            self._prefetch_busy.clear()
+
     def close(self) -> None:
+        if hasattr(self, '_prefetch_pool'):
+            try:
+                self._prefetch_pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
         self._decoder.close()
         if self._offscreen_comp is not None:
             self._offscreen_comp.destroy()

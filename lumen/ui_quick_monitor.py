@@ -204,11 +204,33 @@ class QuickMonitor(QObject):
         self.last_frame = None
         self.check_at = 0.
         self._native_gpu_engine = None
+        self._native_audio_bridge = None
         self._native_gpu_play_active = False
         self._native_gpu_play_t0 = 0.0
         self._native_gpu_play_f0 = 0
         self._native_gpu_play_last_f = -1
         window.sound_audition.changed.connect(self._audition_changed)
+
+    def _ensure_native_audio_bridge(self):
+        if self._native_audio_bridge is None:
+            from .realtime_audio_player import RealtimeAudioPlaybackBridge
+            bridge = RealtimeAudioPlaybackBridge(self)
+            bridge.meter_updated.connect(self._on_native_audio_meter)
+            self._native_audio_bridge = bridge
+        return self._native_audio_bridge
+
+    def _on_native_audio_meter(self, reading) -> None:
+        w = self.window
+        meter = getattr(w, 'audio_meter', None)
+        if meter is None:
+            return
+        try:
+            if hasattr(meter, 'set_levels'):
+                meter.set_levels(float(reading.peak_l), float(reading.peak_r), lufs_m=float(reading.lufs_m))
+            elif hasattr(meter, 'update_levels'):
+                meter.update_levels(float(reading.peak_l), float(reading.peak_r))
+        except Exception:
+            pass
 
     def _ensure_native_gpu_engine(self):
         if self._native_gpu_engine is None:
@@ -276,7 +298,20 @@ class QuickMonitor(QObject):
                 graph.overlay_rgba_u8 = overlay_rgba
                 graph.overlay_premultiplied = True
                 graph.overlay_flip_y = False
-            return bool(w.video.submit_gpu_frame_graph(graph, int(frame)))
+            ok = bool(w.video.submit_gpu_frame_graph(graph, int(frame)))
+            sec = getattr(w, 'secondary_monitor', None)
+            if ok and sec is not None and sec.isVisible():
+                gpu = getattr(w.video, '_gpu_surface', None)
+                if gpu is not None and gpu.isVisible():
+                    try:
+                        img = gpu.grabFramebuffer()
+                        if not img.isNull():
+                            from .color_scopes import analyze_qimage
+                            sdata = analyze_qimage(img)
+                            sec.sync_image(img, kind='final', frame=int(frame), data=sdata, pending=False)
+                    except Exception:
+                        pass
+            return ok
         except Exception:
             return False
 
@@ -295,8 +330,15 @@ class QuickMonitor(QObject):
         self._native_gpu_play_f0 = int(start_frame)
         self._native_gpu_play_last_f = -1
         self.last_frame = int(start_frame)
+        try:
+            audio_bridge = self._ensure_native_audio_bridge()
+            vol = float(getattr(w, 'audio_output_volume', lambda: 1.0)()) if callable(getattr(w, 'audio_output_volume', None)) else 1.0
+            muted = bool(getattr(w, 'audio_output_muted', lambda: False)()) if callable(getattr(w, 'audio_output_muted', None)) else False
+            audio_bridge.start(w.project, int(start_frame), volume=vol, muted=muted)
+        except Exception:
+            pass
         w.play_button.setText(tr('Pause'))
-        w.preview_label.setText(tr('Zero-copy GPU + Rust realtime playback'))
+        w.preview_label.setText(tr('Zero-copy GPU + Rust A/V synchronized playback'))
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.setInterval(8)
         self.timer.start()
@@ -306,8 +348,12 @@ class QuickMonitor(QObject):
     def _native_gpu_play_tick(self) -> None:
         w = self.window
         fps = max(1.0, float(w.project.fps))
-        elapsed = max(0.0, monotonic() - self._native_gpu_play_t0)
-        target = self._native_gpu_play_f0 + int(math.floor(elapsed * fps))
+        bridge = self._native_audio_bridge
+        if bridge is not None and bridge.is_active:
+            target = int(math.floor(bridge.current_playhead_sec() * fps))
+        else:
+            elapsed = max(0.0, monotonic() - self._native_gpu_play_t0)
+            target = self._native_gpu_play_f0 + int(math.floor(elapsed * fps))
         if target >= w.project.duration_frames:
             self.stop(keep_picture=True)
             w.preview_label.setText(tr('Playback finished.'))
@@ -318,6 +364,8 @@ class QuickMonitor(QObject):
             self.last_frame = target
             w.display_playhead(target)
             self._try_native_gpu_present(target, bypass=(w.preview_mode == 'bypass'))
+            if self._native_gpu_engine is not None and hasattr(self._native_gpu_engine, 'prefetch_upcoming'):
+                self._native_gpu_engine.prefetch_upcoming(w.project, target + 1, count=4)
 
     def _context(self):
         w = self.window
@@ -483,6 +531,8 @@ class QuickMonitor(QObject):
             return
         was_active = self.active
         self._native_gpu_play_active = False
+        if self._native_audio_bridge is not None:
+            self._native_audio_bridge.stop()
         if self.live is not None:
             live, self.live = self.live, None
             live.close()

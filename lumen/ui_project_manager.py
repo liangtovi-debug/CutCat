@@ -701,7 +701,7 @@ ProjectSpecDialog = _NewProjectDialog
 
 
 class ProjectManagerDialog(QDialog):
-    """DaVinci Resolve-style visual Project Manager for CutCat Studio."""
+    """Studio-grade visual Project Manager for CutCat Studio."""
 
     def __init__(
         self,

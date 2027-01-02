@@ -10,6 +10,7 @@ Features:
 """
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -38,11 +39,12 @@ class MascotWidget(QWidget):
         self._cur_seq: LoadedSequence | None = None
         self._cur_idx: int = 0
         self._cur_image: QImage | None = None
+        self._seq_start: float = time.monotonic()
 
-        # Double-buffered 250 ms crossfade state
+        # Double-buffered 300 ms cubic-eased crossfade state
         self._prev_image: QImage | None = None
         self._fade_start: float = 0.0
-        self._fade_dur_sec: float = max(0.05, self._loader.transition_ms / 1000.0)
+        self._fade_dur_sec: float = max(0.08, self._loader.transition_ms / 1000.0)
         self._fading: bool = False
 
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -53,7 +55,8 @@ class MascotWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(42)  # 24 fps
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(16)  # 60Hz paced clock-locked 30fps presentation
         self._timer.timeout.connect(self._on_tick)
 
         self._load_state_media('idle', crossfade=False)
@@ -174,7 +177,8 @@ class MascotWidget(QWidget):
         else:
             self._cur_seq = seq
             self._cur_image = seq.frames[0]
-            self._timer.setInterval(max(16, int(round(1000.0 / max(1, seq.fps)))))
+            self._seq_start = time.monotonic()
+            self._timer.setInterval(16)
             self._timer.start()
 
         if crossfade and old_img is not None and not old_img.isNull():
@@ -199,8 +203,10 @@ class MascotWidget(QWidget):
                     return
 
         if self._cur_seq is not None and len(self._cur_seq.frames) > 1 and not self._reduced_motion and self._animation_enabled:
-            self._cur_idx += 1
-            if self._cur_idx >= len(self._cur_seq.frames):
+            n_frames = len(self._cur_seq.frames)
+            elapsed = max(0.0, now - self._seq_start)
+            raw_idx = int(math.floor(elapsed * max(1, self._cur_seq.fps)))
+            if raw_idx >= n_frames:
                 if self._phase == 'enter':
                     spec = self._loader.specs.get(self._state)
                     if spec is not None and spec.loop_path is not None:
@@ -209,12 +215,13 @@ class MascotWidget(QWidget):
                         if loop_seq is not None and loop_seq.frames:
                             self._cur_seq = loop_seq
                             self._cur_idx = 0
+                            self._seq_start = now
                             self._cur_image = loop_seq.frames[0]
                         else:
-                            self._cur_idx = len(self._cur_seq.frames) - 1
+                            self._cur_idx = n_frames - 1
                             self._timer.stop()
                     else:
-                        self._cur_idx = len(self._cur_seq.frames) - 1
+                        self._cur_idx = n_frames - 1
                         finished = self._state
                         self.enter_animation_finished.emit(finished)
                         if spec is not None and spec.then_state:
@@ -222,8 +229,18 @@ class MascotWidget(QWidget):
                             return
                         self._timer.stop()
                 else:
-                    self._cur_idx = 0
-            self._cur_image = self._cur_seq.frames[self._cur_idx]
+                    new_idx = raw_idx % n_frames
+                    if new_idx != self._cur_idx or self._fading:
+                        self._cur_idx = new_idx
+                        self._cur_image = self._cur_seq.frames[self._cur_idx]
+                        self.update()
+                    return
+            else:
+                if raw_idx != self._cur_idx or self._fading:
+                    self._cur_idx = raw_idx
+                    self._cur_image = self._cur_seq.frames[self._cur_idx]
+                    self.update()
+                return
         self.update()
 
     def _draw_rect(self) -> QRectF:

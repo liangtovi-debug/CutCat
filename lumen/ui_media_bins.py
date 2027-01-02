@@ -337,6 +337,9 @@ class MediaBinsMixin:
             tuple((m.id, m.name, m.path, m.duration, m.width, m.height,
                    m.has_video, m.has_audio, getattr(m, 'compound_id', ''))
                   for m in self.project.media),
+            tuple((entry.id, entry.name, entry.media_id, entry.in_num, entry.in_den,
+                   entry.out_num, entry.out_den, entry.capture_fps_num, entry.capture_fps_den)
+                  for entry in self.project.source_ranges),
             tuple((b.id, b.name, b.parent_id) for b in self.project.media_bins),
             tuple(sorted(self.project.media_bin_ids.items())),
         )

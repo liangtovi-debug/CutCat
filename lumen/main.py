@@ -135,6 +135,8 @@ def main(argv=None):
         print(json.dumps({'h264_components_listed': h264_listed, **asdict(report)}, ensure_ascii=True))
         return 0 if h264_listed else 2
     from .branding import display_name
+    from .crash_diagnostics import install_crash_handlers, mark_clean_shutdown, consume_pending_crash_notice
+    install_crash_handlers()
     # Must run before importing/constructing QApplication.  macOS defaults to
     # the safe bridge-off mode, with an explicit environment opt-in for users
     # who require native VoiceOver support.
@@ -171,8 +173,13 @@ def main(argv=None):
     if instance_guard is not None:
         instance_guard.attach_window(window)
         app.aboutToQuit.connect(instance_guard.release)
+    app.aboutToQuit.connect(mark_clean_shutdown)
     app.setApplicationDisplayName(display_name())
     window.show()
+    prior_crash = consume_pending_crash_notice()
+    if prior_crash and os.environ.get('CUTCAT_SKIP_CRASH_PROMPT') != '1':
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(450, lambda n=prior_crash: window.original.open_stability_diagnostics_dialog(2, prior_crash_notice=n))
     if os.environ.get('CUTCAT_SKIP_PROJECT_MANAGER') != '1':
         cli_project = next((a for a in args[1:] if a.lower().endswith('.lumen') and Path(a).is_file()), None)
         from PySide6.QtCore import QTimer

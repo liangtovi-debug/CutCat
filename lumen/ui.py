@@ -7245,10 +7245,38 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.desktop_install_action = QAction(tr('Install Desktop Shortcuts & .lumen File Association…'), self)
         self.desktop_install_action.triggered.connect(self.install_desktop_integration_ui)
         helpmenu.addAction(self.desktop_install_action)
+        self.stability_hub_action = QAction(tr('Commercial Stability, Native Engine & Diagnostics Hub…'), self)
+        self.stability_hub_action.triggered.connect(lambda: self.open_stability_diagnostics_dialog(0))
+        helpmenu.addAction(self.stability_hub_action)
+        self.snapshot_vault_action = QAction(tr('Project Read-Only Snapshots & Integrity Recovery…'), self)
+        self.snapshot_vault_action.triggered.connect(lambda: self.open_stability_diagnostics_dialog(1))
+        menus['File'].addAction(self.snapshot_vault_action)
         helpmenu.addSeparator()
         action = QAction(tr('What this build supports'), self)
         action.triggered.connect(self.show_help)
         helpmenu.addAction(action)
+        self._init_session_watchdog()
+
+    def _init_session_watchdog(self):
+        from .session_watchdog import get_session_watchdog
+        wd = get_session_watchdog()
+        def _trim_window_caches(aggressive: bool):
+            try:
+                if hasattr(self, 'preview_paths') and len(self.preview_paths) > (0 if aggressive else 16):
+                    self.preview_paths.clear()
+                if aggressive and hasattr(self, 'timeline') and hasattr(self.timeline, '_thumb_cache'):
+                    self.timeline._thumb_cache.clear()
+            except Exception:
+                pass
+        wd.register_trim_callback(f'main_window_{id(self)}', _trim_window_caches)
+        self._watchdog_timer = QTimer(self)
+        self._watchdog_timer.setInterval(60_000)
+        self._watchdog_timer.timeout.connect(lambda: wd.sample_and_maintain(force_hygiene=False))
+        self._watchdog_timer.start()
+
+    def open_stability_diagnostics_dialog(self, initial_tab: int = 0, prior_crash_notice: dict | None = None):
+        from .ui_stability_hub import open_stability_diagnostics_dialog
+        open_stability_diagnostics_dialog(self, initial_tab=initial_tab, prior_crash_notice=prior_crash_notice)
 
     def toggle_snapping(self, *_):
         self.timeline.snapping_enabled = not self.timeline.snapping_enabled
@@ -10778,9 +10806,19 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return False
         try:
             project = Project.load(path)
-        except Exception as exc:
-            QMessageBox.warning(self, tr('Could not open project'), tr_error(exc))
-            return False
+        except Exception as primary_exc:
+            try:
+                from .project_contract import load_project_with_contract
+                project, mig_rep = load_project_with_contract(path)
+                if mig_rep.migrated:
+                    self.statusBar().showMessage(
+                        tr('Migrated legacy project v{src} → v{dst} (original archived read-only).',
+                           src=mig_rep.source_version, dst=mig_rep.target_version),
+                        8000,
+                    )
+            except Exception:
+                QMessageBox.warning(self, tr('Could not open project'), tr_error(primary_exc))
+                return False
         self.cancel_range_preview(close=True)
         self.cancel_clip_clipboard_work(close=True)
         self.cancel_source_audio_separation_work(close=True)
@@ -10874,6 +10912,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.project_path = path
             self.dirty = False
             self.recovery_saved()
+            try:
+                from .project_contract import ProjectSnapshotVault
+                ProjectSnapshotVault(path).create_snapshot(path.read_bytes(), reason='save')
+            except Exception:
+                pass
             try:
                 self.record_current_project_in_library(mark_opened=False)
             except OSError:

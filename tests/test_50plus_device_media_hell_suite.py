@@ -87,6 +87,8 @@ def test_54_device_real_media_hell_smoke_regression(tmp_path: Path):
                 failures.append(f'{prof.id}: has_audio={m.has_audio} expected {prof.expect_audio}')
             if m.duration < prof.min_duration_sec:
                 failures.append(f'{prof.id}: duration={m.duration:.2f}s < {prof.min_duration_sec:.2f}s')
+            if prof.id == '41_conference_2h_7200s_mp4':
+                conf_2h_mp4 = m
 
             # Verify native C media graph can open & decode video profiles (including VFR/10-bit/broken MKV/2h!)
             if prof.expect_video and native_g.is_ready:
@@ -102,8 +104,6 @@ def test_54_device_real_media_hell_smoke_regression(tmp_path: Path):
                         assert native_g.seek_seconds(h.stream_id, 7190.0)
                         f_end = native_g.decode_rgb_frame(h.stream_id)
                         assert f_end is not None and f_end.shape[0] > 0
-                        if prof.id == '41_conference_2h_7200s_mp4':
-                            conf_2h_mp4 = m
                     else:
                         fr = native_g.decode_rgb_frame(h.stream_id)
                         if fr is None or fr.shape[0] <= 0:

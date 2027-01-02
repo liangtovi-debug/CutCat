@@ -407,6 +407,16 @@ class RenderEngine:
         from .live_fx_stack import LiveFxStack, apply_live_fx_stack_rgb
         live_fx_spec = getattr(clip, 'live_fx_stack', None)
         live_fx_active = isinstance(live_fx_spec, LiveFxStack) and live_fx_spec.has_active_nodes()
+        from .clip_creative_configs import (
+            CanvasBackgroundConfig, ClipAnimationConfig,
+            render_canvas_background_rgb, apply_clip_animation_rgb,
+        )
+        cbg_spec = getattr(project, 'canvas_background', None)
+        cbg_active = isinstance(cbg_spec, CanvasBackgroundConfig) and not cbg_spec.is_default()
+        anim_spec = getattr(clip, 'clip_animation', None)
+        anim_active = isinstance(anim_spec, ClipAnimationConfig) and not anim_spec.is_default()
+        curve_speed_pts = tuple(getattr(clip, 'curve_speed_points', ()) or ())
+        is_reversed = bool(getattr(clip, 'reversed', False))
         from .foreground_matting import cutout_spans
         cutouts = cutout_spans(project, clip)
         if beauty_active:
@@ -415,6 +425,14 @@ class RenderEngine:
             fingerprint.append(('cinema-optics-v1', optics_spec.to_dict()))
         if live_fx_active:
             fingerprint.append(('live-fx-stack-v1', live_fx_spec.to_dict()))
+        if cbg_active:
+            fingerprint.append(('canvas-bg-v1', cbg_spec.to_dict(), media.width, media.height))
+        if anim_active:
+            fingerprint.append(('clip-anim-v1', anim_spec.to_dict()))
+        if curve_speed_pts:
+            fingerprint.append(('curve-speed-rust-v1', list(curve_speed_pts)))
+        if is_reversed:
+            fingerprint.append(('clip-reversed-v1', True))
         if cutouts:
             from .foreground_matting import model_path
             model = model_path()
@@ -432,7 +450,8 @@ class RenderEngine:
                 rate = f'{project.fps_num}/{project.fps_den}'
                 mapping = clip.timing
                 legacy = (stabilization is None and mapping.speed == 1 and mapping.source_in.denominator == 1
-                          and mapping.source_out - mapping.source_in == clip.duration)
+                          and mapping.source_out - mapping.source_in == clip.duration
+                          and not curve_speed_pts and not is_reversed)
                 sample_indices = None
                 bridge_options = {'preserve_decoded_frames': True} if exact_video_frames else {}
                 if exact_video_frames and legacy:
@@ -469,6 +488,36 @@ class RenderEngine:
                                     'setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0']
                         if frame_window is not None:
                             temporal += [f'trim=start_frame={first}:end_frame={end}', 'setpts=PTS-STARTPTS']
+                elif curve_speed_pts and len(curve_speed_pts) >= 2:
+                    from .rust_core import rust_curve_speed_map_times
+                    src_in_f = float(mapping.source_in)
+                    src_out_f = float(mapping.source_out)
+                    src_span_f = max(1.0, src_out_f - src_in_f)
+                    q_times = np.arange(first, end, dtype=np.float64) / fps
+                    _, src_sec_arr, _ = rust_curve_speed_map_times(curve_speed_pts, src_span_f / fps, q_times)
+                    raw_idx = [
+                        max(0, int(math.floor(src_in_f + min(src_span_f - 1e-4, float(s) * fps))))
+                        for s in src_sec_arr
+                    ]
+                    if is_reversed:
+                        hi_src = max(1, int(math.ceil(src_out_f)))
+                        temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
+                                    f'trim=end_frame={hi_src}', 'reverse', 'setpts=PTS-STARTPTS']
+                        sample_indices = (max(0, hi_src - 1 - i) for i in raw_idx)
+                    else:
+                        last = max(raw_idx, default=0)
+                        temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
+                                    f'trim=end_frame={last + 1}']
+                        sample_indices = iter(raw_idx)
+                elif is_reversed:
+                    origin = max(0, int(math.floor(mapping.source_in)))
+                    last = max(origin + 1, int(math.ceil(mapping.source_out)))
+                    temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
+                                f'trim=start_frame={origin}:end_frame={last}', 'reverse', 'setpts=PTS-STARTPTS']
+                    if frame_window is not None or mapping.speed != 1:
+                        rev_len = max(1, last - origin)
+                        sample_indices = (min(rev_len - 1, int(math.floor(k * float(mapping.speed))))
+                                          for k in range(first, end))
                 else:
                     # Normalize once from the source origin, then sample exact
                     # floor(O+kR). Decode bounded streaming context, no full clip
@@ -578,6 +627,50 @@ class RenderEngine:
                             return out_u8.astype(_np.float32) * _np.float32(1.0 / 255.0)
                         return apply_live_fx_stack_rgb(res, _stk, frame_idx=idx, fps=_fps, total_frames=_tot)
                     bridge_options['post_grade_transform'] = _with_live_fx
+                if cbg_active or anim_active:
+                    prev_post3 = bridge_options.get('post_grade_transform')
+                    _cbg = cbg_spec if cbg_active else None
+                    _anim = anim_spec if anim_active else None
+                    _fps_ca = float(project.fps_num / max(1, project.fps_den))
+                    _tot_ca = max(1, int(clip.duration))
+                    _mw = max(1, int(media.width or project.width))
+                    _mh = max(1, int(media.height or project.height))
+                    _pw, _ph = int(project.width), int(project.height)
+                    _fit_scale = min(_pw / _mw, _ph / _mh)
+                    _fw = max(2, min(_pw, int(round(_mw * _fit_scale))))
+                    _fh = max(2, min(_ph, int(round(_mh * _fit_scale))))
+                    _ox = max(0, (_pw - _fw) // 2)
+                    _oy = max(0, (_ph - _fh) // 2)
+                    _ca_cnt = [int(first)]
+
+                    def _with_canvas_and_anim(
+                        frame_rgb,
+                        _prev=prev_post3, _bg_cfg=_cbg, _an_cfg=_anim,
+                        _f_fps=_fps_ca, _f_tot=_tot_ca, _cnt=_ca_cnt,
+                        _ox=_ox, _oy=_oy, _fw=_fw, _fh=_fh, _pw=_pw, _ph=_ph,
+                    ):
+                        import numpy as _np
+                        res = _prev(frame_rgb) if _prev is not None else frame_rgb
+                        idx = _cnt[0]
+                        _cnt[0] = idx + 1
+                        was_float = res.dtype != _np.uint8
+                        u8 = _np.clip(_np.rint(res * _np.float32(255.0)), 0.0, 255.0).astype(_np.uint8) if was_float else res
+                        bg_img = None
+                        if _bg_cfg is not None:
+                            active_pic = u8[_oy:_oy + _fh, _ox:_ox + _fw]
+                            bg_img = render_canvas_background_rgb(active_pic, _pw, _ph, _bg_cfg)
+                            merged = bg_img.copy()
+                            merged[_oy:_oy + _fh, _ox:_ox + _fw] = active_pic
+                            u8 = merged
+                        if _an_cfg is not None:
+                            u8 = apply_clip_animation_rgb(
+                                u8, _an_cfg,
+                                local_frame=idx, total_frames=_f_tot, fps=_f_fps,
+                                backdrop_rgb_u8=bg_img,
+                            )
+                        return (u8.astype(_np.float32) * _np.float32(1.0 / 255.0)) if was_float else u8
+
+                    bridge_options['post_grade_transform'] = _with_canvas_and_anim
                 if cutouts:
                     from .foreground_matting import portrait_alpha_transform
                     bridge_options['alpha_transform'] = portrait_alpha_transform(cutouts, cancel)
@@ -1015,6 +1108,27 @@ class RenderEngine:
                         len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs)
                     )
                     inputs += mask_args
+        from .rust_audio_export import clip_needs_rust_audio, materialize_rust_audio_wav
+        rust_audio_inputs: dict[int, int] = {}
+        for index, clip in enumerate(clips):
+            m = checked[clip.media_id]
+            if (getattr(clip, 'enabled', True)
+                    and clip_emits_source_audio(clip, m)
+                    and clip_needs_rust_audio(clip)):
+                check_cancel()
+                wav_path = materialize_rust_audio_wav(
+                    source_snapshots.get(clip.media_id, m.path),
+                    clip,
+                    project.fps,
+                    Path(self._cache_dir.name),
+                    audio_offset=m.audio_offset,
+                    timeout=self.timeout,
+                )
+                rust_audio_inputs[index] = (
+                    len(clips) + len(graded_inputs) + len(prepared_transitions)
+                    + len(bezier_mask_inputs) + len(rust_audio_inputs)
+                )
+                inputs += ['-protocol_whitelist', 'file,pipe', '-vn', '-sn', '-dn', '-i', str(wav_path)]
         video = 'base'
         audio = []
         split_source_sizes = {}
@@ -1224,10 +1338,46 @@ class RenderEngine:
                     overlay_format = 'format=yuv422p10:' if profile.high_bit else ''
                     graph += [f'[{video}][v{index}]overlay={overlay_format}eof_action=pass:repeatlast=0:shortest=0:enable=\'{gate}\'[{next_video}]']
                 video = next_video
-            fragment = audio_mix.clip_fragment(index, m)
-            if fragment is not None:
-                graph += [fragment.fragment]
-                audio += [fragment.label]
+            if index in rust_audio_inputs:
+                from .audio_timing import SAMPLE_RATE as _A_SR
+                from .timing import sample_boundary as _sbound
+                in_idx = rust_audio_inputs[index]
+                a_start_s = _sbound(clip.start, project.fps, _A_SR)
+                a_end_s = _sbound(clip.end, project.fps, _A_SR)
+                a_count = max(1, int(a_end_s - a_start_s))
+                af = [
+                    'asetpts=PTS-STARTPTS',
+                    'aformat=sample_fmts=fltp:channel_layouts=stereo',
+                    f'atrim=start_sample=0:end_sample={a_count}',
+                    'asetpts=N/SR/TB',
+                    f'volume={_n(clip.gain_db)}dB',
+                ]
+                if getattr(clip, 'audio_preset', ''):
+                    from .audio_presets import audio_preset_filters
+                    af += list(audio_preset_filters(getattr(clip, 'audio_preset')))
+                rack = getattr(clip, 'audio_fx_rack', None)
+                if rack is not None and not rack.is_default():
+                    from .audio_fx_rack import compile_audio_fx_rack
+                    af += compile_audio_fx_rack(rack)
+                tdsp = (getattr(project, 'track_audio_dsp', None) or {}).get(clip.track)
+                if tdsp:
+                    from .realtime_audio_dsp import compile_realtime_dsp_ffmpeg_filters
+                    af += compile_realtime_dsp_ffmpeg_filters(tdsp)
+                if clip.fade_in:
+                    f_ns = max(1, _sbound(clip.start + clip.fade_in, project.fps, _A_SR) - a_start_s)
+                    af += [f'afade=t=in:ss=0:ns={f_ns}']
+                if clip.fade_out:
+                    f_ss = max(0, _sbound(clip.end - clip.fade_out, project.fps, _A_SR) - a_start_s)
+                    af += [f'afade=t=out:ss={f_ss}:ns={max(1, a_count - f_ss)}']
+                af += [f'adelay={a_start_s}S:all=1']
+                lbl = f'a{index}'
+                graph += [f'[{in_idx}:a:0]' + ','.join(af) + f'[{lbl}]']
+                audio += [lbl]
+            else:
+                fragment = audio_mix.clip_fragment(index, m)
+                if fragment is not None:
+                    graph += [fragment.fragment]
+                    audio += [fragment.label]
             # Finish this track before higher tracks, stickers and captions.
             if prepared_transitions and (index + 1 == len(clips) or clips[index + 1].track != clip.track):
                 from .video_transition_render import transition_overlay_graph
@@ -1306,7 +1456,7 @@ class RenderEngine:
                 frame_window=delivery_window)]
             video = 'afterflow'
         if assets:
-            sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs)
+            sticker_index = len(clips) + len(graded_inputs) + len(prepared_transitions) + len(bezier_mask_inputs) + len(rust_audio_inputs)
             sticker_progress = (lambda value: progress(.4 + .2 * value)) if progress else None
             sticker_window = delivery_window if overlay_flow_timing is not None else frame_window
             sticker_options = {'frame_window': sticker_window} if sticker_window is not None else {}

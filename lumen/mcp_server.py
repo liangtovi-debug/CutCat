@@ -551,6 +551,10 @@ class CutCatMCPHandler:
             task_id = f'mcp-{uuid4().hex[:10]}'
             if tool_call_id:
                 self.tool_tasks.bind(str(tool_call_id), task_id, name, status='running')
+            from .mascot.bridge import emit_mascot_event
+            m_stage = 'exporting' if name == 'export_video' else 'analyzing'
+            if not dry_run:
+                emit_mascot_event('task_started', stage=m_stage, progress=0.1, message=f'MCP: {name}', task_id=task_id, task_name=f'MCP · {name}')
             try:
                 if name == 'import_media':
                     res = self._import_media_off_gui(raw_args, expected_revision=expected_revision, dry_run=dry_run)
@@ -559,7 +563,11 @@ class CutCatMCPHandler:
             except Exception as exc:
                 if tool_call_id:
                     self.tool_tasks.update(task_id, status='failed', error=str(exc))
+                if not dry_run:
+                    emit_mascot_event('failed', stage=m_stage, error=str(exc), message=f'MCP: {name}', task_id=task_id)
                 raise
+            if not dry_run:
+                emit_mascot_event('succeeded', stage=m_stage, progress=1.0, message=f'MCP: {name}', task_id=task_id)
             if tool_call_id:
                 self.tool_tasks.update(task_id, status='completed', progress=1.0)
                 res['tool_call_id'] = str(tool_call_id)
@@ -626,12 +634,22 @@ class CutCatMCPHandler:
             task_id = f'mcp-{uuid4().hex[:10]}'
             if tool_call_id:
                 self.tool_tasks.bind(str(tool_call_id), task_id, name, status='running')
+            is_mutating = name not in self._READ_ONLY_TOOLS
+            if is_mutating:
+                from .mascot.bridge import emit_mascot_event
+                emit_mascot_event('task_started', stage=name, progress=0.25, message=f'MCP: {name}', task_id=task_id, task_name=f'MCP · {name}')
             try:
                 result = self._dispatch_tool(name, raw_args)
             except Exception as exc:
                 if tool_call_id:
                     self.tool_tasks.update(task_id, status='failed', error=str(exc))
+                if is_mutating:
+                    from .mascot.bridge import emit_mascot_event
+                    emit_mascot_event('failed', stage=name, error=str(exc), message=f'MCP: {name}', task_id=task_id)
                 raise
+            if is_mutating:
+                from .mascot.bridge import emit_mascot_event
+                emit_mascot_event('succeeded', stage=name, progress=1.0, message=f'MCP: {name}', task_id=task_id)
             if isinstance(result, dict) and 'revision' not in result:
                 result['revision'] = ed.revision
             if tool_call_id:

@@ -25,6 +25,7 @@ from scripts.directml_bundle import dml_bundle_args, verify_dml_payload
 from scripts.pyav_bundle import pyav_bundle_args, verify_pyav_payload
 from scripts.build_qtav import bundle_args as qtav_bundle_args
 from scripts.build_native_graph import bundle_args as native_graph_bundle_args
+from scripts.build_rust_core import bundle_args as rust_core_bundle_args
 from lumen.build_provenance import validate_source_provenance
 
 
@@ -202,6 +203,7 @@ def main() -> int:
         command.extend(pyav_bundle_args(Path(pyav_dir), sys.platform))
         command.extend(qtav_bundle_args(Path(qtav_dir), sys.platform, os.environ))
         command.extend(native_graph_bundle_args(Path(qtav_dir) / 'native_graph', sys.platform, os.environ))
+        command.extend(rust_core_bundle_args(Path(qtav_dir) / 'rust_core', sys.platform, os.environ))
         command.extend(ocio_bundle_args(Path(ocio_dir), sys.platform))
         command.extend(webengine_bundle_args())
         stage_assets(ROOT, Path(assets))

@@ -11,6 +11,7 @@ htmlcov/
 # Native build products and draft packages
 build/
 dist/
+rust/*/target/
 *.spec
 
 # Local media caches and renders

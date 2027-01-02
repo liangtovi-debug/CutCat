@@ -363,6 +363,15 @@ class AITaskDAG:
         total = max(1, len(order))
         node_progress: dict[str, float] = {nid: 0.0 for nid in order}
         progress_lock = threading.Lock()
+        from .mascot.bridge import emit_mascot_event
+        emit_mascot_event(
+            'task_started',
+            stage=order[0] if order else 'analyzing',
+            progress=0.05,
+            message=f'AI DAG ({len(order)} steps)',
+            task_id=self.task_id,
+            task_name='AI 智能成片管线',
+        )
 
         if bridge is not None and tool_call_id:
             bridge.bind(
@@ -398,6 +407,7 @@ class AITaskDAG:
             t0 = time.monotonic()
             wd.check_alive(node.node_id)
             wd.emit('node_started', node.node_id, {})
+            emit_mascot_event('stage_changed', stage=node.node_id, progress=0.15, message=node.node_id, task_id=self.task_id)
 
             cache_key = fingerprint_inputs(node.node_id, node.params, upstream) if (cache is not None and node.cacheable) else ''
             if cache is not None and node.cacheable:
@@ -514,6 +524,12 @@ class AITaskDAG:
 
         elapsed_ms = (time.monotonic() - started) * 1000.0
         ok = (not error_msg) and (not cancelled) and len(outputs) == len(order)
+        if ok:
+            emit_mascot_event('succeeded', stage='exporting', progress=1.0, message='AI DAG complete', task_id=self.task_id)
+        elif cancelled:
+            emit_mascot_event('paused', message=error_msg or 'Task cancelled', task_id=self.task_id)
+        else:
+            emit_mascot_event('failed', error=error_msg or 'AI DAG failed', message='AI DAG failed', task_id=self.task_id)
         if bridge is not None and tool_call_id:
             final_status = 'completed' if ok else ('cancelled' if cancelled else 'failed')
             bridge.update(self.task_id, status=final_status, progress=1.0 if ok else None, error=error_msg)

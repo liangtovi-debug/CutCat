@@ -1,0 +1,17 @@
+[package]
+name = "cutcat_rust_core"
+version = "0.9.16"
+edition = "2021"
+description = "CutCat Studio native Rust core engine: Bezier keyframe & clip animations, closed-form logarithmic curve speed, pitch-preserving WSOLA time-stretcher & 3-param formant voice changer, perceptual 33^3 3D LUT baker, 2D UV offset-map warp engine, and magnetic timeline ripple solver."
+license = "LicenseRef-CutCat-Proprietary"
+
+[lib]
+name = "cutcat_rust_core"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

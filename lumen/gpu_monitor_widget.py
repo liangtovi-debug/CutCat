@@ -1,19 +1,21 @@
 """Zero-Copy Hardware OpenGL 3.3 QOpenGLWidget Monitor Surface for VideoViewer.
 
-Uploads decoded RGBA/RGB frames directly into a persistent OpenGL 3.3 texture via
-native ctypes ``glTexSubImage2D`` (bypassing PySide6's ``VoidPtr`` conversion bug)
-and renders directly to the GPU display framebuffer with optional hardware 3D LUT
-color grading — eliminating ``glReadPixels`` CPU readback on live monitor presentation.
+Supports TWO zero-readback GPU presentation paths:
+1. Direct Full-GPU Multi-Track ``GpuFrameGraph`` execution via ``FullGpuShaderCompositor``:
+   renders all 7 shader stages into an offscreen VRAM FBO texture and blits directly into
+   ``defaultFramebufferObject()`` with exact aspect-ratio letterbox + interactive zoom/pan
+   and **ZERO ``glReadPixels`` CPU readback**.
+2. Direct RGBA/QImage upload via native ctypes ``glTexSubImage2D`` with optional hardware
+   3D LUT color grading.
 """
 from __future__ import annotations
 
 import ctypes
 import sys
-from typing import Any
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QSurfaceFormat
+from PySide6.QtGui import QImage, QSurfaceFormat, QVector4D
 from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -43,7 +45,8 @@ uniform sampler2D uFrame;
 uniform sampler2D uLutAtlas;
 uniform float uLutSize;
 uniform int uUseLut;
-uniform vec4 uViewportRect; // (x0, y0, w, h) in normalized [0..1]
+uniform int uFlipY;
+uniform vec4 uViewportRect; // (x0, y0, w, h) in top-down normalized [0..1]
 
 vec3 samplePacked3DLUT(vec3 rgb) {
     vec3 c = clamp(rgb, 0.0, 1.0);
@@ -62,14 +65,14 @@ vec3 samplePacked3DLUT(vec3 rgb) {
 }
 
 void main() {
-    // Flip Y for top-down QImage/NumPy coordinates
     vec2 screenUv = vec2(vTex.x, 1.0 - vTex.y);
     vec2 localUv = (screenUv - uViewportRect.xy) / max(uViewportRect.zw, vec2(0.0001));
     if (localUv.x < 0.0 || localUv.x > 1.0 || localUv.y < 0.0 || localUv.y > 1.0) {
-        FragColor = vec4(0.043, 0.047, 0.067, 1.0);
+        FragColor = vec4(0.027, 0.031, 0.043, 1.0);
         return;
     }
-    vec4 src = texture(uFrame, localUv);
+    vec2 sampleUv = (uFlipY > 0) ? localUv : vec2(localUv.x, 1.0 - localUv.y);
+    vec4 src = texture(uFrame, sampleUv);
     vec3 col = (uUseLut > 0) ? samplePacked3DLUT(src.rgb) : src.rgb;
     FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
@@ -117,9 +120,13 @@ class GpuMonitorSurface(QOpenGLWidget):
         self._c_bind_vao = None
         self._c_gen_textures = None
         self._c_del_textures = None
+        self._c_bind_fbo = None
         self._loc: dict[str, int] = {}
         self._pending_graph = None
+        self._graph_dirty: bool = False
         self._shader_compositor = None
+        self._presented_graph_tex: int = 0
+        self._presented_graph_size: tuple[int, int] = (0, 0)
         self.frames_presented: int = 0
 
     @property
@@ -130,6 +137,10 @@ class GpuMonitorSurface(QOpenGLWidget):
     def gl_version(self) -> str:
         return self._gl_version
 
+    @property
+    def has_live_graph(self) -> bool:
+        return self._pending_graph is not None or self._presented_graph_tex != 0
+
     def set_viewport_rect_norm(self, x0: float, y0: float, w: float, h: float, *, nearest: bool = False) -> None:
         self._viewport_norm = (float(x0), float(y0), max(1e-4, float(w)), max(1e-4, float(h)))
         self._nearest_filter = bool(nearest)
@@ -139,14 +150,21 @@ class GpuMonitorSurface(QOpenGLWidget):
         if rgba_u8 is None or rgba_u8.ndim != 3 or rgba_u8.shape[2] != 4:
             return
         self._pending_graph = None
+        self._presented_graph_tex = 0
         self._pending_rgba = np.ascontiguousarray(rgba_u8, dtype=np.uint8)
         self._frame_dirty = True
         self.update()
 
     def submit_frame_graph(self, graph) -> None:
-        """Queue a Full-GPU multi-track GpuFrameGraph rendered directly into default FBO (zero readback)."""
+        """Queue a Full-GPU multi-track GpuFrameGraph rendered via offscreen FBO -> aspect-fit screen blit."""
         self._pending_graph = graph
+        self._graph_dirty = True
         self.update()
+
+    def clear_frame_graph(self) -> None:
+        self._pending_graph = None
+        self._graph_dirty = False
+        self._presented_graph_tex = 0
 
     def submit_qimage(self, image: QImage) -> bool:
         """Upload a QImage directly to the GPU texture without round-tripping through QPainter."""
@@ -208,6 +226,7 @@ class GpuMonitorSurface(QOpenGLWidget):
             self._c_bind_vao = _bind(b'glBindVertexArray', None, ctypes.c_uint)
             self._c_gen_textures = _bind(b'glGenTextures', None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
             self._c_del_textures = _bind(b'glDeleteTextures', None, ctypes.c_int, ctypes.POINTER(ctypes.c_uint))
+            self._c_bind_fbo = _bind(b'glBindFramebuffer', None, ctypes.c_uint, ctypes.c_uint)
             if not all((self._c_tex_image_2d, self._c_tex_sub_image_2d, self._c_gen_vaos, self._c_bind_vao, self._c_gen_textures)):
                 return
 
@@ -219,7 +238,7 @@ class GpuMonitorSurface(QOpenGLWidget):
             if not prog.link():
                 return
             self._prog = prog
-            for uname in ('uFrame', 'uLutAtlas', 'uLutSize', 'uUseLut', 'uViewportRect'):
+            for uname in ('uFrame', 'uLutAtlas', 'uLutSize', 'uUseLut', 'uFlipY', 'uViewportRect'):
                 self._loc[uname] = prog.uniformLocation(uname)
 
             vao = ctypes.c_uint(0)
@@ -234,17 +253,48 @@ class GpuMonitorSurface(QOpenGLWidget):
         except Exception:
             self._gl_ready = False
 
-    def paintGL(self) -> None:  # noqa: N802
-        if not self._gl_ready or self._gl is None or self._prog is None:
-            return
+    def _blit_texture(self, tex_id: int, *, flip_y: int, apply_lut: bool) -> None:
         gl = self._gl
         dpr = max(1.0, float(self.devicePixelRatioF()))
         vw = max(1, int(round(self.width() * dpr)))
         vh = max(1, int(round(self.height() * dpr)))
+        if self._c_bind_fbo is not None:
+            self._c_bind_fbo(0x8D40, int(self.defaultFramebufferObject()))
         gl.glViewport(0, 0, vw, vh)
-        gl.glClearColor(0.043, 0.047, 0.067, 1.0)
+        gl.glClearColor(0.027, 0.031, 0.043, 1.0)
         gl.glClear(_GL_COLOR_BUFFER_BIT)
 
+        self._prog.bind()
+        gl.glActiveTexture(_GL_TEXTURE0)
+        gl.glBindTexture(_GL_TEXTURE_2D, tex_id)
+        filt = _GL_NEAREST if self._nearest_filter else _GL_LINEAR
+        gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_MIN_FILTER, filt)
+        gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_MAG_FILTER, filt)
+        self._prog.setUniformValue1i(self._loc['uFrame'], 0)
+        self._prog.setUniformValue1i(self._loc['uFlipY'], int(flip_y))
+        if apply_lut and self._use_lut and self._lut_n > 0:
+            gl.glActiveTexture(_GL_TEXTURE1)
+            gl.glBindTexture(_GL_TEXTURE_2D, self._tex_lut)
+            self._prog.setUniformValue1i(self._loc['uLutAtlas'], 1)
+            self._prog.setUniformValue1f(self._loc['uLutSize'], float(self._lut_n))
+            self._prog.setUniformValue1i(self._loc['uUseLut'], 1)
+        else:
+            self._prog.setUniformValue1i(self._loc['uUseLut'], 0)
+            self._prog.setUniformValue1f(self._loc['uLutSize'], 33.0)
+        x0, y0, rw, rh = self._viewport_norm
+        self._prog.setUniformValue(self._loc['uViewportRect'], QVector4D(x0, y0, rw, rh))
+        self._c_bind_vao(self._vao)
+        gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
+        self._c_bind_vao(0)
+        self._prog.release()
+        self.frames_presented += 1
+
+    def paintGL(self) -> None:  # noqa: N802
+        if not self._gl_ready or self._gl is None or self._prog is None:
+            return
+        gl = self._gl
+
+        # Path 1: Zero-Readback Full-GPU 7-Stage Multi-Track FrameGraph
         if self._pending_graph is not None:
             from .gpu_shader_compositor import FullGpuShaderCompositor
             if self._shader_compositor is None:
@@ -252,13 +302,22 @@ class GpuMonitorSurface(QOpenGLWidget):
                 if comp.initialize(existing_ctx=self.context()):
                     self._shader_compositor = comp
             if self._shader_compositor is not None and self._shader_compositor.is_ready:
-                self._shader_compositor.composite_graph(
-                    self._pending_graph, target_fbo=int(self.defaultFramebufferObject()), readback=False,
-                )
-                self.frames_presented += 1
-                return
+                if self._graph_dirty:
+                    self._shader_compositor.composite_graph(
+                        self._pending_graph, target_fbo=None, readback=False,
+                    )
+                    self._presented_graph_tex = int(self._shader_compositor.last_output_texture)
+                    self._presented_graph_size = self._shader_compositor.last_output_size
+                    self._graph_dirty = False
+                if self._presented_graph_tex:
+                    self._blit_texture(self._presented_graph_tex, flip_y=1, apply_lut=False)
+                    return
 
         if self._pending_rgba is None:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            gl.glViewport(0, 0, max(1, int(round(self.width() * dpr))), max(1, int(round(self.height() * dpr))))
+            gl.glClearColor(0.027, 0.031, 0.043, 1.0)
+            gl.glClear(_GL_COLOR_BUFFER_BIT)
             return
 
         if self._frame_dirty:
@@ -266,9 +325,6 @@ class GpuMonitorSurface(QOpenGLWidget):
             gl.glActiveTexture(_GL_TEXTURE0)
             gl.glBindTexture(_GL_TEXTURE_2D, self._tex_frame)
             gl.glPixelStorei(_GL_UNPACK_ALIGNMENT, 1)
-            filt = _GL_NEAREST if self._nearest_filter else _GL_LINEAR
-            gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_MIN_FILTER, filt)
-            gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_MAG_FILTER, filt)
             gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_WRAP_S, _GL_CLAMP_TO_EDGE)
             gl.glTexParameteri(_GL_TEXTURE_2D, _GL_TEXTURE_WRAP_T, _GL_CLAMP_TO_EDGE)
             ptr = ctypes.c_void_p(int(self._pending_rgba.ctypes.data))
@@ -293,24 +349,4 @@ class GpuMonitorSurface(QOpenGLWidget):
             self._lut_n = self._pending_lut_n
             self._lut_dirty = False
 
-        self._prog.bind()
-        gl.glActiveTexture(_GL_TEXTURE0)
-        gl.glBindTexture(_GL_TEXTURE_2D, self._tex_frame)
-        self._prog.setUniformValue1i(self._loc['uFrame'], 0)
-        if self._use_lut and self._lut_n > 0:
-            gl.glActiveTexture(_GL_TEXTURE1)
-            gl.glBindTexture(_GL_TEXTURE_2D, self._tex_lut)
-            self._prog.setUniformValue1i(self._loc['uLutAtlas'], 1)
-            self._prog.setUniformValue1f(self._loc['uLutSize'], float(self._lut_n))
-            self._prog.setUniformValue1i(self._loc['uUseLut'], 1)
-        else:
-            self._prog.setUniformValue1i(self._loc['uUseLut'], 0)
-            self._prog.setUniformValue1f(self._loc['uLutSize'], 33.0)
-        x0, y0, rw, rh = self._viewport_norm
-        from PySide6.QtGui import QVector4D
-        self._prog.setUniformValue(self._loc['uViewportRect'], QVector4D(x0, y0, rw, rh))
-        self._c_bind_vao(self._vao)
-        gl.glDrawArrays(_GL_TRIANGLES, 0, 3)
-        self._c_bind_vao(0)
-        self._prog.release()
-        self.frames_presented += 1
+        self._blit_texture(self._tex_frame, flip_y=1, apply_lut=True)

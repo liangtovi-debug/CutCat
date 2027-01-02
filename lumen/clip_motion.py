@@ -61,11 +61,14 @@ def parse_bezier_interpolation(mode: str) -> tuple[float, float, float, float] |
 
 
 def cubic_bezier_ease(x1: float, y1: float, x2: float, y2: float, t: float) -> float:
-    """Evaluate exact CSS/AE cubic-bezier(x1, y1, x2, y2) at normalized time t in [0, 1]."""
+    """Evaluate exact CSS/AE cubic-bezier(x1, y1, x2, y2) at normalized time t in [0, 1] (Rust-accelerated)."""
     if t <= 0.0:
         return 0.0
     if t >= 1.0:
         return 1.0
+    from .rust_core import is_rust_core_available, rust_eval_bezier
+    if is_rust_core_available():
+        return rust_eval_bezier(t, x1, y1, x2, y2)
     cx = 3.0 * x1
     bx = 3.0 * (x2 - x1) - cx
     ax = 1.0 - cx - bx

@@ -389,6 +389,11 @@ class VideoViewer(QWidget):
         return True
 
     def _can_use_gpu_surface(self) -> bool:
+        has_canvas_sel = False
+        if self._canvas_items_controller is not None:
+            has_sel_fn = getattr(self._canvas_items_controller, 'has_active_selection', None)
+            if callable(has_sel_fn):
+                has_canvas_sel = bool(has_sel_fn())
         return (
             self._gpu_surface_enabled
             and self._gpu_surface is not None
@@ -396,13 +401,57 @@ class VideoViewer(QWidget):
             and self._exposure_assist_mode == 'off'
             and self._color_pick_callback is None
             and self._gpu_overlay is None
+            and not self._gizmo_visible()
+            and not self._beauty_face_boxes
+            and not has_canvas_sel
         )
+
+    def submit_gpu_frame_graph(self, graph, frame: int) -> bool:
+        """Present a 7-stage Full-GPU GpuFrameGraph directly on GpuMonitorSurface with ZERO readback."""
+        if not self._can_use_gpu_surface() or graph is None or self.width() < 2 or self.height() < 2:
+            return False
+        gw = max(2, int(getattr(graph, 'width', 1280)))
+        gh = max(2, int(getattr(graph, 'height', 720)))
+        target = self._zoomed_target_rect(gw, gh, QRectF(self.rect()))
+        w, h = float(max(1, self.width())), float(max(1, self.height()))
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pixel_ratio = (target.width() * dpr) / max(1.0, float(gw))
+        self._gpu_surface.set_viewport_rect_norm(
+            target.left() / w, target.top() / h, target.width() / w, target.height() / h,
+            nearest=(pixel_ratio > 2.5),
+        )
+        self._gpu_surface.submit_frame_graph(graph)
+        self._gpu_surface.setGeometry(self.rect())
+        self._gpu_surface.lower()
+        self._gpu_surface.show()
+        self.proxy_frame = int(frame)
+        self.proxy_is_live = True
+        self.live_canvas = (gw, gh)
+        return True
 
     def _sync_gpu_surface(self) -> None:
         if self._gpu_surface is None:
             return
+        if not self._can_use_gpu_surface() or self.width() < 2 or self.height() < 2:
+            self._gpu_surface.hide()
+            return
+        if self._gpu_surface.has_live_graph:
+            gw, gh = getattr(self, 'live_canvas', None) or (1280, 720)
+            target = self._zoomed_target_rect(gw, gh, QRectF(self.rect()))
+            w, h = float(max(1, self.width())), float(max(1, self.height()))
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            pixel_ratio = (target.width() * dpr) / max(1.0, float(gw))
+            self._gpu_surface.set_viewport_rect_norm(
+                target.left() / w, target.top() / h, target.width() / w, target.height() / h,
+                nearest=(pixel_ratio > 2.5),
+            )
+            self._gpu_surface.setGeometry(self.rect())
+            self._gpu_surface.lower()
+            self._gpu_surface.show()
+            self._gpu_surface.update()
+            return
         img = self.proxy_image if self.proxy_frame is not None else self.image
-        if not self._can_use_gpu_surface() or img.isNull() or self.width() < 2 or self.height() < 2:
+        if img.isNull():
             self._gpu_surface.hide()
             return
         target = self._zoomed_target_rect(img.width(), img.height(), QRectF(self.rect()))
@@ -1232,6 +1281,8 @@ class VideoViewer(QWidget):
         self.update()
 
     def clear_proxy(self):
+        if self._gpu_surface is not None:
+            self._gpu_surface.clear_frame_graph()
         if self.proxy_frame is not None:
             self.set_proxy(QImage(), None, rendered=False, crisp=False)
 

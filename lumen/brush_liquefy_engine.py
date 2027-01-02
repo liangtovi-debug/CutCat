@@ -120,10 +120,20 @@ def build_displacement_field(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Accumulate normalized inverse UV displacement fields (off_x, off_y) in [0..1] units."""
     gw, gh = max(16, int(grid_w)), max(16, int(grid_h))
+    if not strokes:
+        return np.zeros((gh, gw), dtype=np.float32), np.zeros((gh, gw), dtype=np.float32)
+
+    from .rust_core import is_rust_core_available, rust_build_offset_map_rg32f
+    if is_rust_core_available():
+        passes = max(0, min(6, int(round(float(smooth_sigma) * 2.0))))
+        rg = rust_build_offset_map_rg32f(strokes, grid_w=gw, grid_h=gh, smooth_passes=passes)
+        if rg is not None:
+            ox = np.clip(rg[:, :, 0], -0.35, 0.35)
+            oy = np.clip(rg[:, :, 1], -0.35, 0.35)
+            return ox, oy
+
     off_x = np.zeros((gh, gw), dtype=np.float32)
     off_y = np.zeros((gh, gw), dtype=np.float32)
-    if not strokes:
-        return off_x, off_y
 
     xs = np.linspace(0.0, 1.0, gw, dtype=np.float32)
     ys = np.linspace(0.0, 1.0, gh, dtype=np.float32)

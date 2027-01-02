@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "transition_ms": 250,
+  "states": {
+    "idle": {
+      "loop": "mascot_idle_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_idle.png"
+    },
+    "working.analyzing": {
+      "loop": "mascot_working_analyzing_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_working_analyzing.png"
+    },
+    "working.rough_cut": {
+      "loop": "mascot_working_rough_cut_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_working_rough_cut.png"
+    },
+    "working.beauty_color": {
+      "loop": "mascot_working_beauty_color_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_working_beauty_color.png"
+    },
+    "working.music": {
+      "loop": "mascot_working_music_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_working_music.png"
+    },
+    "working.exporting": {
+      "loop": "mascot_working_exporting_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_working_exporting.png"
+    },
+    "success": {
+      "enter": "mascot_success_enter.webp",
+      "fps": 24,
+      "then": "idle",
+      "still": "stills/mascot_success.png"
+    },
+    "error": {
+      "enter": "mascot_error_enter.webp",
+      "loop": "mascot_error_loop.webp",
+      "fps": 24,
+      "still": "stills/mascot_error.png"
+    }
+  }
+}

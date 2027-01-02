@@ -426,6 +426,7 @@ class _MoveGesture:
     horizontal_dragged: bool = False
     snap_frame: int | None = None
     error: str = ''
+    duplicate_on_drop: bool = False
 
 
 _TIMELINE_MIN_ZOOM_STEP = -40
@@ -468,6 +469,8 @@ class Timeline(QWidget):
     track_edit_blocked = Signal()
     context_menu_requested = Signal(object, str)
     zoom_requested = Signal(int)
+    zoom_at_requested = Signal(int, float)
+    clip_duplicated = Signal(str, int, int, str)
     effect_clip_selected = Signal(str)
     effect_clip_moved = Signal(str, int, int)
     effect_clip_trimmed = Signal(str, str, int)
@@ -2772,7 +2775,9 @@ class Timeline(QWidget):
                     self.setCursor(Qt.CursorShape.SizeAllCursor)
                     self.update()
                     return
-                if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and self.project.is_audio_track(c.track):
+                if ((event.modifiers() & Qt.KeyboardModifier.AltModifier)
+                        and self.project.is_audio_track(c.track)
+                        and self._env_curve_at(c, pos)):
                     self.selection = c.id
                     self.selected_clip_ids = (c.id,)
                     self.selected.emit(c.id)
@@ -2852,12 +2857,15 @@ class Timeline(QWidget):
                     return
                 ids = self.selected_clip_ids
                 originals = tuple(copy.deepcopy(clip) for clip in project.clips if clip.id in ids)
+                alt_dup = bool((event.modifiers() & Qt.KeyboardModifier.AltModifier) and len(ids) == 1)
                 self.drag = _MoveGesture(ids, c.id, self.selection, pos.x(), pos.y(), scale,
                     project, editor, context, editor.revision, editor.session_id,
                     fingerprint, self.selection_context(), move_generation,
                     originals, self.playhead, membership=group_membership_token(project),
                     collapse_on_release=preserve_group and not any(clip_group(project, cid) or av_link(project, cid) for cid in ids),
-                    target_track=c.track)
+                    target_track=c.track, duplicate_on_drop=alt_dup)
+                if alt_dup:
+                    self.setCursor(Qt.CursorShape.DragCopyCursor)
                 self._preview_move(pos)
                 self.update(); return
         if pos.x() >= 88:
@@ -2877,10 +2885,12 @@ class Timeline(QWidget):
         self.seeked.emit(frame)
 
     def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        mods = event.modifiers()
+        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
             delta = event.angleDelta().y()
             if delta:
-                self.zoom_requested.emit(1 if delta > 0 else -1)
+                px = float(event.position().x()) if hasattr(event, 'position') else float(event.pos().x())
+                self.zoom_at_requested.emit(1 if delta > 0 else -1, px)
                 event.accept()
                 return
         super().wheelEvent(event)
@@ -3720,6 +3730,10 @@ class Timeline(QWidget):
             return
         if gesture.error or not gesture.candidates:
             return
+        if gesture.duplicate_on_drop:
+            candidate = gesture.candidates[0]
+            self.clip_duplicated.emit(candidate.id, int(candidate.start), int(candidate.track), str(gesture.create_new_track or ''))
+            return
         if gesture.create_new_track:
             candidate = gesture.candidates[0]
             self.moved_to_new_track.emit(candidate.id, candidate.start, gesture.create_new_track)
@@ -4026,6 +4040,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.sentence_movie_button.setObjectName('sentenceMovie')
         self.sentence_movie_button.setProperty('compactTopBar', True)
         head.addWidget(self.sentence_movie_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.mascot_toggle_button = self._button('AI 助手' if str(get_locale() or '').lower().startswith('zh') else tr('AI Assistant'), self._toggle_mascot_workspace_panel)
+        self.mascot_toggle_button.setObjectName('soundCatChip')
+        self.mascot_toggle_button.setProperty('compactTopBar', True)
+        self.mascot_toggle_button.setCheckable(True)
+        self.mascot_toggle_button.setChecked(True)
+        self.mascot_toggle_button.setToolTip(tr('Show or collapse the top-right AI 3D Assistant Workspace panel'))
+        head.addWidget(self.mascot_toggle_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.export_button = self._button(tr('Export film'), self.export_dialog, True)
         self.export_button.setProperty('compactTopBar', True)
         self.export_button.setIcon(_ui_icon('icon-export.svg'))
@@ -4281,8 +4302,15 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.monitor_gpu_button = self._button(tr('GPU'), self._toggle_monitor_gpu_surface)
         self.monitor_gpu_button.setObjectName('soundCatChip')
         self.monitor_gpu_button.setCheckable(True)
-        self.monitor_gpu_button.setChecked(False)
+        _desktop_gl_default = (
+            sys.platform == 'win32'
+            and QApplication.instance() is not None
+            and QApplication.platformName().lower() not in ('offscreen', 'minimal')
+        )
+        self.monitor_gpu_button.setChecked(_desktop_gl_default)
         self.monitor_gpu_button.setToolTip(tr('Toggle zero-copy OpenGL 3.3 GPU monitor surface presentation'))
+        if _desktop_gl_default:
+            self.video.enable_gpu_surface(True)
         zoom_row.addWidget(self.monitor_gpu_button)
         ref_panel = self.build_reference_controls()
         self.monitor_controls_bar = ResponsiveMonitorBar(
@@ -4366,7 +4394,17 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.side_tabs.currentChanged.connect(lambda _: self.sound_audition.stop())
         self.side_tabs.currentChanged.connect(self._on_beauty_tab_visibility_changed)
         self.video.frameChanged.connect(lambda _img: self.refresh_beauty_face_overlay() if self._is_beauty_tab_active() else None)
-        self.main_split.addWidget(self.side_tabs)
+        from .mascot.panel import MascotWorkspacePanel
+        self.right_dock_host = QWidget()
+        self.right_dock_host.setObjectName('rightDockHost')
+        right_dock_layout = QVBoxLayout(self.right_dock_host)
+        right_dock_layout.setContentsMargins(0, 0, 0, 0)
+        right_dock_layout.setSpacing(6)
+        self.mascot_panel = MascotWorkspacePanel(self, parent=self.right_dock_host)
+        self.mascot_panel.pause_requested.connect(self.cancel_progress_job)
+        right_dock_layout.addWidget(self.mascot_panel, 0)
+        right_dock_layout.addWidget(self.side_tabs, 1)
+        self.main_split.addWidget(self.right_dock_host)
         self.main_split.setSizes([350, 710, 380]); self.vertical_split.addWidget(self.main_split)
         timeline_panel = QFrame(); timeline_panel.setObjectName('timelineBar'); self.timeline_card = timeline_panel; timeline_layout = QVBoxLayout(timeline_panel); timeline_layout.setContentsMargins(6, 4, 6, 4); timeline_layout.setSpacing(3)
         timeline_layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinimumSize)
@@ -4510,6 +4548,8 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.timeline.marker_edit_requested.connect(self.edit_timeline_marker)
         self.timeline.context_menu_requested.connect(self._open_timeline_context_menu)
         self.timeline.zoom_requested.connect(self._step_timeline_zoom)
+        self.timeline.zoom_at_requested.connect(self._step_timeline_zoom_at)
+        self.timeline.clip_duplicated.connect(self.duplicate_clip_at_ui)
         self.timeline.effect_clip_selected.connect(self.select_effect_track_clip)
         self.timeline.effect_clip_moved.connect(self.move_effect_clip_ui)
         self.timeline.effect_clip_trimmed.connect(self.trim_effect_clip_ui)
@@ -4610,6 +4650,73 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
     def _step_timeline_zoom(self, delta: int):
         target = max(self.zoom_slider.minimum(), min(self.zoom_slider.maximum(), self.zoom_slider.value() + int(delta)))
         self.zoom_slider.setValue(target)
+
+    def _step_timeline_zoom_at(self, delta: int, cursor_x: float):
+        """Zoom timeline smoothly while keeping the frame under the mouse cursor pinned at the same viewport pixel."""
+        old_scale = max(1e-4, float(self.timeline.scale))
+        bar = self.timeline_scroll.horizontalScrollBar()
+        vp_offset = float(cursor_x) - float(bar.value())
+        anchor_frame = max(0.0, (float(cursor_x) - 88.0) / old_scale)
+        target = max(self.zoom_slider.minimum(), min(self.zoom_slider.maximum(), self.zoom_slider.value() + int(delta)))
+        if target == self.zoom_slider.value():
+            return
+        self.zoom_slider.setValue(target)
+        new_scale = max(1e-4, float(self.timeline.scale))
+        new_cursor_x = 88.0 + anchor_frame * new_scale
+        bar.setValue(max(bar.minimum(), min(bar.maximum(), int(round(new_cursor_x - vp_offset)))))
+
+    def duplicate_clip_at_ui(self, cid: str, start: int, track: int, create_new_track: str = ''):
+        dup = self.edit(lambda: self.editor.duplicate_clip_at(cid, int(start), int(track), create_new_track=create_new_track))
+        if dup is not None:
+            self.selection = dup.id
+            self.selected_clip_ids = (dup.id,)
+            self.refresh()
+            self.statusBar().showMessage(tr('Duplicated clip via Alt+Drag (1 Undo).'), 3500)
+
+    def extract_selected_clip_audio_direct(self):
+        c = self.selected_clip()
+        if c is None:
+            return
+        try:
+            detached = self.edit(lambda: self.editor.extract_clip_audio_direct(c.id))
+            if detached is not None:
+                self.selection = detached.id
+                self.selected_clip_ids = (detached.id,)
+                self.refresh()
+                self.statusBar().showMessage(tr('Extracted audio onto audio track (1 Undo).'), 4000)
+        except ValueError as exc:
+            self.statusBar().showMessage(tr_error(exc), 5000)
+
+    def toggle_reverse_selected_clip(self):
+        c = self.selected_clip()
+        if c is None:
+            return
+        new_flag = not bool(getattr(c, 'reversed', False))
+        self.edit(lambda: self.editor.set_clip_reversed(c.id, new_flag))
+        self.refresh()
+        self.statusBar().showMessage(
+            tr('Enabled instant reverse playback (1 Undo).') if new_flag else tr('Restored forward playback (1 Undo).'),
+            4000,
+        )
+
+    def replace_selected_clip_footage(self):
+        c = self.selected_clip()
+        if c is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr('Replace Footage'), '',
+            tr('Media Files (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wav *.mp3 *.flac *.png *.jpg *.jpeg);;All Files (*)'),
+        )
+        if not path:
+            return
+        try:
+            from .media import probe
+            probed = probe(path)
+            self.edit(lambda: self.editor.replace_clip_media(c.id, probed))
+            self.refresh()
+            self.statusBar().showMessage(tr('Replaced clip footage while preserving grade, animation & effects (1 Undo).'), 5000)
+        except Exception as exc:
+            self.statusBar().showMessage(tr_error(exc), 6000)
 
     def _preview_media_on_timeline(self, ids: tuple[str, ...], track: int, start: int) -> tuple[tuple[int, int], ...]:
         if self.closing or not self._preview_tab_is_current():
@@ -4961,6 +5068,15 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         ripple_act.setEnabled(single)
         delete_act = menu.addAction(_ui_icon('icon-delete.svg'), tr('Delete selected clips'), self.delete_selected)
         delete_act.setEnabled(has_sel)
+        if single and clip is not None:
+            menu.addSeparator()
+            if self.project.is_video_track(clip.track) and media is not None and media.has_audio and clip.source_audio_enabled:
+                menu.addAction(_ui_icon('icon-tab-audio.svg'), tr('Extract Audio (1-Click)'), self.extract_selected_clip_audio_direct)
+            if self.project.is_video_track(clip.track) and media is not None and media.has_video:
+                menu.addAction(_ui_icon('icon-still.svg'), tr('Freeze Frame at Playhead'), self.insert_freeze_frame_at_playhead)
+            rev_lbl = tr('Disable Reverse Playback') if getattr(clip, 'reversed', False) else tr('Reverse Clip (Instant)')
+            menu.addAction(rev_lbl, self.toggle_reverse_selected_clip)
+            menu.addAction(tr('Replace Footage…'), self.replace_selected_clip_footage)
         if has_sel:
             en_act = menu.addAction(tr('Enable / disable selected clip (D)'), self.toggle_selected_clips_enabled)
             color_sub = menu.addMenu(tr('Clip Color Label'))
@@ -5349,6 +5465,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.statusBar().showMessage(tr('Applied auto-ducking (−8 dB) with {count} volume keyframes.', count=len(keys)), 7000)
 
     def close_all_gaps_on_track_ui(self, track: int):
+        if (getattr(self, 'magnetic_button', None) is not None
+                and self.magnetic_button.isChecked()
+                and self.project.video_tracks
+                and track == self.project.video_tracks[0]):
+            moved = self.edit(lambda: self.editor.magnetic_close_gaps_v1())
+            self.statusBar().showMessage(tr('Magnetically packed V1 and synced {count} attached items (1 Undo).', count=int(moved or 0)), 5000)
+            return
         closed = self.edit(lambda: self.editor.close_all_gaps_on_track(track))
         if closed:
             self.statusBar().showMessage(tr('Closed {count} gaps on this track.', count=closed), 5000)
@@ -6246,6 +6369,11 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
 
         editing = QWidget(); edit_layout = QVBoxLayout(editing)
         edit_layout.setContentsMargins(0, 0, 0, 0)
+        from .ui_inline_creative_panels import InlineCanvasBackgroundCard, InlineClipAnimationCard
+        self.inline_canvas_bg_card = InlineCanvasBackgroundCard(self)
+        self.inline_clip_anim_card = InlineClipAnimationCard(self)
+        edit_layout.addWidget(self.inline_canvas_bg_card)
+        edit_layout.addWidget(self.inline_clip_anim_card)
         edit_layout.addWidget(timing)
         edit_layout.addWidget(self.build_transform_controls())
         edit_layout.addWidget(self.build_stabilization_controls())
@@ -6846,6 +6974,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         fine_form.addRow(self.speech_info_button)
         self.audio_fine_drawer.body_layout.addLayout(fine_form)
         aform.addRow(self.audio_fine_drawer)
+        from .ui_inline_creative_panels import InlineVoiceChangerCard
+        self.inline_voice_changer_card = InlineVoiceChangerCard(self)
+        aform.addRow(self.inline_voice_changer_card)
         layout.addWidget(audio)
         layout.addStretch()
         return scroll
@@ -7921,8 +8052,23 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if not self._picture_controls_current(c):
             self.refresh_transform_controls(); return
         settings = self.staged_transform()
+        auto_kf = bool(
+            hasattr(self, 'inline_clip_anim_card')
+            and self.inline_clip_anim_card.auto_kf_toggle.isChecked()
+        )
+        if auto_kf or c.motion_keyframes:
+            local_f = max(0, min(c.duration - 1, int(self.timeline.playhead - c.start)))
+            easing = str(self.inline_clip_anim_card.auto_kf_easing.currentData() or 'ease_in_out') if hasattr(self, 'inline_clip_anim_card') else 'ease_in_out'
+            self.edit(lambda: self.editor.upsert_motion_keyframe_at(
+                c.id, local_f, x=settings.x, y=settings.y, scale=settings.scale, interpolation=easing,
+            ))
+            if hasattr(self, 'quick_monitor'):
+                self.quick_monitor.refresh_live_frame()
+            return
         if settings != c.transform:
             self.edit(lambda: self.editor.update_clip(c.id, transform=settings))
+            if hasattr(self, 'quick_monitor'):
+                self.quick_monitor.refresh_live_frame()
 
     def reset_transform(self):
         c = self._picture_transform_clip()
@@ -7984,8 +8130,23 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         if not self._picture_controls_current(clip):
             self.refresh_transform_controls(); return
         settings = self.staged_composite()
+        auto_kf = bool(
+            hasattr(self, 'inline_clip_anim_card')
+            and self.inline_clip_anim_card.auto_kf_toggle.isChecked()
+        )
+        if auto_kf:
+            local_f = max(0, min(clip.duration - 1, int(self.timeline.playhead - clip.start)))
+            easing = str(self.inline_clip_anim_card.auto_kf_easing.currentData() or 'ease_in_out')
+            self.edit(lambda: self.editor.upsert_motion_keyframe_at(
+                clip.id, local_f, opacity=self.composite_opacity.value() / 100.0, interpolation=easing,
+            ))
+            if hasattr(self, 'quick_monitor'):
+                self.quick_monitor.refresh_live_frame()
+            return
         if settings != clip.composite:
             self.edit(lambda: self.editor.update_clip(clip.id, composite=settings))
+            if hasattr(self, 'quick_monitor'):
+                self.quick_monitor.refresh_live_frame()
 
     def reset_composite(self):
         clip = self._picture_transform_clip()
@@ -8135,7 +8296,13 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self.loading_controls = True
         c = self.selected_parameter_clip()
         roll_only = self.prepare_linked_roll_inspector()
-        self.inspector.setEnabled(c is not None or roll_only)
+        self.inspector.setEnabled(c is not None or roll_only or bool(getattr(self, 'inline_canvas_bg_card', None)))
+        if hasattr(self, 'inline_canvas_bg_card'):
+            self.inline_canvas_bg_card.sync_from_project()
+        if hasattr(self, 'inline_clip_anim_card'):
+            self.inline_clip_anim_card.sync_clip(c)
+        if hasattr(self, 'inline_voice_changer_card'):
+            self.inline_voice_changer_card.sync_clip(c)
         if hasattr(self, 'audio_panel'):
             self.audio_panel.setEnabled(c is not None and not roll_only)
         for panel in self._roll_other_panels: panel.setEnabled(True)
@@ -8431,12 +8598,40 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             return
         ids = self.selected_clip_ids
         if ids and self.active_selection_type == 'clip':
+            if (len(ids) == 1
+                    and getattr(self, 'magnetic_button', None) is not None
+                    and self.magnetic_button.isChecked()
+                    and self.project.video_tracks):
+                c = next((item for item in self.project.clips if item.id == ids[0]), None)
+                if c is not None and c.track == self.project.video_tracks[0]:
+                    moved = self.edit(lambda: self.editor.magnetic_ripple_delete_v1(c.id))
+                    self.selection = ''
+                    self.selected_clip_ids = ()
+                    self.refresh()
+                    self.statusBar().showMessage(
+                        tr('Magnetically deleted V1 clip and shifted {count} attached items (1 Undo).', count=int(moved or 0)),
+                        4500,
+                    )
+                    return
             self.edit(lambda: self.editor.delete_clips_and_prune(ids))
             self.refresh()
 
     def ripple_delete_selected(self):
         c = self.selected_clip()
         if c:
+            if (getattr(self, 'magnetic_button', None) is not None
+                    and self.magnetic_button.isChecked()
+                    and self.project.video_tracks
+                    and c.track == self.project.video_tracks[0]):
+                moved = self.edit(lambda: self.editor.magnetic_ripple_delete_v1(c.id))
+                if self.selected_clip() is None:
+                    self.selection = ''
+                self.refresh()
+                self.statusBar().showMessage(
+                    tr('Magnetic V1 ripple delete synced {count} attached items (1 Undo).', count=int(moved or 0)),
+                    4500,
+                )
+                return
             self.edit(lambda: self.editor.ripple_delete_clip(c.id))
             if self.selected_clip() is None: self.selection = ''
             self.refresh()
@@ -10217,6 +10412,26 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
             self.display_playhead(provenance.timeline_frame)
         self.update_reference_controls()
 
+    def _toggle_mascot_workspace_panel(self, checked: bool = False):
+        panel = getattr(self, 'mascot_panel', None)
+        if panel is None:
+            return
+        vis = bool(self.mascot_toggle_button.isChecked())
+        panel.setVisible(vis)
+
+    @staticmethod
+    def _mascot_stage_for_job_kind(kind: str) -> str:
+        k = str(kind or '').lower()
+        if any(tok in k for tok in ('export', 'archive', 'render')):
+            return 'exporting'
+        if any(tok in k for tok in ('sound', 'audio', 'music', 'tts', 'voice', 'silence', 'loudness', 'beat')):
+            return 'music'
+        if any(tok in k for tok in ('beauty', 'color', 'grade', 'lut', 'hdr', 'restor', 'stabiliz')):
+            return 'beauty_color'
+        if any(tok in k for tok in ('movie', 'cut', 'edit', 'agent', 'draft')):
+            return 'rough_cut'
+        return 'analyzing'
+
     def start_job(self, label, operation, success, kind, *, before_start=None, is_current=None):
         self._job_generation += 1
         job = Job(operation, self)
@@ -10228,15 +10443,38 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         job._progress_label = label
         job._progress_percent = 0
         job._progress_cancel_requested = False
+        job._mascot_task_id = f'job-{self._job_generation}'
+        job._mascot_stage = self._mascot_stage_for_job_kind(kind)
         self._progress_job = job
         self.progress_label.setText(label); self.progress_bar.setValue(0)
         self._set_progress_active(True)
         current = is_current or (lambda: True)
         job._is_current = current
+        from .mascot.bridge import emit_mascot_event
+        emit_mascot_event(
+            'task_started',
+            stage=job._mascot_stage,
+            progress=0.05,
+            message=str(label),
+            task_id=job._mascot_task_id,
+            task_name=str(label),
+        )
         job.progress.connect(lambda p: self._update_job_progress(job, p))
-        job.result.connect(lambda value: success(value) if not job.cancel.is_set() and not self.closing and current() else None)
+
+        def _on_job_ok(value):
+            if not job.cancel.is_set() and not self.closing and current():
+                emit_mascot_event('succeeded', stage=job._mascot_stage, progress=1.0, message=str(label), task_id=job._mascot_task_id)
+                success(value)
+
         describe = rhythm_error if kind in ('quick_soundtrack', 'local_vision') else tr_error
-        job.failed.connect(lambda msg: QMessageBox.warning(self, tr('{task} failed', task=label), describe(msg)) if not job.cancel.is_set() and not self.closing and current() else None)
+
+        def _on_job_fail(msg):
+            if not job.cancel.is_set() and not self.closing and current():
+                emit_mascot_event('failed', stage=job._mascot_stage, error=str(msg), message=str(label), task_id=job._mascot_task_id)
+                QMessageBox.warning(self, tr('{task} failed', task=label), describe(msg))
+
+        job.result.connect(_on_job_ok)
+        job.failed.connect(_on_job_fail)
         job.finished.connect(lambda: self.job_finished(job, kind))
         # Install caller-owned lifecycle state before even an immediate worker
         # result can emit finished. Late connections can miss that signal.
@@ -10310,6 +10548,16 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         job._progress_percent = max(0, min(100, round(progress * 100)))
         if self._progress_job is job:
             self.progress_bar.setValue(job._progress_percent)
+        tid = getattr(job, '_mascot_task_id', '')
+        if tid:
+            from .mascot.bridge import emit_mascot_event
+            emit_mascot_event(
+                'progress',
+                stage=getattr(job, '_mascot_stage', 'analyzing'),
+                progress=max(0.0, min(1.0, float(progress))),
+                message=getattr(job, '_progress_label', ''),
+                task_id=tid,
+            )
 
     def _show_completed_progress(self, job):
         # Preview can install a cached result with no job. Neither that nor

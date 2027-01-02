@@ -401,6 +401,9 @@ class CaptionPanelMixin:
         self.fancy_title_gallery.itemDoubleClicked.connect(lambda *_: self._insert_selected_fancy_title())
         self.title_templates_drawer.body_layout.addWidget(self.fancy_title_gallery)
         layout.addWidget(self.title_templates_drawer)
+        from .ui_inline_creative_panels import InlineFlowerTextCard
+        self.inline_flower_text_card = InlineFlowerTextCard(self)
+        layout.addWidget(self.inline_flower_text_card)
         find_row = QHBoxLayout()
         self.caption_find = _CaptionFindLineEdit()
         self.caption_find.setPlaceholderText(tr('Find in captions'))

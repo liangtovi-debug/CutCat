@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from fractions import Fraction
 import logging
+import math
 from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
@@ -202,7 +203,121 @@ class QuickMonitor(QObject):
         self.next_cue = None
         self.last_frame = None
         self.check_at = 0.
+        self._native_gpu_engine = None
+        self._native_gpu_play_active = False
+        self._native_gpu_play_t0 = 0.0
+        self._native_gpu_play_f0 = 0
+        self._native_gpu_play_last_f = -1
         window.sound_audition.changed.connect(self._audition_changed)
+
+    def _ensure_native_gpu_engine(self):
+        if self._native_gpu_engine is None:
+            from .realtime_gpu_player import RealtimeNativeGpuEngine
+            self._native_gpu_engine = RealtimeNativeGpuEngine()
+        return self._native_gpu_engine
+
+    def _can_use_native_gpu_live(self) -> bool:
+        w = self.window
+        if self.closed or w.closing:
+            return False
+        if live_quality(w) == 'off':
+            return False
+        if not w.video._can_use_gpu_surface():
+            return False
+        return bool(w.project.clips)
+
+    def _render_gpu_canvas_overlay(self, frame: int, width: int, height: int):
+        """Render active vector captions & stickers into a premultiplied RGBA8888 overlay for GPU Stage 6."""
+        w = self.window
+        proj = getattr(w, 'project', None)
+        if proj is None or width < 8 or height < 8:
+            return None
+        has_cap = any(c.start <= frame < c.end for c in getattr(proj, 'captions', ()))
+        has_ov = any(o.enabled and o.start <= frame < o.end for o in getattr(proj, 'overlays', ()))
+        if not (has_cap or has_ov):
+            return None
+        ctrl = getattr(getattr(w, 'video', None), '_canvas_items_controller', None)
+        if ctrl is None:
+            return None
+        import numpy as np
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainter
+        img = QImage(int(width), int(height), QImage.Format.Format_RGBA8888_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(img)
+        try:
+            ctrl.paint(painter, QRectF(0.0, 0.0, float(width), float(height)), draw_content=True)
+        finally:
+            painter.end()
+        bpl = img.bytesPerLine()
+        raw = np.frombuffer(img.constBits(), dtype=np.uint8, count=int(height) * bpl).reshape(int(height), bpl)
+        return np.ascontiguousarray(raw[:, :int(width) * 4].reshape(int(height), int(width), 4)).copy()
+
+    def _try_native_gpu_present(self, frame: int, *, bypass: bool = False) -> bool:
+        """Present frame immediately through Native-C + Rust + 7-stage Full-GPU zero-readback pipeline."""
+        if not self._can_use_native_gpu_live():
+            return False
+        w = self.window
+        if w.project.duration_frames <= 0:
+            return False
+        try:
+            eng = self._ensure_native_gpu_engine()
+            q = live_quality(w)
+            max_dim = 3840 if q == 'native' else 1920
+            graph = eng.build_frame_graph(
+                w.project, int(frame),
+                max_preview_dim=max_dim,
+                bypass_adjustments=bool(bypass or w.preview_mode == 'bypass'),
+            )
+            if not graph.layers and graph.canvas_bg is None:
+                return False
+            overlay_rgba = self._render_gpu_canvas_overlay(int(frame), int(graph.width), int(graph.height))
+            if overlay_rgba is not None:
+                graph.overlay_rgba_u8 = overlay_rgba
+                graph.overlay_premultiplied = True
+                graph.overlay_flip_y = False
+            return bool(w.video.submit_gpu_frame_graph(graph, int(frame)))
+        except Exception:
+            return False
+
+    def _start_native_gpu_playback(self, start_frame: int) -> bool:
+        if not self._can_use_native_gpu_live():
+            return False
+        w = self.window
+        if not 0 <= start_frame < w.project.duration_frames:
+            return False
+        self.stop(keep_picture=True, keep_local=True)
+        self.context = self._context()
+        self.active = True
+        self.local = True
+        self._native_gpu_play_active = True
+        self._native_gpu_play_t0 = monotonic()
+        self._native_gpu_play_f0 = int(start_frame)
+        self._native_gpu_play_last_f = -1
+        self.last_frame = int(start_frame)
+        w.play_button.setText(tr('Pause'))
+        w.preview_label.setText(tr('Zero-copy GPU + Rust realtime playback'))
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(8)
+        self.timer.start()
+        self._native_gpu_play_tick()
+        return True
+
+    def _native_gpu_play_tick(self) -> None:
+        w = self.window
+        fps = max(1.0, float(w.project.fps))
+        elapsed = max(0.0, monotonic() - self._native_gpu_play_t0)
+        target = self._native_gpu_play_f0 + int(math.floor(elapsed * fps))
+        if target >= w.project.duration_frames:
+            self.stop(keep_picture=True)
+            w.preview_label.setText(tr('Playback finished.'))
+            w.update_preview_play_button()
+            return
+        if target != self._native_gpu_play_last_f:
+            self._native_gpu_play_last_f = target
+            self.last_frame = target
+            w.display_playhead(target)
+            self._try_native_gpu_present(target, bypass=(w.preview_mode == 'bypass'))
 
     def _context(self):
         w = self.window
@@ -367,6 +482,7 @@ class QuickMonitor(QObject):
         if self.closed:
             return
         was_active = self.active
+        self._native_gpu_play_active = False
         if self.live is not None:
             live, self.live = self.live, None
             live.close()
@@ -413,6 +529,12 @@ class QuickMonitor(QObject):
             self.work = None
         if self.scrub_gpu.surface is not None:
             self.pool.submit(self.scrub_gpu.close)
+        if self._native_gpu_engine is not None:
+            try:
+                self._native_gpu_engine.close()
+            except Exception:
+                pass
+            self._native_gpu_engine = None
         self.pool.shutdown(wait=False)
 
     def seek(self, frame, *, moved, prefer_scrub=False):
@@ -431,6 +553,8 @@ class QuickMonitor(QObject):
         self.context, self.anchor = anchor[0], anchor
         self.window.scope_feed.flush()
         bypass = self.window.preview_mode == 'bypass'
+        if self._try_native_gpu_present(frame, bypass=bypass):
+            return
         if backend.scrub_frame_available(self.window.project, frame):
             if backend.needs_composite_still(self.window.project, frame):
                 # Show a bounded picture first for higher-resolution projects.
@@ -517,6 +641,8 @@ class QuickMonitor(QObject):
         elif not self.enabled():
             return False
         target = w.timeline.playhead if frame is None else int(frame)
+        if beauty_override is None and self._try_native_gpu_present(target, bypass=bool(force_bypass or w.preview_mode == 'bypass')):
+            return True
         if backend.needs_composite_still(w.project, target):
             if not self.enabled() or self.active or not backend.scrub_frame_available(w.project, target):
                 return False
@@ -624,8 +750,16 @@ class QuickMonitor(QObject):
             return
         plan = self.play_plan(self.window.timeline.playhead)
         if plan is None:
+            if self._start_native_gpu_playback(self.window.timeline.playhead):
+                return
             return
         kind, bounds = plan
+        # Prefer zero-copy Native C + Rust + Full-GPU playback whenever project uses features
+        # that legacy live_stream rejects (VFR, curve speed, canvas bg, clip animations, chroma key).
+        if (kind == 'local' and self._can_use_native_gpu_live()
+                and not live_stream.supports(self.window.project, bounds[0])):
+            if self._start_native_gpu_playback(bounds[0]):
+                return
         self.stop(keep_picture=True, keep_local=True)
         self.context = self._context()
         self.active = True
@@ -762,6 +896,9 @@ class QuickMonitor(QObject):
 
     def _tick_once(self):
         self.sync()
+        if self._native_gpu_play_active:
+            self._native_gpu_play_tick()
+            return
         if self.live is not None:
             self._stream_tick()
             return

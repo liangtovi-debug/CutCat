@@ -85,6 +85,9 @@ class IncrementalProjectAutosaver:
         self._last_sections: dict[str, str] = {}
         self._writes_completed: int = 0
         self._writes_skipped: int = 0
+        self._commit_lock = threading.Lock()
+        self._pending_threads: set[threading.Thread] = set()
+        self._request_generation = 0
         self._pending_thread: threading.Thread | None = None
 
     @property
@@ -124,6 +127,8 @@ class IncrementalProjectAutosaver:
             if digest == self._last_digest and revision == self._last_revision:
                 self._writes_skipped += 1
                 return {'written': False, 'skipped': True, 'digest': digest, 'changed_sections': []}
+            self._request_generation += 1
+            generation = self._request_generation
             changed = [k for k, h in section_hashes.items() if self._last_sections.get(k) != h]
             removed = [k for k in self._last_sections if k not in section_hashes]
             payload = {k: project_dict[k] for k in changed}
@@ -137,40 +142,52 @@ class IncrementalProjectAutosaver:
             }
 
         def _commit() -> None:
-            self.target_dir.mkdir(parents=True, exist_ok=True)
-            sections_dir = self.target_dir / 'sections'
-            sections_dir.mkdir(parents=True, exist_ok=True)
-            for key in changed:
-                sec_hash = section_hashes[key]
-                sec_path = sections_dir / f'{key}.{sec_hash[:16]}.json'
-                if not sec_path.is_file():
-                    tmp = sec_path.with_suffix('.tmp')
-                    tmp.write_text(
-                        json.dumps(payload[key], ensure_ascii=False, separators=(',', ':')),
-                        encoding='utf-8',
-                    )
-                    os.replace(tmp, sec_path)
-            manifest_path = self.target_dir / f'{project_key}.manifest.json'
-            tmp_m = manifest_path.with_suffix('.tmp')
-            tmp_m.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-            os.replace(tmp_m, manifest_path)
-            # Prune unreferenced old section blobs beyond active manifest
-            active_files = {f'{k}.{h[:16]}.json' for k, h in section_hashes.items()}
-            for old in sections_dir.glob('*.json'):
-                if old.name not in active_files:
-                    try:
-                        old.unlink()
-                    except OSError:
-                        pass
-            with self._lock:
-                self._last_digest = digest
-                self._last_revision = revision
-                self._last_sections = dict(section_hashes)
-                self._writes_completed += 1
+            try:
+                # Serialize the full file transaction. A concurrent prune must
+                # never remove another writer's temporary section file.
+                with self._commit_lock:
+                    with self._lock:
+                        if generation != self._request_generation:
+                            return
+                    self.target_dir.mkdir(parents=True, exist_ok=True)
+                    sections_dir = self.target_dir / 'sections'
+                    sections_dir.mkdir(parents=True, exist_ok=True)
+                    for key in changed:
+                        sec_hash = section_hashes[key]
+                        sec_path = sections_dir / f'{key}.{sec_hash[:16]}.json'
+                        if not sec_path.is_file():
+                            tmp = sec_path.with_suffix('.tmp')
+                            tmp.write_text(
+                                json.dumps(payload[key], ensure_ascii=False, separators=(',', ':')),
+                                encoding='utf-8',
+                            )
+                            os.replace(tmp, sec_path)
+                    manifest_path = self.target_dir / f'{project_key}.manifest.json'
+                    tmp_m = manifest_path.with_suffix('.tmp')
+                    tmp_m.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+                    os.replace(tmp_m, manifest_path)
+                    # Prune unreferenced old section blobs beyond active manifest
+                    active_files = {f'{k}.{h[:16]}.json' for k, h in section_hashes.items()}
+                    for old in sections_dir.glob('*.json'):
+                        if old.name not in active_files:
+                            try:
+                                old.unlink()
+                            except OSError:
+                                pass
+                    with self._lock:
+                        self._last_digest = digest
+                        self._last_revision = revision
+                        self._last_sections = dict(section_hashes)
+                        self._writes_completed += 1
+            finally:
+                with self._lock:
+                    self._pending_threads.discard(threading.current_thread())
 
         if async_write:
             t = threading.Thread(target=_commit, name='cutcat-delta-autosave', daemon=True)
-            self._pending_thread = t
+            with self._lock:
+                self._pending_thread = t
+                self._pending_threads.add(t)
             t.start()
         else:
             _commit()
@@ -183,9 +200,17 @@ class IncrementalProjectAutosaver:
         }
 
     def wait_idle(self, timeout: float = 5.0) -> None:
-        t = self._pending_thread
-        if t is not None and t.is_alive():
-            t.join(timeout=timeout)
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            with self._lock:
+                threads = tuple(self._pending_threads)
+            if not threads:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            for thread in threads:
+                thread.join(timeout=remaining)
 
     def reconstruct(self, project_key: str = 'active') -> dict[str, Any]:
         """Reconstruct the full project dict from the latest incremental manifest + section blobs."""

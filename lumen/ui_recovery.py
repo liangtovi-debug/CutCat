@@ -211,7 +211,11 @@ class RecoveryMixin:
                     self.project.to_dict(),
                     revision=rev,
                     project_key=self.recovery_identity,
-                    async_write=True,
+                    # Recovery snapshots are already written synchronously
+                    # below. Commit the small delta beside them so a close,
+                    # cancel or immediate retry cannot observe a half-written
+                    # section set from a daemon thread.
+                    async_write=False,
                 )
             except Exception:
                 pass

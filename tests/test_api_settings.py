@@ -4,7 +4,9 @@ import dataclasses
 import pytest
 
 from lumen.api_settings import (ApiSettingsSession, ApiSettingsValidationError,
-    normalize_base_url, validate_provider, validated_session)
+    normalize_base_url, normalize_reasoning_effort, validate_provider,
+    validated_session, wire_reasoning_effort)
+from lumen.ai_config_store import load_api_session, save_api_session
 from lumen.i18n_catalog_api_settings import VALIDATION_MESSAGES, ZH_CN
 
 
@@ -90,3 +92,40 @@ def test_optional_name_and_key_do_not_claim_connection():
 
 def test_all_validation_codes_have_chinese_text():
     assert set(VALIDATION_MESSAGES.values()) <= set(ZH_CN)
+
+
+@pytest.mark.parametrize('raw,norm,wire', [
+    ('', '', ''),
+    ('auto', '', ''),
+    ('DEFAULT', '', ''),
+    ('none', 'none', 'none'),
+    ('minimal', 'minimal', 'minimal'),
+    ('low', 'low', 'low'),
+    ('medium', 'medium', 'medium'),
+    ('HIGH', 'high', 'high'),
+    ('xhigh', 'xhigh', 'xhigh'),
+    ('max', 'max', 'max'),
+    ('ultra', 'ultra', 'max'),
+    ('  Ultra ', 'ultra', 'max'),
+])
+def test_reasoning_effort_normalization_and_wire_mapping(raw, norm, wire):
+    assert normalize_reasoning_effort(raw) == norm
+    assert wire_reasoning_effort(raw) == wire
+    sess = validated_session('', 'https://example.com/v1', 'gpt-6.3-astra', reasoning_effort=raw)
+    assert sess.reasoning_effort == norm
+
+
+def test_reasoning_effort_rejects_unknown_value_and_persists_in_store(tmp_path):
+    with pytest.raises(ApiSettingsValidationError) as err:
+        validated_session('', 'https://example.com/v1', 'gpt-6.3-astra', reasoning_effort='turbo')
+    assert err.value.code == 'model_invalid' and err.value.field_name == 'model'
+    store_path = tmp_path / 'ai-config.json'
+    original = validated_session('Gateway', 'https://example.com/v1', 'gpt-6.3-astra',
+                                 'synthetic-store-key', protocol='openai', reasoning_effort='ultra')
+    save_api_session(original, path=store_path)
+    loaded = load_api_session(path=store_path)
+    assert loaded.base_url == 'https://example.com/v1'
+    assert loaded.model == 'gpt-6.3-astra'
+    assert loaded.reasoning_effort == 'ultra'
+    assert wire_reasoning_effort(loaded.reasoning_effort) == 'max'
+    assert loaded.api_key == 'synthetic-store-key'

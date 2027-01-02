@@ -162,6 +162,7 @@ class EffectsPanelMixin:
         note.setWordWrap(True); layout.addWidget(note)
         self.sticker_choice = QComboBox(); self.sticker_choice.setIconSize(QSize(28, 28))
         self.sticker_gallery = AssetGallery('stickerGallery')
+        self.sticker_gallery.enable_drag_mime('application/x-cutcat-sticker-id')
         self.sticker_gallery.setAccessibleName(tr('Sticker library'))
         self._populate_original_stickers()
         self.sticker_choice.hide()
@@ -385,6 +386,7 @@ class EffectsPanelMixin:
         lfx_vbox.setContentsMargins(0, 0, 0, 0)
         lfx_vbox.setSpacing(5)
         self.live_fx_gallery = AssetGallery('liveFxGallery', min_cell_w=88, max_rows=3)
+        self.live_fx_gallery.enable_drag_mime('application/x-cutcat-livefx-kind')
         self.live_fx_gallery.setAccessibleName(tr('Live FX'))
         self.live_fx_gallery.addRequested.connect(self._apply_selected_live_fx_node)
         self.live_fx_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_live_fx_node())
@@ -415,6 +417,7 @@ class EffectsPanelMixin:
         tr_vbox.setContentsMargins(0, 0, 0, 0)
         tr_vbox.setSpacing(5)
         self.effects_transition_gallery = AssetGallery('inlineTransitionGallery', min_cell_w=88, max_rows=3)
+        self.effects_transition_gallery.enable_drag_mime('application/x-cutcat-transition')
         self.effects_transition_gallery.setAccessibleName(tr('Video transitions · video only'))
         self.effects_transition_gallery.addRequested.connect(self._apply_selected_inline_transition)
         self.effects_transition_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_inline_transition())
@@ -447,6 +450,7 @@ class EffectsPanelMixin:
             ae_bar.addWidget(btn, 1)
         ae_vbox.addLayout(ae_bar)
         self.ae_plugin_gallery = AssetGallery('aePluginGallery', min_cell_w=92, max_rows=3)
+        self.ae_plugin_gallery.enable_drag_mime('application/x-cutcat-ae-plugin')
         self.ae_plugin_gallery.setAccessibleName(tr('FX Plugins'))
         self.ae_plugin_gallery.addRequested.connect(self._apply_selected_ae_plugin)
         self.ae_plugin_gallery.itemDoubleClicked.connect(lambda *_: self._apply_selected_ae_plugin())
@@ -534,6 +538,7 @@ class EffectsPanelMixin:
         self.effect_kind.hide()
         controls.addWidget(self.effect_kind)
         self.effect_gallery = AssetGallery('effectGallery', min_cell_w=80, max_cols=3, outer_scroll=scroll)
+        self.effect_gallery.enable_drag_mime('application/x-cutcat-effect-kind')
         self.effect_gallery.setAccessibleName(tr('Effect library'))
         self.effect_gallery.addRequested.connect(self.add_clip_effect)
         self.effect_gallery.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -765,6 +770,10 @@ class EffectsPanelMixin:
             'portrait_makeup': 'portrait_glow',
             'pro_color_lab': 'saturation_boost',
             'brush_liquefy': 'fisheye_lens',
+            'particle_fx': 'dream_glow',
+            'occlusion_beauty_v4': 'portrait_soften',
+            'camera_3d': 'mirror_split',
+            'roto_brush': 'portrait_silhouette',
         }
         cur = ''
         cur_item = self.live_fx_gallery.currentItem()

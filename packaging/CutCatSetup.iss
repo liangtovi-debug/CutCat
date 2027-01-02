@@ -1,8 +1,8 @@
 ; CutCat Studio Windows Installer Script (Inno Setup 6)
-; Build with: ISCC.exe packaging\CutCatSetup.iss /DMyAppVersion=0.9.0-beta.10 /DSourceDir="dist\CutCat Studio"
+; Build with: ISCC.exe packaging\CutCatSetup.iss /DMyAppVersion=0.9.0-beta.15 /DSourceDir="dist\CutCat Studio"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.9.0-beta.10"
+  #define MyAppVersion "0.9.0-beta.15"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\CutCat Studio"

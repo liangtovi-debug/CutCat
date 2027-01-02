@@ -144,6 +144,7 @@ class SoundsPanelMixin:
 
         # Studio 2.2 Screen B: 2-column wide waveform cards
         self.sound_list = AssetGallery('soundGallery', sound=True, min_cell_w=128, max_cols=2, outer_scroll=scroll)
+        self.sound_list.enable_drag_mime('application/x-cutcat-sound-id')
         self.sound_list.setAccessibleName(tr('Sound library'))
         self.sound_list.setAccessibleDescription(tr('Click to audition or stop · + to insert'))
         self.sound_list.itemClicked.connect(self._toggle_sound_card)

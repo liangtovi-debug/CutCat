@@ -4,19 +4,19 @@
 
 # CutCat · 剪辑猫 Studio
 
-**免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 4K 原画实时预览 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置多模态剪辑 Agent 与 18 工具本机 MCP**
+**免费、本地优先的原生桌面专业视频剪辑软件：左右分离影院级多布局 · 居中主轨共轨时间线 · 4K HDR 清晰预览与智能预渲染 · 专业色轮与 3D LUT 调色 · AI 人像精修美颜与 DirectML 实时抠像 · 内置深度推理多模态剪辑 Agent 与 28 工具本机 MCP**
 
-![Version](https://img.shields.io/badge/Release-v0.9.0--beta.11-7B5CF5)
+![Version](https://img.shields.io/badge/Release-v0.9.0--beta.15-7B5CF5)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PySide6](https://img.shields.io/badge/UI-PySide6%20Native-41CD52?logo=qt&logoColor=white)
 ![FFmpeg](https://img.shields.io/badge/Engine-FFmpeg%206%2F7%2F8%20HDR%2F10--bit-007808?logo=ffmpeg&logoColor=white)
 ![DirectML](https://img.shields.io/badge/AI%20Matting-DirectML%20%2B%20MODNet-0078D4)
-![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20(18%20Tools)-8A6BFF)
+![MCP](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20(28%20Tools)-8A6BFF)
 ![AI Policy](https://img.shields.io/badge/AI%20Policy-No%20Claude%20%2F%20Anthropic-E11D48)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2011%20%7C%20macOS-1F1F2E)
 ![License](https://img.shields.io/badge/License-Free%20%2F%20No--Sale-6B4CD8)
 
-[v0.9.0-beta.11 性能引擎、六大自研引擎与生产力闭环大升级](#-v090-beta11-性能引擎飞跃主画布直操全覆盖与创作者生产力大升级) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
+[v0.9.0-beta.15 商用级底层突破：原生 C D3D11VA 零拷贝媒体图 · 178fps 4K 全 GPU 合成器 · 8 小时防泄漏 · 54 设备实测](#-v090-beta15-商用级引擎与可靠性突破原生-c-零拷贝媒体图4k-全-gpu-合成器8-小时防泄漏与-54-设备地狱回归) · [AI 生态立场声明](#-ai-生态立场声明抵制-claude--anthropic) · [核心功能一览](#-核心功能亮点一览) · [图文功能详解](#-图文功能详解) · [MCP 与内置 Agent](#-mcp-本地接口与内置剪辑-agent) · [下载与安装](#-下载与快速开始) · [支持作者](#-支持与打赏作者)
 
 <br/>
 
@@ -31,7 +31,7 @@
 **CutCat（剪辑猫 Studio）** 是一款完全免费、纯本地运行的专业桌面非线性视频剪辑软件，基于 **Python 3.12 + PySide6 原生桌面框架 + QtAV/OpenGL 实时管线 + DirectML/OpenColorIO 2.6 + FFmpeg 高精度渲染引擎** 构建：
 
 - **无水印、无会员墙、无强制云端上传**：所有工程、素材、美颜抠像、预览与导出 100% 在本机完成，保护创作者隐私。
-- **一体化专业剪辑工作流**：集可视化工程管理、左右分离高效素材与检查器架构、多布局（横屏 / 9:16 竖屏 / 双屏专业四联示波器）、电影级多组色轮/曲线/3D LUT 调色、蒙版与空间抠像、全维度人像精修美颜与保守边界美体、独立特效轨道与复合片段，以及面向 AI 时代的 **内置剪辑 Agent + 标准 18 工具 MCP 服务端** 于一身。
+- **一体化专业剪辑工作流**：集可视化工程管理、左右分离高效素材与检查器架构、多布局（横屏 / 9:16 竖屏 / 双屏专业四联示波器）、居中主轨与上方共轨时间线、电影级多组色轮/曲线/3D LUT 调色、蒙版与空间抠像、全维度人像精修美颜与保守边界美体、独立特效轨道与复合片段，以及面向 AI 时代的 **内置深度推理剪辑 Agent + 标准 28 工具全控 MCP 服务端** 于一身。
 - **广色域与 HDR 通用兼容**：开箱兼容主流相机与手机实拍的 **HLG HDR (`arib-std-b67`)、PQ HDR10 (`smpte2084`)、Apple Log 1、BT.2020、Display P3、BT.601 及 90°/270° 竖拍旋转素材**，预览与导出全自动执行色调映射与正确方向还原。
 
 ---
@@ -44,6 +44,94 @@
 - **彻底下线支持**：从 AI 模型预设、API 协议下拉框、快捷命令与文档中彻底移除全部 Claude / Anthropic 选项。
 - **全链路主动拦截**：在 API 配置校验、模型目录拉取（自动过滤聚合网关返回列表中的 `claude-*` / `anthropic/*` 模型）、内置剪辑 Agent、AI 电影规划、语音转写以及本机 **MCP 服务端（HTTP + stdio）** 中，主动拒绝 `api.anthropic.com` / `claude.ai`、`claude-*` 模型及 Claude 客户端连接（返回 HTTP 403 / JSON-RPC `-32003`）。
 - **推荐开放替代方案**：软件默认 **100% 离线可用**（内置本地剪辑 Agent + 本地 Qwen / MiniLM / Whisper / Kokoro），在线或本地局域网模式原生支持 **Ollama / LM Studio / OpenAI 兼容接口 / Google Gemini / DeepSeek / OpenRouter（已过滤受限模型）**。
+
+---
+
+## 🆕 v0.9.0-beta.15 商用级引擎与可靠性突破：原生 C 零拷贝媒体图、4K 全 GPU 合成器、8 小时防泄漏与 54 设备地狱回归
+
+1. **常驻原生 C 媒体图引擎（`native/cutcat_native_graph.c` → `cutcat_native_graph.dll` + `cutcat_qtav.dll` 同步打包内置）**
+   - 直接以 Zig 0.13.0 编译原生 Windows x64 动态库，复用 Qt 6.8.3 自带 `avutil-59` / `avcodec-61` / `avformat-61`（零额外 FFmpeg 运行时拷贝），摆脱 Python GIL 瓶颈：
+     - **8 槽位常驻 LRU 多流解码池 + 256 MiB 严格内存预算**：全格式通吃（MP4/MOV/MKV/FLV/TS/WebM/MXF；H.264/HEVC/VP9/AV1/ProRes/MPEG-2；自动识别 4:2:2 10-bit 与 4:2:0 硬件解码边界）。
+     - **真 D3D11VA 硬件解码 → VRAM 内 D3D11 VideoProcessor NV12/P010→BGRA8 → `WGL_NV_DX_interop2` 8 轨并发零拷贝 OpenGL 纹理直连**（零 PCIe 回读！Windows 11 Radeon 780M 实测 4K 解码直连 **`75.8 fps` / `13.20 ms/帧`**，双轨 4K 并发零拷贝 `50/50` 帧、`0` 次 CPU 回落、`0.0 MB` CPU 环形缓冲占用；同步保留 macOS VideoToolbox 源码路径）。
+2. **6 阶段全 GPU OpenGL 3.3 多轨着色器合成器（`lumen/gpu_shader_compositor.py` + `GpuMonitorSurface` 直连）**
+   - 全部 6 大核心合成管线在持久 Ping-Pong FBO 上 100% 由硬件 OpenGL 3.3 GLSL 片元着色器执行：
+     1. 8 轨并发混合（13 种 W3C 混合模式）与仿射运动变换；
+     2. 几何 SDF 羽化蒙版（圆角矩形 / 椭圆 / 线性 / 镜面 / 心形 / 星形 + 反转）；
+     3. 实时转场着色器（叠化 / 闪黑闪白 / 方向擦除滑入 / 7 采样动态模糊甩镜 / 缩放 / 圆形光圈 / 径向 / 故障 / 旋转）；
+     4. 3D 摄像机透视单应矩阵 + 物理景深虚化（DoF）；
+     5. 实时人像美颜着色器（YCbCr 肤色隔离 + 9 采样保边双边滤波 + 镜面反光/遮挡保护）；
+     6. 33³ 硬件 3D LUT 调色 + 预乘 RGBA 字幕/贴纸叠加直出至 `GpuMonitorSurface`（零 `glReadPixels` 回读）。
+   - **Windows 11 实机 4K（3840×2160）全 6 阶段实测**：**`5.62 ms/帧`（`177.9 fps`，`glErr = 0`）**！
+3. **4–8 小时连续剪辑零泄漏加固 + `faulthandler` 脱敏崩溃诊断 + `.lumen` 只读快照保险库**
+   - **修复真实长会话撤销栈内存泄漏**：为 `Editor` 引入有界环形撤销历史（`DEFAULT_MAX_UNDO_STEPS = 80`），经真实 Windows 11 `K32GetProcessMemoryInfo` 工作集 RSS 实测 5,000 次连续编辑/撤销/重做/存盘（等效 8.3 小时重度剪辑），内存增长由 **`+666.84 MiB` 断崖降至 `+47.09 MiB`（稳态漂移仅 `+18.18 MiB`，压降 `14×`）**。
+   - **原生崩溃捕获与严格隐私脱敏诊断包（`lumen/crash_diagnostics.py`）**：启动即注册 `faulthandler`（捕获 C/Qt/OpenGL SIGSEGV/SIGABRT 落盘）、异常钩子与异常退出哨兵；重启自动打包强制脱敏 `.zip`（自动擦除全部 `sk-*` API Key、Bearer 令牌、系统用户名与邮箱，**绝不私自上传**，仅在用户确认后查看/导出）。
+   - **`.lumen` 严格向后兼容契约与操作系统级只读快照保险库（`lumen/project_contract.py`）**：支持 `v1 → v43` 无损迁移并保留未知未来字段、原子 `fsync` + SHA-256 校验落盘，每次显式保存（`Ctrl+S`）与升级自动在 `.cutcat_backups/` 归档 **OS 只读（`FILE_ATTRIBUTE_READONLY` / `0o444`）SHA-256 不可变快照**，支持一键校验与无损回滚。
+   - 新增 3 标签 **「稳定性监控、原生引擎与脱敏诊断中心」（`lumen/ui_stability_hub.py`）**（文件菜单直达只读快照库、帮助菜单直达引擎遥测/4K GPU 测速/内存清理与脱敏诊断导出）与商业合规账本 **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**。
+4. **54 种真实设备“地狱素材库”自动化冒烟回归全通过（`lumen/media_hell_matrix.py`）**
+   - 端到端实测通过 **54 / 54** 种真实码流：iPhone 16 Pro HLG/Apple Log/ProRes/120fps VFR + 安卓 BT.601/HDR10+ PQ/VFR/90°/180°/270° 旋转、GoPro 10-bit GP-Log / 大疆 D-Log M & HLG / Insta360 360°、索尼 FX3/A7S III 10-bit 4:2:2 S-Log3 / 佳能 R5/C70 C-Log3 / 松下 V-Log / 富士 F-Log2 / CinemaDNG 16-bit 线性 RAW 序列 / 广电 MXF MPEG-2 4:2:2 TFF & MPEG-TS BFF / 2× 变形宽银幕、OBS 掉帧 VFR MKV/FLV / **尾部截断坏索引 MKV** / 分片 fMP4 / WebM VP9 & VP8、**真实 2 小时（7,200 秒）会议录像 MP4/MKV 与播客 M4A/OGG（实测 01:00:00 与 01:59:50 毫秒级定位解码与切片导出）**，以及 **44.1kHz 带封面 MP3 + 48kHz 24-bit/32f WAV + 96kHz FLAC/WAV + 32k/22.05k/16k 单声道 + 5.1 环绕 AC3 混合采样率同轨实测导出**。
+
+---
+
+## 🆕 v0.9.0-beta.14 全链路端到端实装：音轨 DSP/3D/Roto 播放与导出贯通、GPU 直出监看与日常直操升级
+
+> **全功能实装原则**：`v0.9.0-beta.14` 彻底打通“**模型持久化与撤销 → 画布/时间线直接操控 → 空格实时播放 → 最终 FFmpeg 导出 → 端到端自动化验证**”完整闭环，告别任何“仅弹窗预览”的半截功能。
+
+1. **音轨级实时 48 kHz Audio DSP 全链路贯通（播放 + 擦洗 + 最终导出完全一致）**
+   - `Project.track_audio_dsp` 支持每条音轨持久化保存 3 段参量 EQ / 噪声门 / 软拐点压缩器 / 等功率声像 / Schroeder 立体声混响发送 / `-0.5 dBFS` 软限幅（单步 `Ctrl+Z` 撤销），自动编译为精确 FFmpeg 滤镜链（`lowshelf` / `equalizer` / `highshelf` / `agate` / `acompressor` / `volume` / `pan` / `aecho` / `alimiter`），无缝接入 **`AudioMixBuilder`**（空格实时播放与最终 MP4/WAV 导出共用同一音频图）与 **`PlayheadAudioScrubber`**。
+   - 右侧音频检查器新增带实时生效指示灯（`●`）的「实时音轨 DSP 与总线混音…」入口；专业引擎中心 Tab 3 新增「应用到当前音轨（播放+导出生效·1步撤销）」与「重置」按钮，打开时自动载入当前所选片段所在轨道的真实参数。**实测真导出 MP4 立体声硬右声像验证 `R / L > 25×`**。
+2. **3D 摄像机空间（`camera_3d`）与智能 Roto 抠像（`roto_brush`）正式升级为无损实时特效节点（共 14 项）**
+   - 将 **3D 摄像机空间** 与 **智能 Roto 抠像画笔（含线程安全 LRU Farneback 光流逐帧遮罩传播，支持背景虚化 / 压暗 / 绿幕替换 / 影棚纯色 / 纯黑抠像）** 接入 `LIVE_FX_KINDS`（增至 14 种无损节点），实时播放（`live_effects.py`）、高清暂停擦洗（`source_playback.py`）与最终导出（`render.py`）100% 共享同一无损渲染栈。
+   - 专业引擎中心 Tab 1 / Tab 2 新增「挂载 3D 摄像机到当前片段（播放+导出生效）」与「挂载智能 Roto 抠像到当前片段（播放+导出生效）」一键实装按钮，并接入右侧检查器「3D / 抠像…」直达快捷键。**实测真导出 MP4 像素验证 100% 生效**。
+3. **OpenGL 3.3 实时播放着色器接入 + 零拷贝 `QOpenGLWidget` 监看直出 + 硬件 10-bit HEVC 编码探测**
+   - 在实时播放管线 `EffectStage.grade()` 直接接入硬件 OpenGL 3.3 GLSL 3D LUT 调色着色器（相对 float32 导出参考误差 `MAE = 0.172 / 255`，1080p 实测 **`58.4 fps`**）。
+   - 新增原生 **`GpuMonitorSurface (QOpenGLWidget)`**（`lumen/gpu_monitor_widget.py`），通过全屏三角形着色器与 `glTexSubImage2D` 直接上传纹理呈现画面（零 `glReadPixels` CPU 回读），监视器底栏新增一键 **`GPU 直出`** 切换胶囊（对比卷帘/曝光辅助/取色时自动礼让回退）。
+   - 升级 `lumen/color_output.py` 与 `lumen/render.py`：提供针对 **NVENC / AMF / QSV / VideoToolbox / MediaFoundation** 调优的 `build_hardware_encoder_args()` 与 `detect_hardware_hevc_10bit_encoder()` 硬件 10-bit (`p010le` + `hvc1`) 探测能力。
+4. **高频剪辑「零弹窗」直接操控体验全面升级**
+   - **监视器画布双击原地编辑字幕**：在画面中直接双击任意字幕框，原地弹出半透明内联输入框，`Enter` 单步撤销提交、`Esc` 取消，所见即所得。
+   - **36 款转场拖拽直放时间线接缝 + 拖边无级调时长**：直接从左侧转场库拖拽任意转场到时间线相邻片段切口自动吸附挂载，并支持直接在时间线上左右拖拽转场边缘调整持续帧数（1 步撤销）。
+   - **速率拉伸工具（`X`）· 卷动（Roll）· 滑动（Slide）· 轨道锁全拦截 · 时间线菱形关键帧直拖改时**：补齐精确有理数 `ClipTimeMap` 驱动的 `rate_stretch_clip`（`0.25×–4.0×` 拖边同步变速）、`roll_edit`、`slide_edit` 与轨道锁定保护；时间线片段上绘制的青色运动关键帧（`#38BDF8`）与紫色实时特效关键帧（`#C084FC`）支持鼠标直接左右拖动改时（1 步撤销）。
+   - **4K 自动后台代理工作流 + 监视器一键 `代理` / `GPU 直出` 胶囊**：新增「导入 4K / 超高清素材时自动后台生成代理」偏好开关，配合监视器一键代理切换，大工程剪辑全程丝滑、最终导出自动回源原片。
+5. **全量验证与实机质量门槛**
+   - 通过 **300 / 300 项自动化回归与端到端实测**（含真实 FFmpeg 导出 MP4 音频/3D/Roto 像素级验证 + 100% 简体中文 i18n 覆盖 + Claude 抵制契约）、**5 / 5 实机硬件压测**（271 项时间线 `131.5 fps` / 1080p OpenGL 3.3 `58.4 fps` / 48kHz Audio DSP `0.377 ms` / 120 路并发 MCP + 20 路 Claude 403 拦截）、冻结包原生冒烟测试（`104.4s` 全通过）与真机界面截图逐屏验收。
+
+---
+
+## 🆕 v0.9.0-beta.13 全引擎能力补齐：实时 OpenGL 3.3 GPU、117fps 超大时间线与四大专业引擎中心
+
+1. **实时硬件 OpenGL 3.3 GLSL 调色与自适应影调引擎（`lumen/gpu_realtime_engine.py`）**
+   - 保持导出侧参考级 float32 数学精度不变，实时预览与擦洗自动将任意点算子 `Grade + AdaptiveTone` 烘焙为 LRU 缓存的 `33³` 3D LUT，并在桌面 OpenGL 3.3 Core 全屏三角形片元着色器中硬件三线性采样执行（原生 `glTexSubImage2D` / `glReadPixels` 零额外外部依赖，无显卡环境自动无感回退 SIMD 3D LUT）。
+   - **Windows 11 实机测速**：1080p 调色 + 自适应影调 + 暗角由纯 CPU `346.9 ms` 跃升至 **`16.89 ms`（`59.2 fps`，`20.5×` 真实硬件加速）**，相对 float32 参考管线误差仅 **`MAE = 0.172 / 255`**。
+2. **超大时间线 117 fps 视口剔除渲染 + 分区增量自动保存 + LRU 磁盘缓存配额**
+   - 为 `Timeline._upper_lane_layout()` 引入帧内锁定缓存、结构精确记忆化、`bisect_right` `O(N log N)` 区间排布与 `region.intersects` 视口剔除：**271 项超大共轨时间线视口重绘由 `215.9 ms` 降至 `8.54 ms`（`117.0 fps`，`25.3×` 加速）**。
+   - 新增 **分区增量后台自动保存引擎（`lumen/project_autosave.py`）**：按 SHA-256 仅落盘变更分区（271 项大工程单分区增量保存 `6.76 ms`、无改动跳过 `5.33 ms`，支持完整原子重建）；同时为智能预渲染缓存接入 **`4.0 GB` LRU 磁盘配额上限** 与「智能渲染缓存中心」一键清理按钮。
+3. **全新四标签「专业引擎中心」（`lumen/ui_pro_studio_hub.py`）与两项全新无损 Live FX 节点（共 12 项）**
+   - **3D 摄像机空间合成 & 动态粒子光效（`lumen/compositor_3d_roto.py`）**：真 4×4 透视投影、画家算法 Z 轴深度排序、物理光圈景深虚化（DoF）与 OpenCL `cv2.UMat` 透视变换；内置 5 套帧确定性动态粒子/光学预设（暖色虚化火星 / 三层电影雪花 / 变形宽银幕拉丝炫光 / 放射速度线 / 星光微尘），支持一键作为第 11 个无损实时特效节点 **`particle_fx`** 挂载到片段，并内置 1080p OpenGL 3.3 实时测速按钮。
+   - **交互式智能 Roto 抠像画笔 & 人像精度 v4 遮挡保护（`lumen/portrait_precision_v4.py`）**：左键绿色前景 / 右键红色背景笔触实时 GrabCut 抠像 + 笔画撤销重做 + Farneback 稠密光流逐帧传播；人像精度 v4 自动识别手部遮挡、眼镜框边缘与镜片强反光并隔离保护，配备镜头硬切瞬时重置时序稳定器，**1080p 人像遮挡美颜实测 `35.15 ms`（较前代提速 `6.1×`）**，支持一键挂载为第 12 个无损实时特效节点 **`occlusion_beauty_v4`**。
+   - **48 kHz 低延迟实时音频 DSP 链、多轨混音混响总线与零延迟 RAM 擦洗（`lumen/realtime_audio_dsp.py`）**：向量化三段参量均衡、噪声门、软拐点压缩器、等功率立体声声像、`-0.5 dBFS` 软限幅与 Schroeder 立体声混响辅助总线（1024 采样块实测仅 **`0.451 ms`**，拥有 `47×` 实时余量）；升级 `PlayheadAudioScrubber` 接入 32 MiB 限额 RAM PCM16 零延迟擦洗（实测 **`0.745 ms`**）。
+   - **VST3 / OpenFX 外部插件安全扫描与原生桥接（`lumen/pro_plugin_host.py`）**：零 DLL 注入风险，安全读取 Steinberg `moduleinfo.json`、OpenFX 清单与 PE/Mach-O/ELF 二进制头架构（`x64`/`arm64`），并自动映射至剪辑猫原生实时 DSP / Live FX 桥接槽位。
+4. **一键开源神经网络模型下载校验、零 UAC 桌面集成与应用内校验更新**
+   - 在「DirectML / ONNX 加速中心」为 RIFE / LaMa / Real-ESRGAN / RNNoise 四大槽位新增 **严格点击触发式一键下载与强制 SHA-256 校验**（`lumen/neural_model_downloader.py`，仅允许 HTTPS 且自动拦截受限域名，支持进度与取消）。
+   - 新增 **零管理员权限（Zero-UAC）Windows 桌面集成与 `.lumen` 双击关联**（`lumen/windows_desktop_installer.py`，支持菜单栏「帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…」及 `--install-desktop` / `--uninstall-desktop` CLI 开关），并升级「帮助 → 检查更新」支持应用内直下并 SHA-256 校验最新官方压缩包。
+
+---
+
+## 🆕 v0.9.0-beta.12 居中共轨时间线、HDR 缩略图、28 工具 MCP 与深度推理 Agent 大升级
+
+1. **居中主轨 + 上方多元素统一共轨时间线（Center-Anchored Unified Co-Track Timeline）**
+   - **`V1` 主视频轨道视觉居中**：上下两侧保留清晰空白拖放区，将视频/音频/音效直接拖入空白区自动新增轨道（单步 `Ctrl+Z` 撤销），轨道清空后自动精简多余扩展轨，彻底告别手工按钮增减轨。
+   - **上方统一共轨与自动避让堆叠**：画中画视频（`V2+`）、字幕、贴纸与特效调整层全部聚合在 `V1` 上方共用水平轨道，不重叠时同行紧凑排布、重叠时自动向上堆叠（`✦ 层 2 / 3…`）；字幕与贴纸支持鼠标直接拖动与边缘修剪，主轨 `V1` 磁吸工具栏按钮与轨道高亮实时同步。
+2. **极速大工程媒体导入 · 双击源素材全画布预看 · HDR/Log 鲜明高清缩略图**
+   - **非阻塞占位导入 + 持久化探测缓存**：大批量素材导入先展示占位卡、后台并行探测并缓存元数据（12 段 4K 相机素材二次探测总耗时仅 `12 ms`），避免反复卡死在「正在读取媒体」。
+   - **双击源预览**：媒体库双击视频进入独立源素材监视器全画布预看，不再误将片段直接插入时间线。
+   - **告别发灰缩略图**：修复媒体卡片绘制时深色画刷状态泄漏遮罩，并接入 **HLG HDR (`arib-std-b67`) / PQ HDR10 (`smpte2084`) / BT.2020 / Display-P3 / Apple Log** 轻量级 Rec.709 色调映射，媒体库与时间线缩略图亮度对比鲜明清晰。
+3. **智能后台预渲染激活与音频全范围倍速/慢放**
+   - 完整打通空闲触发的智能后台预渲染调度与蓝色缓存播放回读，编辑停顿后自动分片段预渲染；
+   - 音频与音画片段全面支持 **`0.25× – 4.0×` 变速/慢放**（多级链式 `atempo` 保持自然音高，导出与时间线时长精确一致）。
+4. **全控 28 工具零弹窗 MCP 服务端 + 内置 AI Agent 深度推理升级**
+   - 本机 HTTP / stdio MCP 服务端扩充至 **28 项工具**（新增零弹窗 `import_media` / `list_sound_library` / `insert_builtin_sound` / `save_project` / `open_project` / `export_video` / `get_mcp_capabilities`），配备会话管理与 SHA-256 回执，同时在并发压测下保持对 Claude / Anthropic 客户端 100% `HTTP 403` 主动拦截。
+   - 模型 API 设置新增 **推理强度选择器**（含 **`极限（Ultra / Max）`**，自动兼容映射 `ultra → max`、扩容至 `16,384` 输出 tokens 与 `120s` 超时，并经 Windows DPAPI 加密持久化）；内置剪辑 Agent 支持单轮并行执行多项剪辑工具且**单步 `Ctrl+Z` 原子撤销**。
+5. **全量功能回归（2,700+ 用例）与 5 维度实机压测加固**
+   - 修复 Windows 工程保存相对路径序列化、升级 Windows FFmpeg/FFprobe 流式校验分片至 `16 MiB`（消除后台线程卡顿并将冻结包原生冒烟提速至 `112.6s`）、优化大屏示波器高度比例与编组撤回选区契约；实测通过 271 项海量共轨时间线（`0.6 ms` 排布 / `0.0 MB` 内存泄漏）、12 段 1.42 GB 4K HLG 批量缩略图、100 帧 1080p 调色美颜 + 多倍速真实导出、120 路并发 MCP 与 5 轮在线深度推理 Agent 压测。
 
 ---
 
@@ -182,7 +270,7 @@
 | 🎭 **蒙版 · 透明度 · 空间抠像** | 7 种羽化/反转几何蒙版（椭圆/矩形/线性/镜面/爱心/星形）、不透明度、7 种混合模式（滤色/正片叠底/叠加/变亮/变暗/线性减淡）、色度/色彩/亮度空间抠像与智能去溢色 |
 | 🎞️ **多轨剪辑 · 独立特效轨 · 嵌套复合片段** | 独立可自由拉伸/分割的 **特效轨道（`+FX`）**、**嵌套复合片段**（双击进入子时间线编辑并保存返回、递归嵌套与一键拆解）、视频编组、音画联动/分离/J-L 剪辑、曲线变速、**光流法 / 帧融合智能补帧** |
 | 🎧 **波形音效库 & 智能音频精修** | 109+ CC0 分类音效库配 2 列宽幅渐变波形试听卡；右侧音频面板集成增益快捷档位、实时电平表、淡入淡出，以及 **一键去静音气口 / -14 LUFS 响度标准化 / 人声自动闪避 / 自动音乐卡点** 2×2 智能卡片 |
-| 🤖 **多模态内置剪辑 Agent + 标准 MCP 服务** | 左侧 **「AI」面板内置剪辑 Agent** 与顶栏 **「AI剪片」** 共用双层决策引擎，支持 **🎙️ 语音直接剪片**、**👁️ 画面视觉感知** 与离线/自定义模型规划；内置 **18 项剪辑工具的 JSON-RPC 2.0 MCP 服务**（`127.0.0.1:18765/mcp` + stdio），API 凭据在 Windows 上经 **DPAPI 加密**持久化 |
+| 🤖 **多模态内置剪辑 Agent + 标准 28 工具 MCP 服务** | 左侧 **「AI」面板内置剪辑 Agent** 与顶栏 **「AI剪片」** 共用双层决策引擎，支持 **🎙️ 语音直接剪片**、**👁️ 画面视觉感知**、**推理强度调节（含 Ultra / Max）** 与单轮并行多步剪辑（单步 `Ctrl+Z` 原子撤销）；内置 **28 项剪辑工具的 JSON-RPC 2.0 MCP 服务**（`127.0.0.1:18765/mcp` + stdio，含免弹窗导入/导出/存盘与 SHA-256 回执），API 凭据在 Windows 上经 **DPAPI 加密**持久化 |
 | 🪄 **分类图标特效库 · 贴纸 · 字幕 · 插件兼容** | 画面/人物/面部/转场分类图标特效库与外部视觉插件预设兼容；花字字幕预设 + 离线语音识别（Whisper）+ 离线配音（Kokoro）+ 本地字幕校对与语义检索 |
 | 🎥 **全格式导入与专业导出** | 兼容 MP4 / MOV / MKV / MXF / TS / FLV / WebM 及 HLG / PQ / Apple Log / BT.2020 / P3 / 旋转元数据；支持 **H.264 / HEVC / AV1 / ProRes 422 HQ 10-bit / 4K & 8K** 及 **XML / EDL / SRT / 音频混音** 导出 |
 
@@ -266,8 +354,8 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
   python -m lumen.mcp_server --project path/to/your_project.lumen
   ```
 
-**已开放的 18 项可撤销 MCP 剪辑工具**：
-`get_project_state` · `list_media` · `set_canvas_size` · `add_clip` · `split_clip` · `trim_clip` · `delete_clips` · `set_clip_speed` · `apply_color_grade` · `apply_mask_and_key` · `apply_beauty` · `add_fx_track_clip` · `add_caption` · `group_clips` · `create_compound_clip` · `assemble_movie_draft` · `undo` · `redo`
+**已开放的 28 项可撤销 / 全控 MCP 剪辑工具**：
+`get_project_state` · `list_media` · `set_canvas_size` · `add_clip` · `split_clip` · `trim_clip` · `delete_clips` · `set_clip_speed` · `apply_color_grade` · `apply_mask_and_key` · `apply_beauty` · `add_fx_track_clip` · `add_caption` · `group_clips` · `create_compound_clip` · `assemble_movie_draft` · `set_layer_motion` · `set_effect_mix` · `create_storyboard_draft` · `get_mcp_capabilities` · `import_media` · `list_sound_library` · `insert_builtin_sound` · `save_project` · `open_project` · `export_video` · `undo` · `redo`
 
 ---
 
@@ -275,11 +363,11 @@ Studio 2.2 全面采用左右解耦布局：左侧专注于资源浏览与添加
 
 ### 方式一：下载预编译测试版安装包（Windows x64 / macOS Apple Silicon，免配 Python 环境）
 
-前往本仓库 **[v0.9.0-beta.11 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
-- **Windows 11 x64**（`CutCat-Studio-Beta-Windows-34e6c8b.zip`，约 166.4 MB，内置 OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / QtAV / FriBidi / MODNet / YuNet）：
+前往本仓库 **[v0.9.0-beta.15 Release](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.15)**（或右侧 **[Releases](https://github.com/liangtovi-debug/CutCat/releases)**）下载对应平台压缩包：
+- **Windows 11 x64（最新 `v0.9.0-beta.15`）**：`CutCat-Studio-Beta-Windows-a18b9d6.zip`（约 **166.8 MB**，SHA-256: `2270f760f471e2f785a4f457b752deb4b575016b945a2fb50e4d22f07e6a9c00`，内置原生 C 零拷贝媒体图 `cutcat_native_graph.dll` & `cutcat_qtav.dll` / 6 阶段 4K OpenGL 3.3 GPU 合成器 / OpenCV / PySide6 / DirectML / OpenColorIO 2.6 / FriBidi / MODNet / YuNet）：
   1. 解压压缩包到本地目录；
-  2. 双击 `CutCat Studio.exe` 启动剪辑猫（若本机尚未安装 **FFmpeg 与 ffprobe**，可在顶部 **帮助 → FFmpeg 环境检测与安装向导** 中指定本机路径或通过 Winget 一键安装引导，兼容 FFmpeg 6 / 7 / 8）。
-- **macOS Apple Silicon (arm64)**（`LumenEdit-Draft-macOS.tar.gz`，约 129.2 MB，未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 准备 FFmpeg）。
+  2. 双击 `CutCat Studio.exe` 启动剪辑猫（可在 **帮助 → 一键创建桌面快捷方式并关联 .lumen 工程文件…** 免 UAC 注册双击打开 `.lumen`；若本机尚未安装 **FFmpeg 与 ffprobe**，可在 **帮助 → FFmpeg 环境检测与安装向导** 中配置，兼容 FFmpeg 6 / 7 / 8）。
+- **macOS Apple Silicon (arm64)**：最新预编译包暂沿用 **[v0.9.0-beta.11](https://github.com/liangtovi-debug/CutCat/releases/tag/v0.9.0-beta.11)** 的 `LumenEdit-Draft-macOS.tar.gz`（约 128.4 MB，待 Mac 实机构建 `beta.15` 后补传；未做 Developer ID 签名/公证，首次运行请在系统设置允许或按 [Mac 编译和本地验证说明](docs/MAC_STUDIO_BUILD.zh-CN.md) 从源码运行最新提交）。
 
 ### 方式二：从源码运行（Windows x64 / Apple Silicon Mac）
 

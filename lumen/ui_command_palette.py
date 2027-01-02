@@ -262,6 +262,11 @@ def collect_palette_actions(window) -> list[tuple[str, str, object]]:
         (tr('Pro Formant Voice Changer, Musical Auto-Tune & DJ Scratch…'), 'audio voice formant pitch shift autotune scale robot dj vinyl scratch 变声 共振峰 电音 修音 搓盘 播音', lambda: window.open_pro_upgrade_studio_dialog(3)),
         (tr('Beauty & Atmosphere Auto-Edit Studio (Previewable Plan)…'), 'ai auto edit movie beauty portrait atmosphere sweet emotional fashion cinema beat plan 颜值 氛围 自动成片 情绪漫剪 计划', window.open_auto_movie_studio_dialog),
         (tr('Project Exchange Package (FCPXML / XML / EDL / OTIO / Handoff)…'), 'export project exchange fcpxml xmeml xml edl otio handoff bundle portable compatibility 工程交换 跨软件 导出 兼容报告 素材包', window.open_project_exchange_dialog),
+        (tr('3D Camera Space Compositor, Dynamic Particles & OpenGL 3.3 GPU Benchmark…'), '3d camera space compositor dof bokeh particles flare speed lines opengl gpu 摄像机 空间合成 粒子 光斑 显卡测速', lambda: window.open_pro_studio_hub_dialog(0)),
+        (tr('Interactive Smart Roto Brush (Optical-Flow) & Portrait Precision v4 Occlusion Shield…'), 'roto brush grabcut optical flow matte portrait v4 occlusion shield hands glasses 抠像 画笔 光流 人像遮挡 护眼', lambda: window.open_pro_studio_hub_dialog(1)),
+        (tr('Real-Time Low-Latency Audio DSP, Submix Reverb Bus & Zero-Lag RAM Scrubbing…'), 'audio dsp realtime eq compressor gate submix reverb send ram scrub 实时音频 混音总线 混响 零延迟擦洗', lambda: window.open_pro_studio_hub_dialog(2)),
+        (tr('VST3 / OpenFX External Plugin Scanner & Native Bridge…'), 'vst3 openfx ofx plugin host scanner bridge 插件 扫描 音效 滤镜', lambda: window.open_pro_studio_hub_dialog(3)),
+        (tr('Install Desktop Shortcuts & .lumen File Association…'), 'install desktop shortcut start menu lumen association windows 安装 桌面快捷方式 文件关联', window.install_desktop_integration_ui),
     ]
 
 

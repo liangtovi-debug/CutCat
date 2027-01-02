@@ -84,4 +84,15 @@ ZH_CN = {
     'AI Ecosystem Policy: CutCat Studio has removed and actively blocks Claude / Anthropic APIs, models and MCP clients. Use Local Qwen / Ollama / LM Studio, OpenAI-compatible, Gemini or DeepSeek instead.': '立场声明：剪辑猫 Studio 已全面下线并主动拦截 Claude / Anthropic 接口、模型及 MCP 客户端连接。推荐使用本地 Qwen / Ollama / LM Studio、OpenAI 兼容接口、Gemini 或 DeepSeek。',
 }
 ZH_CN.update({'The key stays in this session and authenticates model discovery and approved editing requests to this provider.': '密钥仅在本次会话保留，用于向此服务商查询模型及发送经你确认的剪辑请求。', 'Fetch model list': '拉取模型列表', 'Available models': '可用模型', 'Choose a fetched model': '从列表中选择模型', 'If your provider does not list models, enter its exact model ID below.': '如果服务商不提供列表，可在下方手动填写模型名称。', 'API protocol': 'API 协议', 'Automatic (recommended)': '自动（推荐）', 'OpenAI compatible': 'OpenAI 兼容', 'Gemini (Google)': 'Gemini（Google）', 'Model lookup uses HTTPS and does not run a model.': '通过 HTTPS 查询目录，不调用模型生成内容。', 'Fetch models or enter a model ID.': '拉取模型列表，或手动填写模型名称。', 'Fetching the model list…': '正在拉取模型列表…', 'Model list ready. Choose a model.': '模型列表已就绪，请选择模型。', 'The key cannot be used in an API header. Paste the key again.': '密钥格式不适用于 API，请重新粘贴。', 'The provider did not return a supported model list. Check the base address and protocol, or enter the model ID manually.': '服务商没有返回可读取的模型列表。请检查 API 地址和协议，或手动填写模型名称。', 'The model response exceeded the allowed size. Enter the model ID manually.': '模型列表超出读取上限，请手动填写模型名称。', 'The provider returned too many or repeated model pages. Enter the model ID manually.': '模型列表分页过多或重复，请手动填写模型名称。', 'The model lookup timed out. Try again or enter the model ID manually.': '拉取模型列表超时，可以重试或手动填写模型名称。', 'The provider redirected the request. Enter its final HTTPS API base address and try again.': '服务商要求跳转。请填写最终使用的 HTTPS API 地址后重试。', 'The provider did not accept authentication (401). Check the key and protocol.': '服务商未接受认证（401），请检查密钥和协议。', 'The provider refused access (403). Check its access policy, key permissions or network requirements.': '服务商拒绝访问（403）。请检查服务商的访问限制、密钥权限或网络要求。', 'The provider did not expose a model list at this address. Check the base address or enter the model ID manually.': '这一路径没有模型列表。请检查 API 地址，或手动填写模型名称。', 'The provider is rate limiting requests (429). Try again later.': '服务商限制了请求频率（429），请稍后重试。', 'Could not get the model list. Check the network and HTTPS API address, or enter the model ID manually.': '未能获取模型列表。请检查网络和 HTTPS API 地址，或手动填写模型名称。', 'The provider returned no selectable models. Enter the model ID manually if you have it.': '服务商未返回可选模型。如已知道模型名称，可手动填写。'})
+ZH_CN.update({
+    'Reasoning effort': '推理强度',
+    'Automatic (provider default)': '自动（服务商默认）',
+    'None (fastest)': '关闭推理（最快）',
+    'Minimal': '极简（Minimal）',
+    'Low': '低（Low）',
+    'Medium': '中（Medium）',
+    'High': '高（High）',
+    'Extra High (xhigh)': '超高（xHigh）',
+    'Ultra / Max (deepest)': '极限（Ultra / Max）',
+})
 EN = {}

@@ -208,15 +208,16 @@ def test_dedicated_fx_track_stretch_split_and_real_ffmpeg_overlay(app, two_clips
     w.show()
     app.processEvents()
 
-    # With 0 FX tracks, video_tracks_top stays at exact legacy y=34
+    # With 0 FX tracks, upper overlay stack starts at 1 unified lane above V1
     assert w.timeline.fx_track_count() == 0
-    assert w.timeline.video_tracks_top() == 34
+    base_upper = w.timeline.upper_lane_count()
+    assert w.timeline.video_tracks_top() >= 34 + 68
 
-    # Clicking +FX reveals FX 1 above V1/A1
+    # Clicking +FX adds an extra unified upper overlay lane above V1
     w.add_fx_track_button.click()
     app.processEvents()
     assert w.timeline.fx_track_count() == 1
-    assert w.timeline.video_tracks_top() == 78
+    assert w.timeline.upper_lane_count() == base_upper + 1
 
     # Add effect directly to FX track (works even with no clip selected!)
     w.select_clip('')

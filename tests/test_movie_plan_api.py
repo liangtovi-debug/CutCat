@@ -82,8 +82,8 @@ def server(tls_pair, monkeypatch):
         thread.join(timeout=2)
 
 
-def session(base, protocol='auto', model='fixture-model'):
-    return ApiSettingsSession('Loopback test', base, model, KEY, protocol)
+def session(base, protocol='auto', model='fixture-model', reasoning_effort=''):
+    return ApiSettingsSession('Loopback test', base, model, KEY, protocol, reasoning_effort)
 
 
 def openai_output(text=PLAN, **extras):
@@ -187,7 +187,32 @@ def test_native_openai_plan_uses_current_token_budget_field():
     request = api._prepare(session('https://api.openai.com'), PROMPT)
     data = json.loads(request.body)
     assert data['max_completion_tokens'] == 2048 and 'max_tokens' not in data
+    assert 'reasoning_effort' not in data
     assert request.path == '/v1/chat/completions' and KEY not in repr(request)
+
+
+@pytest.mark.parametrize('effort,wire_effort,expected_tokens,expected_timeout', [
+    ('', None, 2048, float(api._TIMEOUT_SECONDS)),
+    ('medium', 'medium', 4096, 60.0),
+    ('high', 'high', 8192, 120.0),
+    ('xhigh', 'xhigh', 16384, 120.0),
+    ('max', 'max', 16384, 120.0),
+    ('ultra', 'max', 16384, 120.0),
+])
+def test_reasoning_effort_scales_budget_timeout_and_maps_ultra_to_max(
+        effort, wire_effort, expected_tokens, expected_timeout):
+    req = api._prepare(session('https://gateway.example/v1', 'openai', 'gpt-6.3-astra', effort), PROMPT)
+    data = json.loads(req.body)
+    assert data['max_tokens'] == expected_tokens
+    assert req.timeout_seconds == expected_timeout
+    if wire_effort is None:
+        assert 'reasoning_effort' not in data
+    else:
+        assert data['reasoning_effort'] == wire_effort
+    openai_req = api._prepare(session('https://api.openai.com', 'openai', 'gpt-6.3-astra', effort), PROMPT)
+    openai_data = json.loads(openai_req.body)
+    assert openai_data['max_completion_tokens'] == expected_tokens
+    assert openai_data.get('reasoning_effort') == wire_effort
 
 
 

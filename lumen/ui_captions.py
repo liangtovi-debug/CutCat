@@ -389,6 +389,7 @@ class CaptionPanelMixin:
         from .fancy_title_cards import ALL_FANCY_TITLE_STYLES, render_title_style_icon
         self.title_templates_drawer = CollapsibleDrawer(tr('Fancy Title & Subtitle Styles (24)'), expanded=True)
         self.fancy_title_gallery = AssetGallery('fancyTitleGallery', min_cell_w=92, max_rows=3)
+        self.fancy_title_gallery.enable_drag_mime('application/x-cutcat-title-preset')
         self.fancy_title_gallery.setAccessibleName(tr('Fancy Title & Subtitle Styles (24)'))
         self._fancy_title_map = {tpl.key: tpl for tpl in ALL_FANCY_TITLE_STYLES}
         for tpl in ALL_FANCY_TITLE_STYLES:
@@ -506,6 +507,7 @@ class CaptionPanelMixin:
         self.caption_style_preset.hide()
         sf.addRow(self.caption_style_preset)
         self.caption_style_gallery = AssetGallery('captionStyleGallery', min_cell_w=86, max_rows=2)
+        self.caption_style_gallery.enable_drag_mime('application/x-cutcat-caption-style')
         self.caption_style_gallery.setAccessibleName(tr('Subtitle style presets'))
         self._populate_caption_style_gallery()
         self.caption_style_gallery.itemClicked.connect(self._on_caption_style_activated)

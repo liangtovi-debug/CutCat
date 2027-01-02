@@ -41,7 +41,7 @@ def test_media_bin_batch_preview_drop_and_one_undo(make_editor, tmp_path, view_m
     start = 10
     # Drop on the same visible V1 row as the obstacle. V2 is above V1.
     y = round(timeline.rect_for(existing).top()) + 12
-    assert w.project.track_at_row((y - 34)//53) == existing.track == 0
+    assert w.project.track_at_row((y - timeline.video_tracks_top())//53) == existing.track == 0
     pos = QPoint(round(88 + start * timeline.scale), y)
     actions = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
                Qt.KeyboardModifier.NoModifier)

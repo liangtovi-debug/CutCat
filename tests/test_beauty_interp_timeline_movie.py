@@ -271,24 +271,26 @@ def test_capcut_timeline_no_empty_tracks_ruler_markers_and_clip_badges(app, tmp_
         assert not mrect.isEmpty() and mrect.top() >= 0 and mrect.bottom() <= 33
         assert marker_at(tl, mrect.center()).id == 'mk1'
 
-        # 2. No permanent empty Subtitles/Stickers/Effects tracks when empty!
-        expected_empty_h = 34 + proj.track_count * 53 + 10
-        assert tl.minimumHeight() == expected_empty_h
+        # 2. Center-anchored layout reserves open upper/lower drop space without extra empty overlay tracks
+        assert tl.upper_lane_count() == 1
+        assert tl.minimumHeight() == tl.min_content_height()
 
         # 3. Paint renders cleanly with active Beauty + FX + Interp clip badges & ruler marker
         assert not tl.grab().isNull()
 
-        # 4. Adding a caption & overlay dynamically shows compact 24px floating bars
-        w.project.captions.append(Caption('cap1', 10, 40, 'Hello CapCut'))
+        # 4. Adding overlapping caption & overlay dynamically stacks them cleanly inside unified upper lanes above V1
+        w.project.captions.append(Caption('cap1', 10, 40, 'Hello Unified'))
         w.project.overlays.append(Overlay('ov1', '/tmp/sticker.png', 'digest', 15, 35))
         w.refresh()
         app.processEvents()
         cap_r = tl.caption_rect(w.project.captions[0])
         ov_r = tl.overlay_rect(w.project.overlays[0])
-        assert cap_r.height() == 24 and ov_r.height() == 24
-        assert cap_r.top() == 34 + proj.track_count * 53 + 4
-        assert ov_r.top() == cap_r.top() + 28
-        assert tl.minimumHeight() == 34 + proj.track_count * 53 + 56 + 10
+        assert cap_r.height() == 26 and ov_r.height() == 26
+        assert cap_r.bottom() <= tl.main_track_y()
+        assert ov_r.bottom() <= tl.main_track_y()
+        assert not cap_r.intersects(ov_r)
+        assert tl.upper_lane_count() == 2
+        assert tl.minimumHeight() == tl.min_content_height()
         assert not tl.grab().isNull()
     finally:
         w.dirty = False

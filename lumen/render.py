@@ -1616,17 +1616,20 @@ class RenderEngine:
                         video_codec = ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0',
                                        '-pix_fmt', 'yuv422p10le']
                     elif profile.hardware:
-                        from .color_output import detect_hardware_h264_encoder, detect_hardware_hevc_encoder
+                        from .color_output import (
+                            build_hardware_encoder_args, detect_hardware_h264_encoder,
+                            detect_hardware_hevc_encoder,
+                        )
                         if profile.key == 'hevc_hw_8bit':
                             hw_enc = detect_hardware_hevc_encoder(ffmpeg_binary())
                             if hw_enc is None:
                                 raise RenderError('No working GPU H.265 encoder was detected on this machine. Choose H.265 (CPU).')
-                            video_codec = ['-c:v', hw_enc, '-b:v', '14M', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p']
+                            video_codec = build_hardware_encoder_args(hw_enc, target_args=target, is_hevc=True)
                         else:
                             hw_enc = detect_hardware_h264_encoder(ffmpeg_binary())
                             if hw_enc is None:
                                 raise RenderError('No working GPU H.264 encoder was detected on this machine. Choose H.264 8-bit (CPU).')
-                            video_codec = ['-c:v', hw_enc, '-b:v', '12M', '-pix_fmt', 'yuv420p']
+                            video_codec = build_hardware_encoder_args(hw_enc, target_args=target, is_hevc=False)
                     elif is_8k:
                         # Limit frame buffering and worker concurrency at 8K.
                         video_codec = ['-c:v', 'libx265', '-preset', 'ultrafast', '-tune', 'zerolatency',

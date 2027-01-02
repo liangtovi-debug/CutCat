@@ -739,9 +739,8 @@ class WindowAnimationDialog(QDialog):
         if event.type() == QEvent.Type.FocusIn and hasattr(self, 'scroll'):
             target = watched.parent() if watched in [spin.lineEdit() for spin in [*self.controls.values(), self.key_time]] else watched
             if target is not self.scroll and self.scroll.widget().isAncestorOf(target):
-                self.reveal_control(target)
-                QTimer.singleShot(0, self, lambda control=target:
-                    self.reveal_control(control) if self.isVisible() else None)
+                self._reveal_control_fully(target)
+                QTimer.singleShot(0, self, lambda control=target: self._reveal_control_fully(control))
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event):
@@ -771,6 +770,12 @@ class WindowAnimationDialog(QDialog):
             bar.setValue(max(0, top - padding))
         elif bottom > bar.value() + height - padding:
             bar.setValue(max(0, bottom - height + padding))
+
+    def _reveal_control_fully(self, target):
+        if not self.isVisible():
+            return
+        self.reveal_control(target)
+        self.scroll.ensureWidgetVisible(target, 0, 0)
 
 
 def open_window_animation(window):

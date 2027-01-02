@@ -372,11 +372,14 @@ def _mac_chart_export(folder):
 
 def _run(folder):
     tools = _finder_tool_receipt() if os.environ.get('CUTCAT_REQUIRE_TOOL_SMOKE') == '1' else None
+    # Validate the frozen source identity before loading any optional runtime
+    # or Qt components.  A malformed native provenance bundle must fail closed
+    # with BuildProvenanceError and leave no dependency-specific side effects.
+    from .build_provenance import built_source
+    source_provenance = built_source()
     from .caption_runtime import require_capability
     caption_runtime = require_capability()
     (folder / "caption-runtime.json").write_text(json.dumps(caption_runtime, indent=2), encoding="utf-8")
-    from .build_provenance import built_source
-    source_provenance = built_source()
     from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QUrl, qVersion
     from PySide6.QtMultimedia import QMediaPlayer, QVideoSink

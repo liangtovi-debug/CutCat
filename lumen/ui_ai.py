@@ -138,10 +138,15 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         # Keep the compact 320 px rail free of a persistent scrollbar. When
         # the viewer is already at its real minimum, expose scrolling so the
         # remaining AI controls stay reachable in narrower windows.
-        scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded if viewer <= floor + 2
-            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
+        at_viewer_floor = viewer <= floor + 2
+        if at_viewer_floor:
+            panel_minimum = max(scroll.widget().minimumSizeHint().width(),
+                                scroll.viewport().width() + 1, 320)
+            scroll.widget().setMinimumWidth(panel_minimum)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        else:
+            scroll.widget().setMinimumWidth(0)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         if extra <= 0 or viewer - extra < floor:
             return  # Keep native scrolling if the viewer needs that space.
         initial = self._ai_width_loan[0] if self._ai_width_loan and self._ai_width_loan[1] == sizes else sizes

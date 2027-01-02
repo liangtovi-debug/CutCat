@@ -163,7 +163,10 @@ class LocalAIPanelMixin(ControlledAssistantMixin):
         # The AI hub must stay usable in the 320 px compact rail.  A child
         # control's translated text may report a large size hint, but it can
         # safely elide/wrap inside this vertically scrolling panel.
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Keep horizontal scrolling available when the viewer floor leaves the
+        # AI rail narrower than its translated controls.  The width-fitting
+        # timer still borrows space when the viewer can safely shrink.
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         panel=QWidget();panel.setMinimumWidth(0)
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout=QVBoxLayout(panel);scroll.setWidget(panel)

@@ -559,6 +559,19 @@ def analyze_motion(path, *, fps_num: int, fps_den: int, project_width: int,
     try:
         # Resolve once; reject special files when taking the actual snapshot.
         source = Path(path).expanduser().resolve(strict=True)
+        # Check source metadata before creating an application cache folder.
+        # Oversized inputs must fail closed without leaving a cache artifact,
+        # and the probe is repeated on the owned snapshot below before any
+        # expensive capability or motion decoding begins.
+        source_state = source.lstat()
+        snapshot_limit = min(MAX_SOURCE_BYTES, max_bytes)
+        if (not is_plain_file(source_state) or source_state.st_size <= 0
+                or source_state.st_size > snapshot_limit):
+            raise StabilizationAnalysisError('Stabilization needs a regular source file no larger than 16 GiB.')
+        preflight_geometry = _probe(source, project_width, project_height, budget, ffprobe)
+        if preflight_geometry.duration * float(Fraction(fps_num, fps_den)) > MAX_FRAMES + 1:
+            raise StabilizationAnalysisError(
+                f'Source exceeds {MAX_FRAMES:,} project-FPS analysis frames.')
         # Keep the (potentially large) source copy on the cache volume too.
         if cache_dir is not None:
             Path(cache_dir).mkdir(parents=True, exist_ok=True)
@@ -574,7 +587,8 @@ def analyze_motion(path, *, fps_num: int, fps_den: int, project_width: int,
             geometry = _probe(owned, project_width, project_height, budget, ffprobe)
             fps = Fraction(fps_num, fps_den)
             if geometry.duration * float(fps) > MAX_FRAMES + 1:
-                raise StabilizationAnalysisError('Source exceeds 18,000 project-FPS analysis frames.')
+                raise StabilizationAnalysisError(
+                    f'Source exceeds {MAX_FRAMES:,} project-FPS analysis frames.')
             tool_identity = _tool_identity(binary, cwd, budget)
             probe_identity = _tool_identity(ffprobe, cwd, budget)
             _capability_gate(binary, tool_identity, budget)

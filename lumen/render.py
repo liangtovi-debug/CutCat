@@ -333,7 +333,10 @@ class RenderEngine:
 
     def _graded_segment(self, media, clip, project, cancel, prepared_stabilization=None, *, exact_video_frames=False,
                         frame_window=None, sequence_rgb=False):
-        from .color_media import fitted_picture_filters, grade_segment, source_rgb_filters, read_source_color
+        from .color_media import (
+            fitted_picture_filters, grade_segment, source_rgb_filters, read_source_color,
+            split_picture_filters,
+        )
         from .color_source import validate_input_assignment
         from .restoration import RESTORATION_ALGORITHM
         restoration_active = (clip.restoration.enabled and any((clip.restoration.deblock,
@@ -375,7 +378,9 @@ class RenderEngine:
             raise RenderError(str(exc)) from exc
         fingerprint = [str(source), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns,
                        clip.timing.to_dict(), clip.duration, project.fps_num, project.fps_den, project.width, project.height,
-                       asdict(clip.grade), asdict(color_info), 'sdr-input-retime-window-planar-fit-v3',
+                       asdict(clip.grade), asdict(color_info),
+                       'sdr-input-retime-window-planar-fit-v4',
+                       getattr(clip.composite, 'split_side', None),
                        RESTORATION_ALGORITHM, asdict(clip.restoration)]
         if sequence_rgb:
             fingerprint.append('native-rgb-sequence-v1')
@@ -484,8 +489,11 @@ class RenderEngine:
                     rgb = precise_rgb_filters(color_info, rgb)
                     bridge_options['preserve_decoded_frames'] = True
                     bridge_options['expected_frames'] = end - first
-                spatial = [*rgb,
-                           *fitted_picture_filters(project.width, project.height, color_info)]
+                split_side = getattr(clip.composite, 'split_side', None)
+                picture_fit = (split_picture_filters(project.width, project.height, split_side)
+                               if split_side is not None else
+                               fitted_picture_filters(project.width, project.height, color_info))
+                spatial = [*rgb, *picture_fit]
                 filters = [*temporal, *spatial,
                            f'pad={project.width}:{project.height}:(ow-iw)/2:(oh-ih)/2:color=black', 'setsar=1']
                 if frame_window is not None:
@@ -1182,8 +1190,9 @@ class RenderEngine:
                             active_size = (geometry.active_width, geometry.active_height)
                         else:
                             if clip.media_id not in split_source_sizes:
-                                from .color_media import active_picture_size, fitted_picture_filters
-                                spatial = ['format=rgb48le', *fitted_picture_filters(project.width, project.height)]
+                                from .color_media import active_picture_size, split_picture_filters
+                                spatial = ['format=rgb48le', *split_picture_filters(
+                                    project.width, project.height, clip.composite.split_side)]
                                 split_source_sizes[clip.media_id] = active_picture_size(
                                     source_snapshots.get(clip.media_id, m.path), spatial, project.width, project.height,
                                     self.timeout, cancel, RenderError, RenderCancelled)

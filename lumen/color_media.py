@@ -117,6 +117,22 @@ def fitted_picture_filters(width, height, source_color=None):
     ]
 
 
+def split_picture_filters(width, height, split_side):
+    """Fit a split-screen source to its panel with a centered cover crop."""
+    if split_side not in ('left', 'right', 'top', 'bottom'):
+        raise ValueError('Invalid split-screen side')
+    w, h = int(width), int(height)
+    panel_w = w // 2 if split_side in ('left', 'right') else w
+    panel_h = h if split_side in ('left', 'right') else h // 2
+    return [
+        'format=gbrp16le', "zscale=w='max(1,trunc(iw*sar))':h=ih", 'setsar=1',
+        f"zscale=w='max({panel_w},round({panel_h}*iw/ih))':"
+        f"h='max({panel_h},round({panel_w}*ih/iw))'",
+        f'crop={panel_w}:{panel_h}:(iw-{panel_w})/2:(ih-{panel_h})/2',
+        'format=gbrp16le', 'format=rgb48le',
+    ]
+
+
 def decoder_identity(cancel, error_type, cancelled_type):
     """Content identity for geometry/render caches when the external binary changes."""
     executable = shutil.which(ffmpeg_binary())

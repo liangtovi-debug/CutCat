@@ -25,7 +25,10 @@ import numpy as np
 
 from .color import apply_grade, normalize_input
 from .log_axis import decoder_options
-from .color_media import active_picture_size, fitted_picture_filters, source_rgb_filters, normalized_restoration
+from .color_media import (
+    active_picture_size, fitted_picture_filters, split_picture_filters,
+    source_rgb_filters, normalized_restoration,
+)
 from .color_source import source_color_from_stream, validate_input_assignment
 from .file_identity import path_matches_descriptor, same_file_state
 from .media import APPLE_CUSTOM_GAMMA_TAG, apple_log_stream_with_range, ffmpeg_binary, ffprobe_binary
@@ -316,8 +319,10 @@ def _capture_snapshot(project, clip_id, timeline_frame, cancel=None, timeout=30,
         else:
             temporal = ['setpts=PTS-STARTPTS', f'fps=fps={rate}:start_time=0',
                         f'trim=start_frame={source_frame}:end_frame={source_frame + 1}']
-        spatial = [*source_rgb_filters(source, timeout, PickerSourceError, info),
-                   *fitted_picture_filters(width, height, info)]
+        split_side = getattr(clip.composite, 'split_side', None)
+        picture_fit = (split_picture_filters(width, height, split_side)
+                       if split_side is not None else fitted_picture_filters(width, height, info))
+        spatial = [*source_rgb_filters(source, timeout, PickerSourceError, info), *picture_fit]
         _check(cancel, deadline)
         # Measure the requested frame too: a source may change dimensions midstream.
         aw, ah = active_picture_size(source, [*temporal, *spatial], width, height, deadline - time.monotonic(),

@@ -1146,7 +1146,12 @@ class Project:
             parsed_dsp = RealtimeAudioDspParams.from_dict(spec)
             if not parsed_dsp.is_neutral():
                 norm_dsp[t_idx] = parsed_dsp.to_dict()
-        self.track_audio_dsp = norm_dsp
+        # Validation is also used by read-only planning paths.  Preserve the
+        # existing container when it is already canonical so callers can rely
+        # on validation not replacing mutable project records or invalidating
+        # identity-based edit guards.
+        if self.track_audio_dsp != norm_dsp:
+            self.track_audio_dsp = norm_dsp
         # Canonical float and positive zero keep saved state and cache keys stable.
         self.master_gain_db = float(self.master_gain_db) if self.master_gain_db else 0.0
         _integer(self.width, "width", 1, 16384)

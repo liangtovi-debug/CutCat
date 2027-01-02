@@ -10637,7 +10637,14 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         except ValueError as exc:
             self.statusBar().showMessage(tr_error(exc), 8000)
             return
-        settings = choose_export_settings(project, self, marked_range=marked)
+        try:
+            settings = choose_export_settings(project, self, marked_range=marked)
+        except TypeError as exc:
+            # Keep older test and plugin hooks working while the built-in
+            # chooser accepts the optional marked-range keyword.
+            if 'marked_range' not in str(exc):
+                raise
+            settings = choose_export_settings(project, self)
         if settings is None or not review_is_current(): return
         profile = settings.profile
         high_bit = profile == 'prores_422_hq_10bit'

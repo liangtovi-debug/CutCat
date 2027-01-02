@@ -3770,6 +3770,9 @@ class MainWindow(LinkedAVRollMixin, LinkedAVMixin, SourceAudioReattachMixin, Sou
         self._preview_autoplay_scheduled = None
         self._preview_tab_epoch = 0
         self.preview_pending = False
+        # Close events can arrive during partial/test construction before the
+        # recovery workflow has initialized its restore guard.
+        self._restoring = False
         self.init_reference_state()
         self.jobs = set()
         self.init_clip_clipboard()

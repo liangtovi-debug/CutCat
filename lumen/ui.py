@@ -2483,7 +2483,7 @@ class Timeline(QWidget):
         # The gain line is an edit affordance for the active clip only. An
         # unselected audio clip must remain draggable from its body even when
         # the body center happens to overlap the visual gain line.
-        if clip.id not in self.selected_clip_ids:
+        if clip.id not in self.selected_clip_ids or len(self.selected_clip_ids) != 1:
             return False
         if not self.project.is_audio_track(clip.track) or self.project.is_track_edit_locked(clip.track):
             return False
@@ -2492,7 +2492,7 @@ class Timeline(QWidget):
             return False
         if not (r.left() + 10.0 <= pos.x() <= r.right() - 10.0):
             return False
-        return abs(pos.y() - self._gain_line_y(clip, r)) <= 4.5
+        return abs(pos.y() - self._gain_line_y(clip, r)) <= 1.5
 
     def _y_to_gain_db(self, r: QRectF, y: float) -> float:
         span = max(6.0, r.height() - 16.0)

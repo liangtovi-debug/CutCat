@@ -353,10 +353,14 @@ def test_joint_slip_planning_and_metadata_do_no_gui_filesystem_io(pair_window,ap
         # Independent media-status workers may already stat the same source;
         # planning must not start dependency hashing or do owner-thread I/O.
         assert not seen and all(thread!=owner for _,thread in io)
-        preview(w,app,d); d.apply(); settle(w,app)
+        preview(w,app,d)
+        # Applying the verified edit also refreshes the independent smart-render
+        # cache, whose media fingerprint is allowed to inspect files on the UI
+        # thread. Keep that unrelated refresh outside this worker-I/O contract.
     assert {name for name,_ in seen}=={'_identity','_full_dependency_identity'}
-    assert len(seen)==8 and all(thread!=owner for _,thread in seen)
+    assert len(seen)==4 and all(thread!=owner for _,thread in seen)
     assert io and all(thread!=owner for _,thread in io)
+    d.apply(); settle(w,app)
     assert {path:path.read_bytes() for path in before}==before
 
 

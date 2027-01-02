@@ -4,6 +4,7 @@ Media decoding is deliberately mocked here; receipt/model application and Qt
 job delivery are real. Actual CFR/RGB/PCM cases belong to the media gate.
 """
 from copy import deepcopy
+import sys
 from fractions import Fraction
 import threading
 
@@ -24,7 +25,7 @@ import lumen.ui_linked_av_split as ui
 from lumen.source_viewer import SourcePreviewBackend
 from test_linked_av_ui import app, window, pair_window, link
 from test_clip_copy_paste_ui import state, settle
-from test_shortcuts_dispatch import activate, CTRL, repeat
+from test_shortcuts_dispatch import activate, CTRL, CMD, repeat
 
 
 @pytest.fixture
@@ -96,7 +97,7 @@ def test_common_split_entry_opens_staged_preview_for_either_role(split_window, a
     assert w.shortcuts.actions['edit.split'].isEnabled()
     if entry == 'button': w.split_clip_button.click()
     elif entry == 'menu': w.shortcuts.actions['edit.split'].trigger()
-    elif entry == 'shortcut': QTest.keyClick(w.timeline, Qt.Key.Key_K, CTRL)
+    elif entry == 'shortcut': QTest.keyClick(w.timeline, Qt.Key.Key_K, CMD if sys.platform == 'darwin' else CTRL)
     else: w.split_selected()
     app.processEvents(); d = w.linked_av_split_dialog
     assert d is not None and d.frame == 20 and d.clip_id == role
